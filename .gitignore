@@ -1,0 +1,10 @@
+backup_v1_0_0/
+__pycache__/
+*.py[cod]
+*.db
+*.db-journal
+*.log
+.DS_Store
+actor_name_cache.json
+.vscode/
+.idea/

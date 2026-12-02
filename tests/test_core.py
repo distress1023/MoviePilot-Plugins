@@ -1,0 +1,839 @@
+"""Unit tests for JavOrganizer core modules."""
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins.v3"))
+
+from javorganizer.models import ActorInfo, JavMetadata  # noqa: E402
+from javorganizer.nfo import build_nfo_xml  # noqa: E402
+from javorganizer.parser import parse_file  # noqa: E402
+from javorganizer.router import build_target_paths, resolve_target_dir  # noqa: E402
+from javorganizer.translator import DEFAULT_GEMINI_MODEL, Translator  # noqa: E402
+
+
+class TestParser(unittest.TestCase):
+    def test_standard_uc(self):
+        p = parse_file("/pt/START-663/START-663-UC.mp4")
+        self.assertIsNotNone(p)
+        self.assertEqual(p.number, "START-663")
+        self.assertEqual(p.output_stem, "START-663-破解-C")
+        self.assertTrue(p.has_chinese_sub)
+        self.assertTrue(p.is_cracked)
+        self.assertFalse(p.is_uncensored)
+        self.assertFalse(p.is_leak)
+        self.assertIn("中字", p.watermark_badges)
+        self.assertIn("破解", p.watermark_badges)
+
+    def test_abf_uc(self):
+        p = parse_file("/pt/ABF-399/ABF-399-UC.mp4")
+        self.assertIsNotNone(p)
+        self.assertEqual(p.number, "ABF-399")
+        self.assertEqual(p.output_stem, "ABF-399-破解-C")
+
+    def test_restored_wm_cleanup(self):
+        p = parse_file("/pt/VAGU-296/VAGU-296_restored_wm.mp4")
+        self.assertIsNotNone(p)
+        self.assertEqual(p.number, "VAGU-296")
+        self.assertEqual(p.output_stem, "VAGU-296")
+
+    def test_fc2(self):
+        p = parse_file("/pt/小姐姐/fc2ppv-1234567-C.mp4")
+        self.assertIsNotNone(p)
+        self.assertEqual(p.number, "FC2-PPV-1234567")
+        self.assertEqual(p.category, "fc2")
+        self.assertEqual(p.output_stem, "FC2-PPV-1234567-C")
+
+    def test_uncensored_pondo(self):
+        p = parse_file("/云下载/1pondo 010123_001-C.mp4")
+        self.assertIsNotNone(p)
+        self.assertEqual(p.number, "010123_001")
+        self.assertEqual(p.category, "uncensored")
+        self.assertTrue(p.is_uncensored)
+
+    def test_non_jav_ignored(self):
+        self.assertIsNone(parse_file("/pt/电影/Inception.2010.1080p.BluRay.x264.mkv"))
+        self.assertIsNone(parse_file("/pt/电视/沧元图.S01E142.720p.WEB-DL.H265.mp4"))
+        self.assertIsNone(parse_file("/云下载/remux/Avatar.2009.2160p.REMUX.mkv"))
+
+
+EXPLICIT_RULES = (
+    "domestic => /MP下载/岛国动作片/国产传媒/{brand}\n"
+    "leak => /MP下载/岛国动作片/无码流出\n"
+    "cracked => /MP下载/岛国动作片/无码破解\n"
+    "uncensored => /MP下载/岛国动作片/无码\n"
+    "chinese => /MP下载/岛国动作片/有码中字"
+)
+
+
+class TestRouter(unittest.TestCase):
+    def test_default_commented_jav_routing_and_actor_date_tree(self):
+        from javorganizer.models import ActorInfo
+
+        p = parse_file("/pt/小姐姐/JUX-526-UC.mp4")
+        self.assertEqual(resolve_target_dir(p), "/MP下载/岛国动作片")
+
+        m1 = JavMetadata(
+            number="JUX-526",
+            release_date="2015-02-25",
+            actors=[ActorInfo(name="白木優子")],
+        )
+        folder, file_abs, rel = build_target_paths(p, meta=m1, library_root="/MP下载/岛国动作片/")
+        self.assertEqual(folder, "/MP下载/岛国动作片/白木优子/2015-02-25.JUX-526-破解-C")
+        self.assertEqual(file_abs, "/MP下载/岛国动作片/白木优子/2015-02-25.JUX-526-破解-C/JUX-526-破解-C.mp4")
+        self.assertEqual(rel, "白木优子/2015-02-25.JUX-526-破解-C/JUX-526-破解-C.mp4")
+
+    def test_multi_actress_and_unknown_and_missing_date(self):
+        from javorganizer.models import ActorInfo
+
+        p_multi = parse_file("/云下载/CAWD-386-C.mp4")
+        m_multi = JavMetadata(
+            number="CAWD-386",
+            release_date="2022-07-05",
+            actors=[ActorInfo(name="伊藤舞雪"), ActorInfo(name="山岸逢花")],
+        )
+        folder, file_abs, _ = build_target_paths(p_multi, meta=m_multi)
+        self.assertEqual(folder, "/MP下载/岛国动作片/多人合集/伊藤舞雪,山岸逢花/2022-07-05.CAWD-386-C")
+        self.assertEqual(file_abs, "/MP下载/岛国动作片/多人合集/伊藤舞雪,山岸逢花/2022-07-05.CAWD-386-C/CAWD-386-C.mp4")
+
+        p_unknown = parse_file("/云下载/JUX-526.mp4")
+        m_unknown = JavMetadata(number="JUX-526", release_date="2015-02-25", actors=[])
+        folder_u, file_u, _ = build_target_paths(p_unknown, meta=m_unknown)
+        self.assertEqual(folder_u, "/MP下载/岛国动作片/未知女优/2015-02-25.JUX-526")
+        self.assertEqual(file_u, "/MP下载/岛国动作片/未知女优/2015-02-25.JUX-526/JUX-526.mp4")
+
+        m_nodate = JavMetadata(number="JUX-526", release_date="", actors=[ActorInfo(name="白木優子")])
+        folder_nd, file_nd, _ = build_target_paths(p_unknown, meta=m_nodate)
+        self.assertEqual(folder_nd, "/MP下载/岛国动作片/白木优子/JUX-526")
+        self.assertEqual(file_nd, "/MP下载/岛国动作片/白木优子/JUX-526/JUX-526.mp4")
+
+        many_actors = [ActorInfo(name=f"女优名字很长测试{i:02d}") for i in range(25)]
+        m_many = JavMetadata(number="OFJE-555", release_date="2024-03-12", actors=many_actors)
+        folder_many, _, _ = build_target_paths(p_unknown, meta=m_many)
+        second_seg = folder_many.split("/")[4]
+        self.assertTrue(folder_many.startswith("/MP下载/岛国动作片/多人合集/"))
+        self.assertTrue(second_seg.endswith("等演员"))
+        self.assertLessEqual(len(second_seg.encode("utf-8")), 230)
+
+    def test_explicit_uncommented_routing_rules_still_work(self):
+        p_cracked = parse_file("/pt/小姐姐/START-663-UC.mp4")
+        self.assertEqual(resolve_target_dir(p_cracked, raw_rules=EXPLICIT_RULES), "/MP下载/岛国动作片/无码破解")
+
+        p_leak = parse_file("/pt/小姐姐/STARS-133-流出-C.mp4")
+        self.assertEqual(resolve_target_dir(p_leak, raw_rules=EXPLICIT_RULES), "/MP下载/岛国动作片/无码流出")
+
+        p_unc = parse_file("/云下载/1pondo 010123_001-C.mp4")
+        self.assertEqual(resolve_target_dir(p_unc, raw_rules=EXPLICIT_RULES), "/MP下载/岛国动作片/无码")
+
+        p_cn = parse_file("/pt/小姐姐/SSIS-001-C.mp4")
+        self.assertEqual(resolve_target_dir(p_cn, raw_rules=EXPLICIT_RULES), "/MP下载/岛国动作片/有码中字")
+
+        p_plain = parse_file("/pt/VAGU-296/VAGU-296_restored_wm.mp4")
+        self.assertEqual(resolve_target_dir(p_plain, raw_rules=EXPLICIT_RULES), "/MP下载/岛国动作片")
+
+    def test_domestic_brand_routing(self):
+        p1 = parse_file("/pt/小姐姐/MD0165-6.mp4")
+        self.assertIsNotNone(p1)
+        self.assertEqual(p1.category, "domestic")
+        self.assertEqual(p1.brand, "麻豆传媒")
+        self.assertEqual(resolve_target_dir(p1), "/MP下载/岛国动作片/国产传媒/麻豆传媒")
+        m_dom = JavMetadata(number="MD0165-6", release_date="2024-05-01", category="domestic")
+        folder_dom, file_dom, _ = build_target_paths(p1, meta=m_dom)
+        self.assertEqual(folder_dom, "/MP下载/岛国动作片/国产传媒/麻豆传媒/2024-05-01.MD-0165-6")
+        self.assertEqual(file_dom, "/MP下载/岛国动作片/国产传媒/麻豆传媒/2024-05-01.MD-0165-6/MD-0165-6.mp4")
+
+        p2 = parse_file("/云下载/TMW001.mp4")
+        self.assertIsNotNone(p2)
+        self.assertEqual(p2.brand, "天美传媒")
+        self.assertEqual(resolve_target_dir(p2), "/MP下载/岛国动作片/国产传媒/天美传媒")
+
+        p3 = parse_file("/pt/小姐姐/91CM-001.mp4")
+        self.assertIsNotNone(p3)
+        self.assertEqual(p3.brand, "91制片厂")
+        self.assertEqual(resolve_target_dir(p3), "/MP下载/岛国动作片/国产传媒/91制片厂")
+
+
+
+    def test_chinese_actress_name_normalization_and_cache(self):
+        import tempfile
+        from pathlib import Path
+        from javorganizer.models import ActorInfo
+        from javorganizer.translator import Translator
+
+        # 1. Known JP -> ZH actress mapping in path builder
+        p_abf = parse_file("/云下载/ABF-403-LTX.mp4")
+        m_abf = JavMetadata(
+            number="ABF-403",
+            release_date="2026-11-26",
+            actors=[ActorInfo(name="涼森れむ", thumb="https://example.com/remu.jpg")],
+        )
+        folder_abf, file_abf, _ = build_target_paths(p_abf, meta=m_abf)
+        self.assertEqual(folder_abf, "/MP下载/岛国动作片/凉森玲梦/2026-11-26.ABF-403-LTX")
+        self.assertEqual(file_abf, "/MP下载/岛国动作片/凉森玲梦/2026-11-26.ABF-403-LTX/ABF-403-LTX.mp4")
+
+        # 2. Multi-actress JP -> ZH names
+        p_multi = parse_file("/云下载/SSNI-901.mp4")
+        m_multi = JavMetadata(
+            number="SSNI-901",
+            release_date="2020-10-19",
+            actors=[ActorInfo(name="楓カレン"), ActorInfo(name="坂道みる")],
+        )
+        folder_m, _, _ = build_target_paths(p_multi, meta=m_multi)
+        self.assertEqual(folder_m, "/MP下载/岛国动作片/多人合集/枫可怜,坂道美琉/2020-10-19.SSNI-901")
+
+        # 3. Translator.translate_metadata preserves actor.thumb and writes cache
+        with tempfile.TemporaryDirectory() as td:
+            cache_file = Path(td) / "actor_name_cache.json"
+            tr = Translator(provider="off", actor_cache_path=cache_file)
+            m_tr = tr.translate_metadata(m_abf)
+            self.assertEqual(m_tr.actors[0].name, "凉森玲梦")
+            self.assertEqual(m_tr.actors[0].thumb, "https://example.com/remu.jpg")
+
+            # Simulated AI resolution cache persistence
+            tr_ai = Translator(provider="gemini", api_key="dummy", actor_cache_path=cache_file)
+            tr_ai._translate_gemini = lambda prompt: '{"桜もこ": "樱萌子"}'
+            out = tr_ai.translate_actor_names(["桜もこ"])
+            self.assertEqual(out.get("桜もこ"), "樱萌子")
+            self.assertTrue(cache_file.is_file())
+            tr_reloaded = Translator(provider="off", actor_cache_path=cache_file)
+            self.assertEqual(tr_reloaded.translate_actor_names(["桜もこ"]).get("桜もこ"), "樱萌子")
+
+
+
+    def test_cloud115_move_reprocess_dedup(self):
+        import tempfile
+        from pathlib import Path
+        from javorganizer.cloud115 import Cloud115Watcher
+
+        with tempfile.TemporaryDirectory() as td:
+            watcher = Cloud115Watcher(Path(td) / "cloud115.db")
+            fkey = "115网盘Plus:3574558003279431460"
+            watcher.mark_processed(
+                fkey,
+                "/云下载/ABF-403-LTX.mp4",
+                "/岛国动作片/涼森れむ/2026-11-26.ABF-403/ABF-403-LTX.mp4",
+                "done",
+            )
+            # In move mode, moving an already-organized file back into /云下载 should re-process
+            self.assertFalse(watcher.should_skip_processed(fkey, "/云下载/ABF-403-LTX.mp4", mode="move"))
+            # In copy mode, it must still skip to avoid duplicates
+            self.assertTrue(watcher.should_skip_processed(fkey, "/云下载/ABF-403-LTX.mp4", mode="copy"))
+            # Same destination path is skipped
+            self.assertTrue(
+                watcher.should_skip_processed(
+                    fkey,
+                    "/岛国动作片/涼森れむ/2026-11-26.ABF-403/ABF-403-LTX.mp4",
+                    mode="move",
+                )
+            )
+            # skipped_no_meta stays skipped even in move mode
+            fkey2 = "115网盘Plus:999"
+            watcher.mark_processed(fkey2, "/云下载/unknown.mp4", "", "skipped_no_meta")
+            self.assertTrue(watcher.should_skip_processed(fkey2, "/云下载/unknown.mp4", mode="move"))
+
+    def test_cloud115_nested_scan_depth(self):
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from javorganizer.cloud115 import Cloud115Watcher
+
+        def mk(path: str, ftype: str, fid: str, size: int = 500 * 1024 * 1024):
+            name = path.rstrip("/").rsplit("/", 1)[-1]
+            return SimpleNamespace(storage="115网盘Plus", type=ftype, path=path, name=name, fileid=fid, size=size)
+
+        tree = {
+            "/云下载/": [
+                mk("/云下载/IPX-540-LTX.mp4", "file", "10"),
+                mk("/云下载/sub1/", "dir", "20"),
+                mk("/云下载/凉森玲梦/", "dir", "30"),
+                mk("/云下载/remux/", "dir", "40"),
+            ],
+            "/云下载/sub1/": [
+                mk("/云下载/sub1/SSIS-001.mp4", "file", "21"),
+            ],
+            "/云下载/凉森玲梦/": [
+                mk("/云下载/凉森玲梦/ABF-403-LTX/", "dir", "31"),
+            ],
+            "/云下载/凉森玲梦/ABF-403-LTX/": [
+                mk("/云下载/凉森玲梦/ABF-403-LTX/ABF-403-LTX.mp4", "file", "32"),
+                mk("/云下载/凉森玲梦/ABF-403-LTX/ABF-403-LTX.chs.srt", "file", "33"),
+            ],
+            "/云下载/remux/": [
+                mk("/云下载/remux/ABP-123.mp4", "file", "41"),
+            ],
+        }
+
+        class FakeChain:
+            def get_item(self, fi):
+                p = fi.path if fi.path in tree else fi.path.rstrip("/") + "/"
+                if p in tree:
+                    return mk(p, "dir", "root")
+                return None
+
+            def list_files(self, fi, recursion=False):
+                p = fi.path if fi.path in tree else fi.path.rstrip("/") + "/"
+                return tree.get(p, [])
+
+        with tempfile.TemporaryDirectory() as td:
+            watcher = Cloud115Watcher(Path(td) / "cloud115.db")
+            cands = watcher.scan_watch_dirs(
+                storagechain=FakeChain(),
+                watch_dirs=["/云下载"],
+                exclude_dirs=["remux"],
+                storage_name="115网盘Plus",
+                mode="move",
+            )
+            found = [(c[0].path, len(c[1]), c[2].path if c[2] else None) for c in cands]
+            self.assertEqual(
+                found,
+                [
+                    ("/云下载/IPX-540-LTX.mp4", 0, None),
+                    ("/云下载/sub1/SSIS-001.mp4", 0, "/云下载/sub1/"),
+                    ("/云下载/凉森玲梦/ABF-403-LTX/ABF-403-LTX.mp4", 1, "/云下载/凉森玲梦/ABF-403-LTX/"),
+                ],
+            )
+
+    def test_cloud115_skips_small_ad_videos(self):
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from javorganizer.cloud115 import Cloud115Watcher
+
+        def mk(path: str, ftype: str, fid: str, size=None):
+            name = path.rstrip("/").rsplit("/", 1)[-1]
+            return SimpleNamespace(storage="115网盘Plus", type=ftype, path=path, name=name, fileid=fid, size=size)
+
+        tree = {
+            "/最近接收/": [
+                mk("/最近接收/CAWB-068/", "dir", "1"),
+            ],
+            "/最近接收/CAWB-068/": [
+                mk("/最近接收/CAWB-068/CAWB-068-LTX-C.mp4", "file", "10", 4568953695),
+                mk("/最近接收/CAWB-068/CAWB-068-LTX-C(1).mp4", "file", "11", 13890047),
+                mk("/最近接收/CAWB-068/CAWB-068-LTX-C(2).mp4", "file", "12", 15089802),
+                mk("/最近接收/CAWB-068/CAWB-068-ad0.mp4", "file", "13", 0),
+                mk("/最近接收/CAWB-068/CAWB-068-unknown-size.mp4", "file", "14", None),
+            ],
+        }
+
+        class FakeChain:
+            def get_item(self, fi):
+                p = fi.path if fi.path in tree else fi.path.rstrip("/") + "/"
+                return mk(p, "dir", "root") if p in tree else None
+
+            def list_files(self, fi, recursion=False):
+                p = fi.path if fi.path in tree else fi.path.rstrip("/") + "/"
+                return tree.get(p, [])
+
+        with tempfile.TemporaryDirectory() as td:
+            watcher = Cloud115Watcher(Path(td) / "cloud115.db")
+            cands = watcher.scan_watch_dirs(
+                storagechain=FakeChain(),
+                watch_dirs=["/最近接收"],
+                exclude_dirs=[],
+                storage_name="115网盘Plus",
+                mode="move",
+                min_video_size_mb=100,
+            )
+            paths = [c[0].path for c in cands]
+            self.assertEqual(
+                paths,
+                [
+                    "/最近接收/CAWB-068/CAWB-068-LTX-C.mp4",
+                    "/最近接收/CAWB-068/CAWB-068-unknown-size.mp4",
+                ],
+            )
+
+            # min_video_size_mb=0 disables filtering
+            all_cands = watcher.scan_watch_dirs(
+                storagechain=FakeChain(),
+                watch_dirs=["/最近接收"],
+                exclude_dirs=[],
+                storage_name="115网盘Plus",
+                mode="move",
+                min_video_size_mb=0,
+            )
+            self.assertEqual(len(all_cands), 5)
+
+
+class TestNfoAndTranslator(unittest.TestCase):
+    def test_nfo_xml_valid(self):
+        p = parse_file("/pt/START-663/START-663-UC.mp4")
+        m = JavMetadata(
+            number="START-663",
+            title="原タイトル",
+            original_title="原タイトル",
+            title_zh="测试中文标题",
+            plot_zh="测试中文简介",
+            release_date="2025-01-15",
+            year="2025",
+            runtime=120,
+            studio="SOD Create",
+            rating=8.6,
+            votes=42,
+            actors=[ActorInfo(name="小凑四叶", thumb="https://example.com/a.jpg")],
+            genres=["剧情", "单女优"],
+        )
+        xml_str = build_nfo_xml(m, p, "START-663-破解-C")
+        root = ET.fromstring(xml_str)
+        self.assertEqual(root.tag, "movie")
+        self.assertEqual(root.findtext("num"), "START-663")
+        self.assertIn("测试中文标题", root.findtext("title"))
+        self.assertEqual(root.findtext("poster"), "START-663-破解-C-poster.jpg")
+
+    def test_deprecated_gemini_model_guard(self):
+        t = Translator(provider="gemini", model="gemini-2.5-flash")
+        self.assertEqual(t.model, DEFAULT_GEMINI_MODEL)
+        t_autofill = Translator(provider="gemini", model="demo_user")
+        self.assertEqual(t_autofill.model, DEFAULT_GEMINI_MODEL)
+
+    def test_all_watermark_styles_render(self):
+        from javorganizer.artwork import WATERMARK_STYLES, apply_watermarks, render_style_preview_b64
+        from PIL import Image
+
+        img = Image.new("RGB", (300, 450), (40, 40, 60))
+        for s in WATERMARK_STYLES:
+            for pos in ("top_left", "top_right", "bottom_left", "bottom_right"):
+                out = apply_watermarks(img, ["中字", "破解"], style=s["id"], position=pos)
+                self.assertEqual(out.size, (300, 450))
+            b64 = render_style_preview_b64(style=s["id"], position="top_left")
+            self.assertTrue(b64.startswith("data:image/jpeg;base64,"))
+            self.assertGreater(len(b64), 1000)
+
+    def test_all_watermark_fonts_and_custom_fallback(self):
+        from javorganizer.artwork import (
+            ASSETS_DIR,
+            WATERMARK_FONTS,
+            render_style_preview_bytes,
+            resolve_font_path,
+        )
+
+        rendered = {}
+        for f in WATERMARK_FONTS:
+            if f["id"] == "custom":
+                continue
+            raw = render_style_preview_bytes(style="pill_row", position="top_left", font_id=f["id"])
+            self.assertTrue(raw.startswith(b"\xff\xd8"))
+            self.assertGreater(len(raw), 1000)
+            rendered[f["id"]] = raw
+
+        # Distinct bundled fonts must produce different rendered images
+        self.assertNotEqual(rendered["pmzd"], rendered["chaohei"])
+        self.assertNotEqual(rendered["pmzd"], rendered["yasong"])
+
+        # Valid custom font path
+        valid_font = str(ASSETS_DIR / "font.ttf")
+        resolved, is_fb = resolve_font_path(font_id="custom", custom_font=valid_font)
+        self.assertEqual(resolved, valid_font)
+        self.assertFalse(is_fb)
+        custom_raw = render_style_preview_bytes(style="pill_row", position="top_left", font_id="custom", custom_font=valid_font)
+        self.assertTrue(custom_raw.startswith(b"\xff\xd8"))
+
+        # Missing & disallowed custom font paths must fall back gracefully
+        for bad_path in ("/nonexistent/font.ttf", "/etc/passwd", "../evil.ttf", ""):
+            r_bad, fb_bad = resolve_font_path(font_id="custom", custom_font=bad_path)
+            self.assertIsNone(r_bad)
+            self.assertTrue(fb_bad)
+            fb_raw = render_style_preview_bytes(style="pill_row", position="top_left", font_id="custom", custom_font=bad_path)
+            self.assertTrue(fb_raw.startswith(b"\xff\xd8"))
+            self.assertGreater(len(fb_raw), 1000)
+
+    def test_ltx_parsing_routing_and_badge(self):
+        from javorganizer.artwork import WATERMARK_STYLES, apply_watermarks
+        from PIL import Image
+
+        p1 = parse_file("/pt/小姐姐/MIDA-887-LTX.mp4")
+        self.assertIsNotNone(p1)
+        self.assertTrue(p1.is_ltx)
+        self.assertTrue(p1.is_cracked)
+        self.assertFalse(p1.is_uncensored)
+        self.assertEqual(p1.output_stem, "MIDA-887-LTX")
+        self.assertEqual(p1.watermark_badges, ["LTX"])
+        self.assertEqual(resolve_target_dir(p1), "/MP下载/岛国动作片")
+        self.assertEqual(resolve_target_dir(p1, raw_rules=EXPLICIT_RULES), "/MP下载/岛国动作片/无码破解")
+
+        p2 = parse_file("/pt/小姐姐/[LTX] IPX-540-C.mp4")
+        self.assertIsNotNone(p2)
+        self.assertTrue(p2.is_ltx)
+        self.assertTrue(p2.has_chinese_sub)
+        self.assertEqual(p2.output_stem, "IPX-540-LTX-C")
+        self.assertEqual(p2.watermark_badges, ["中字", "LTX"])
+        self.assertEqual(resolve_target_dir(p2), "/MP下载/岛国动作片")
+        self.assertEqual(resolve_target_dir(p2, raw_rules=EXPLICIT_RULES), "/MP下载/岛国动作片/无码破解")
+
+        img = Image.new("RGB", (300, 450), (30, 35, 50))
+        for s in WATERMARK_STYLES:
+            out = apply_watermarks(img, ["中字", "LTX"], style=s["id"], position="top_left")
+            self.assertEqual(out.size, (300, 450))
+
+    def test_mteam_helpers_and_store(self):
+        from datetime import datetime
+        from javorganizer.mteam import MTeamStore, detect_mteam_features, is_torrent_free
+
+        now = datetime(2026, 12, 1, 18, 0, 0)
+        # Direct FREE
+        self.assertTrue(is_torrent_free({"status": {"discount": "FREE"}}, now=now))
+        # Site-wide promotionRule FREE even when status.discount is PERCENT_50
+        self.assertTrue(
+            is_torrent_free(
+                {
+                    "status": {
+                        "discount": "PERCENT_50",
+                        "promotionRule": {
+                            "discount": "FREE",
+                            "startTime": "2026-12-01 00:00:00",
+                            "endTime": "2026-12-03 23:59:59",
+                        },
+                    }
+                },
+                now=now,
+            )
+        )
+        # Expired promo -> not free
+        self.assertFalse(
+            is_torrent_free(
+                {
+                    "status": {
+                        "discount": "NORMAL",
+                        "promotionRule": {
+                            "discount": "FREE",
+                            "startTime": "2026-11-01 00:00:00",
+                            "endTime": "2026-11-02 00:00:00",
+                        },
+                    }
+                },
+                now=now,
+            )
+        )
+
+        feat = detect_mteam_features(
+            {
+                "name": "IPX-540 尻辱オフィス",
+                "smallDescr": "98堂中字 LTX模型破解",
+                "labelsNew": ["中字", "AI破解"],
+            }
+        )
+        self.assertTrue(feat["is_ltx"])
+        self.assertTrue(feat["is_cracked"])
+        self.assertTrue(feat["has_chinese_sub"])
+
+        with tempfile.TemporaryDirectory() as td:
+            store = MTeamStore(Path(td) / "mteam.db")
+            store.record_pushed(
+                torrent_id="1303619",
+                number="IPX-540",
+                name="IPX-540",
+                small_descr="LTX模型破解",
+                labels=["中字", "AI破解"],
+                size_bytes=7037982580,
+                is_ltx=True,
+                is_cracked=True,
+                has_chinese_sub=True,
+            )
+            self.assertTrue(store.is_already_pushed("1303619", "IPX-540"))
+            self.assertFalse(store.is_already_pushed("999999", "SSIS-001"))
+            hint = store.get_feature_hint_by_number("IPX-540")
+            self.assertIsNotNone(hint)
+            self.assertEqual(hint["is_ltx"], 1)
+            self.assertEqual(hint["has_chinese_sub"], 1)
+
+            import time
+            store.enqueue_cleanup("IPX-540", "/pt/小姐姐/IPX-540.mp4", delay_minutes=1)
+            self.assertEqual(len(store.list_due_cleanups()), 0)
+            due = store.list_due_cleanups(now_ts=time.time() + 120)
+            self.assertEqual(len(due), 1)
+            self.assertEqual(due[0]["number"], "IPX-540")
+            store.mark_cleanup(due[0]["id"], "deleted")
+            self.assertEqual(len(store.list_due_cleanups(now_ts=time.time() + 120)), 0)
+
+    def test_plot_translate_off_gfriends_and_fanza_graphql(self):
+        import json
+        from javorganizer.scrapers.dmm import _parse_fanza_graphql_content
+        from javorganizer.scrapers.gfriends import GfriendsResolver
+        from javorganizer.scrapers.base import HttpClient
+
+        # 1. plot_translate_mode="off" preserves original plot
+        t_off = Translator(provider="off", plot_translate_mode="off")
+        m = JavMetadata(number="START-663", title="タイトル", plot="日本語のあらすじ", plot_zh="旧译")
+        m = t_off.translate_metadata(m)
+        self.assertEqual(m.plot_zh, "")
+        self.assertEqual(m.display_plot, "日本語のあらすじ")
+
+        # 2. Gfriends Simplified/Traditional match
+        with tempfile.TemporaryDirectory() as td:
+            cache_file = Path(td) / "gfriends_tree.json"
+            cache_file.write_text(
+                json.dumps({"Content": {"y-Minnano": {"神木麗.jpg": "神木麗.jpg?t=1"}}}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            gf = GfriendsResolver(Path(td), HttpClient(use_mp_proxy=False))
+            self.assertIn("神木麗.jpg", gf.lookup("神木麗"))
+            self.assertIn("神木麗.jpg", gf.lookup("神木丽"))
+
+        # 3. FANZA GraphQL parser
+        gql_meta = _parse_fanza_graphql_content(
+            {
+                "id": "1start00663",
+                "title": "逆NTR全裸シルエットゲーム",
+                "description": "影絵フェチの皆様お待ちかね！",
+                "packageImage": {"largeUrl": "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/1start00663/1start00663pl.jpg"},
+                "maker": {"name": "SODクリエイト"},
+                "actresses": [{"name": "神木麗"}],
+            },
+            "START-663",
+            "1start00663",
+        )
+        self.assertIsNotNone(gql_meta)
+        self.assertEqual(gql_meta.plot, "影絵フェチの皆様お待ちかね！")
+        self.assertEqual(gql_meta.studio, "SODクリエイト")
+        self.assertEqual(gql_meta.actors[0].name, "神木麗")
+
+    def test_crack_model_badge_toggle(self):
+        from javorganizer.artwork import render_style_preview_bytes
+
+        p_ltx = parse_file("/pt/小姐姐/MIDA-887-LTX-C.mp4")
+        self.assertIsNotNone(p_ltx)
+        self.assertEqual(p_ltx.crack_model, "LTX")
+        self.assertEqual(p_ltx.get_watermark_badges(True), ["中字", "LTX"])
+        self.assertEqual(p_ltx.get_watermark_badges(False), ["中字", "破解"])
+
+        p_teco = parse_file("/pt/小姐姐/SSIS-123-TECO.mp4")
+        self.assertIsNotNone(p_teco)
+        self.assertEqual(p_teco.crack_model, "TECO")
+        self.assertEqual(p_teco.get_watermark_badges(True), ["TECO"])
+        self.assertEqual(p_teco.get_watermark_badges(False), ["破解"])
+
+        p_ai = parse_file("/pt/小姐姐/ABC-123-AI破解.mp4")
+        self.assertIsNotNone(p_ai)
+        self.assertEqual(p_ai.crack_model, "AI")
+        self.assertEqual(p_ai.get_watermark_badges(True), ["AI"])
+        self.assertEqual(p_ai.get_watermark_badges(False), ["破解"])
+
+        b_on = render_style_preview_bytes(style="pill_row", use_crack_model=True)
+        b_off = render_style_preview_bytes(style="pill_row", use_crack_model=False)
+        self.assertNotEqual(b_on, b_off)
+
+    def test_engine_skips_low_res_ps_cover(self):
+        from javorganizer.scrapers.engine import ScraperEngine
+
+        with tempfile.TemporaryDirectory() as td:
+            eng = ScraperEngine(Path(td), use_mp_proxy=False)
+            results = {
+                "r18dev": JavMetadata(
+                    number="HMN-751",
+                    title="Test",
+                    cover_url="https://pics.dmm.co.jp/mono/movie/adult/hmn751/hmn751ps.jpg",
+                    source="r18dev",
+                ),
+                "dmm": JavMetadata(
+                    number="HMN-751",
+                    title="Test",
+                    cover_url="https://pics.dmm.co.jp/digital/video/hmn00751/hmn00751pl.jpg",
+                    source="dmm",
+                ),
+            }
+            merged = eng._aggregate("HMN-751", "censored", results)
+            self.assertEqual(
+                merged.cover_url,
+                "https://pics.dmm.co.jp/digital/video/hmn00751/hmn00751pl.jpg",
+            )
+
+    def test_xcity_plot_fallback_and_order(self):
+        from bs4 import BeautifulSoup
+        from javorganizer.scrapers import dmm as dmm_mod
+        from javorganizer.scrapers.engine import ScraperEngine
+
+        list_html = """
+        <html><body>
+          <a href="/avod/detail/?id=999">wrong</a>
+          <a href="/avod/detail/?id=181435">match</a>
+        </body></html>
+        """
+        wrong_html = '<html><body><span id="hinban">OTHER001</span><div id="avodDetails"><p class="lead">无关影片的简介内容长度超过二十个字符。</p></div></body></html>'
+        right_html = '<html><body><span id="hinban">ABW339</span><div id="avodDetails"><p class="lead">プレステージ専属女優『涼森れむ』が禁断の三角関係に溺れる完全日文剧情简介。</p></div></body></html>'
+
+        class FakeClient:
+            use_mp_proxy = False
+            proxy = None
+
+            def get_soup(self, url):
+                if "avod/list" in url:
+                    return BeautifulSoup(list_html, "html.parser")
+                if "id=999" in url:
+                    return BeautifulSoup(wrong_html, "html.parser")
+                if "id=181435" in url:
+                    return BeautifulSoup(right_html, "html.parser")
+                return None
+
+        plot = dmm_mod.fetch_xcity_plot(FakeClient(), "ABW-339")
+        self.assertIn("禁断の三角関係", plot)
+
+        call_order = []
+        orig_xcity = dmm_mod.fetch_xcity_plot
+        orig_j321 = dmm_mod.fetch_jav321_plot
+        try:
+            dmm_mod.fetch_xcity_plot = lambda client, num: (call_order.append("xcity"), "XCity完整日文简介" * 3)[1]
+            dmm_mod.fetch_jav321_plot = lambda client, num: (call_order.append("jav321"), "Jav321简介")[1]
+            with tempfile.TemporaryDirectory() as td:
+                eng = ScraperEngine(Path(td), use_mp_proxy=False)
+                merged = eng._aggregate(
+                    "ABW-339",
+                    "censored",
+                    {
+                        "javbus": JavMetadata(
+                            number="ABW-339",
+                            title="Test ABW-339",
+                            cover_url="https://pics.dmm.co.jp/digital/video/118abw00339/118abw00339pl.jpg",
+                            source="javbus",
+                        )
+                    },
+                )
+                self.assertEqual(call_order, ["xcity"])
+                self.assertIn("XCity完整日文简介", merged.plot)
+        finally:
+            dmm_mod.fetch_xcity_plot = orig_xcity
+            dmm_mod.fetch_jav321_plot = orig_j321
+
+    def test_javdb_female_actor_filter(self):
+        from bs4 import BeautifulSoup
+        from javorganizer.scrapers.javdb import _parse_javdb_actors
+
+        # 1. With a.actor-female present -> ignores actor-male and untyped links
+        html_typed = """
+        <span class="value">
+          <a class="actor-female" href="/actors/1">涼森れむ♀</a>
+          <a class="actor-male" href="/actors/2">小田切♂</a>
+          <a href="/actors/3">清水健♂</a>
+        </span>
+        """
+        v1 = BeautifulSoup(html_typed, "html.parser").select_one("span.value")
+        a1 = _parse_javdb_actors(v1)
+        self.assertEqual([a.name for a in a1], ["涼森れむ"])
+
+        # 2. Fallback when no a.actor-female -> skips actor-male and sibling male glyph
+        html_fallback = """
+        <span class="value">
+          <a href="/actors/1">楓カレン</a><strong class="symbol female">♀</strong>
+          <a href="/actors/2">森山</a><strong class="symbol male">♂</strong>
+          <a class="actor-male" href="/actors/3">森林原人</a>
+        </span>
+        """
+        v2 = BeautifulSoup(html_fallback, "html.parser").select_one("span.value")
+        a2 = _parse_javdb_actors(v2)
+        self.assertEqual([a.name for a in a2], ["楓カレン"])
+
+    def test_gfriends_space_and_bracket_alias_lookup(self):
+        import json
+        from javorganizer.scrapers.base import HttpClient
+        from javorganizer.scrapers.gfriends import GfriendsResolver
+
+        with tempfile.TemporaryDirectory() as td:
+            cache_file = Path(td) / "gfriends_tree.json"
+            cache_file.write_text(
+                json.dumps(
+                    {
+                        "Content": {
+                            "y-Prestige": {
+                                "涼森れむ.jpg": "涼森れむ.jpg?t=1",
+                                "三上悠亜.jpg": "三上悠亜.jpg?t=2",
+                            }
+                        }
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            gf = GfriendsResolver(Path(td), HttpClient(use_mp_proxy=False))
+            self.assertIn("涼森れむ.jpg", gf.lookup("涼森 れむ"))
+            self.assertIn("涼森れむ.jpg", gf.lookup("涼森玲夢（涼森 れむ / すずもりれむ）"))
+            self.assertIn("三上悠亜.jpg", gf.lookup("鬼頭桃菜 (三上悠亚)"))
+
+    def test_engine_actor_merge_filters_javdb_males_and_merges_aliases(self):
+        import json
+        from javorganizer.scrapers.engine import ScraperEngine
+
+        with tempfile.TemporaryDirectory() as td:
+            cache_file = Path(td) / "gfriends_tree.json"
+            cache_file.write_text(
+                json.dumps(
+                    {
+                        "Content": {
+                            "y-Prestige": {
+                                "涼森れむ.jpg": "涼森れむ.jpg?t=1",
+                                "美ノ嶋めぐり.jpg": "美ノ嶋めぐり.jpg?t=2",
+                            }
+                        }
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            eng = ScraperEngine(Path(td), use_mp_proxy=False)
+            results = {
+                "dmm": JavMetadata(
+                    number="ABW-339",
+                    title="Test",
+                    plot="已有完整日文简介" * 3,
+                    cover_url="https://pics.dmm.co.jp/digital/video/118abw00339/118abw00339pl.jpg",
+                    actors=[ActorInfo(name="涼森れむ")],
+                    source="dmm",
+                ),
+                "javdb": JavMetadata(
+                    number="ABW-339",
+                    title="Test",
+                    actors=[
+                        ActorInfo(name="涼森 玲夢 (涼森れむ)"),  # bracket alias -> collapses cleanly
+                        ActorInfo(name="しみけん"),               # male not in Gfriends -> filtered out
+                        ActorInfo(name="美ノ嶋めぐり"),           # actress in Gfriends -> kept
+                    ],
+                    source="javdb",
+                ),
+            }
+            merged = eng._aggregate("ABW-339", "censored", results)
+            names = [a.name for a in merged.actors]
+            self.assertEqual(names, ["涼森れむ", "美ノ嶋めぐり"])
+            self.assertIn("涼森れむ.jpg", merged.actors[0].thumb)
+            self.assertIn("美ノ嶋めぐり.jpg", merged.actors[1].thumb)
+
+    def test_unified_suffix_folder_and_post_sub_upgrade(self):
+        p_abf = parse_file("/云下载/ABF-403-LTX.mp4")
+        m_abf = JavMetadata(number="ABF-403", release_date="2026-11-26", actors=[ActorInfo(name="涼森れむ")])
+        f1, file1, _ = build_target_paths(p_abf, meta=m_abf)
+        self.assertEqual(f1, "/MP下载/岛国动作片/凉森玲梦/2026-11-26.ABF-403-LTX")
+        self.assertEqual(file1, "/MP下载/岛国动作片/凉森玲梦/2026-11-26.ABF-403-LTX/ABF-403-LTX.mp4")
+        self.assertEqual(p_abf.get_watermark_badges(True), ["LTX"])
+        self.assertEqual(p_abf.get_watermark_badges(False), ["破解"])
+
+        # Simulate auto-downloaded Chinese subtitle
+        p_abf.has_chinese_sub = True
+        f2, file2, _ = build_target_paths(p_abf, meta=m_abf)
+        self.assertEqual(f2, "/MP下载/岛国动作片/凉森玲梦/2026-11-26.ABF-403-LTX-C")
+        self.assertEqual(file2, "/MP下载/岛国动作片/凉森玲梦/2026-11-26.ABF-403-LTX-C/ABF-403-LTX-C.mp4")
+
+        # 4K + cracked + C
+        p_4k = parse_file("/云下载/SNOS-127-UC-4K.mp4")
+        m_4k = JavMetadata(number="SNOS-127", release_date="2026-03-05", actors=[ActorInfo(name="涼森れむ")])
+        f4k, file4k, _ = build_target_paths(p_4k, meta=m_4k)
+        self.assertEqual(f4k, "/MP下载/岛国动作片/凉森玲梦/2026-03-05.SNOS-127-破解-C-4K")
+        self.assertEqual(file4k, "/MP下载/岛国动作片/凉森玲梦/2026-03-05.SNOS-127-破解-C-4K/SNOS-127-破解-C-4K.mp4")
+
+        # Multi-part CD1 stays only on filename
+        p_cd = parse_file("/云下载/ABF-403-LTX-CD1.mp4")
+        fcd, filecd, _ = build_target_paths(p_cd, meta=m_abf)
+        self.assertEqual(fcd, "/MP下载/岛国动作片/凉森玲梦/2026-11-26.ABF-403-LTX")
+        self.assertEqual(filecd, "/MP下载/岛国动作片/凉森玲梦/2026-11-26.ABF-403-LTX/ABF-403-LTX-CD1.mp4")
+
+        # Plain release without suffix
+        p_plain = parse_file("/云下载/PPR-004.mp4")
+        m_plain = JavMetadata(number="PPR-004", release_date="2026-03-06", actors=[ActorInfo(name="涼森れむ")])
+        fp, filep, _ = build_target_paths(p_plain, meta=m_plain)
+        self.assertEqual(fp, "/MP下载/岛国动作片/凉森玲梦/2026-03-06.PPR-004")
+        self.assertEqual(filep, "/MP下载/岛国动作片/凉森玲梦/2026-03-06.PPR-004/PPR-004.mp4")
+
+
+if __name__ == "__main__":
+    unittest.main()
