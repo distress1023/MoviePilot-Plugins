@@ -175,8 +175,15 @@ def download_image(url: str, proxy: Optional[str] = None, use_mp_proxy: bool = T
     }
     proxies = _resolve_proxy(proxy, use_mp_proxy)
     try:
+        import hashlib
+
         r = requests.get(url, headers=headers, proxies=proxies, timeout=20)
         if r.status_code != 200 or len(r.content) < 1024:
+            return None
+        final_url = str(getattr(r, "url", "") or "").lower()
+        if "now_printing" in final_url or "noimage" in final_url:
+            return None
+        if hashlib.md5(r.content).hexdigest() == "8c6455760bf9c0c487142280fcef1877":
             return None
         img = Image.open(BytesIO(r.content))
         return img.convert("RGB")

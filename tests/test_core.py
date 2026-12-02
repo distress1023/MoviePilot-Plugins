@@ -621,7 +621,10 @@ class TestNfoAndTranslator(unittest.TestCase):
         from javorganizer.scrapers.engine import ScraperEngine
 
         with tempfile.TemporaryDirectory() as td:
+            from types import SimpleNamespace
             eng = ScraperEngine(Path(td), use_mp_proxy=False)
+            eng.client.get = lambda url, **kw: SimpleNamespace(status_code=200, url=url, content=b"x" * 30000)
+            eng.client.get_soup = lambda *a, **kw: None
             results = {
                 "r18dev": JavMetadata(
                     number="HMN-751",
@@ -679,7 +682,9 @@ class TestNfoAndTranslator(unittest.TestCase):
             dmm_mod.fetch_xcity_plot = lambda client, num: (call_order.append("xcity"), "XCity完整日文简介" * 3)[1]
             dmm_mod.fetch_jav321_plot = lambda client, num: (call_order.append("jav321"), "Jav321简介")[1]
             with tempfile.TemporaryDirectory() as td:
+                from types import SimpleNamespace
                 eng = ScraperEngine(Path(td), use_mp_proxy=False)
+                eng.client.get = lambda url, **kw: SimpleNamespace(status_code=200, url=url, content=b"x" * 30000)
                 merged = eng._aggregate(
                     "ABW-339",
                     "censored",
@@ -772,7 +777,10 @@ class TestNfoAndTranslator(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
+            from types import SimpleNamespace
             eng = ScraperEngine(Path(td), use_mp_proxy=False)
+            eng.client.get = lambda url, **kw: SimpleNamespace(status_code=200, url=url, content=b"x" * 30000)
+            eng.client.get_soup = lambda *a, **kw: None
             results = {
                 "dmm": JavMetadata(
                     number="ABW-339",
@@ -798,6 +806,150 @@ class TestNfoAndTranslator(unittest.TestCase):
             self.assertEqual(names, ["涼森れむ", "美ノ嶋めぐり"])
             self.assertIn("涼森れむ.jpg", merged.actors[0].thumb)
             self.assertIn("美ノ嶋めぐり.jpg", merged.actors[1].thumb)
+
+    def test_parser_chinese_brackets_and_amateur_prefix(self):
+        p1 = parse_file("/最近接收/【DPMI-080】测试.mp4")
+        self.assertIsNotNone(p1)
+        self.assertEqual(p1.number, "DPMI-080")
+
+        p2 = parse_file("/最近接收/（ABF-403）-LTX.mp4")
+        self.assertIsNotNone(p2)
+        self.assertEqual(p2.number, "ABF-403")
+        self.assertTrue(p2.is_ltx)
+        self.assertEqual(p2.output_stem, "ABF-403-LTX")
+
+        p3 = parse_file("/最近接收/390JAC-095.mp4")
+        self.assertIsNotNone(p3)
+        self.assertEqual(p3.number, "390JAC-095")
+        self.assertEqual(p3.category, "amateur")
+
+    def test_dmm_placeholder_image_rejection_and_engine_fallback(self):
+        import hashlib
+        from types import SimpleNamespace
+        from javorganizer.scrapers import dmm as dmm_mod
+        from javorganizer.scrapers.engine import ScraperEngine
+
+        real_bytes = b"x" * 30000
+        placeholder_md5_bytes = b"bad_placeholder"
+        orig_md5 = dmm_mod.hashlib.md5
+
+        self.assertTrue(dmm_mod.is_placeholder_image_response(None))
+        self.assertTrue(
+            dmm_mod.is_placeholder_image_response(
+                SimpleNamespace(status_code=200, url="https://pics.dmm.co.jp/mono/movie/now_printing.jpg", content=real_bytes)
+            )
+        )
+        self.assertTrue(
+            dmm_mod.is_placeholder_image_response(
+                SimpleNamespace(status_code=200, url="https://pics.dmm.co.jp/mono/movie/noimage.jpg", content=real_bytes)
+            )
+        )
+        self.assertTrue(
+            dmm_mod.is_placeholder_image_response(
+                SimpleNamespace(status_code=200, url="https://pics.dmm.co.jp/digital/video/abc00123/abc00123pl.jpg", content=b"tiny")
+            )
+        )
+        self.assertFalse(
+            dmm_mod.is_placeholder_image_response(
+                SimpleNamespace(status_code=200, url="https://pics.dmm.co.jp/digital/video/abc00123/abc00123pl.jpg", content=real_bytes)
+            )
+        )
+
+        # Engine skips DMM placeholder cover and picks avbase/javbus HD cover
+        with tempfile.TemporaryDirectory() as td:
+            eng = ScraperEngine(Path(td), use_mp_proxy=False)
+            eng.client.get = lambda url: SimpleNamespace(
+                status_code=200,
+                url="https://pics.dmm.co.jp/mono/now_printing.jpg",
+                content=real_bytes,
+            )
+            results = {
+                "dmm": JavMetadata(
+                    number="ABC-123",
+                    title="Test",
+                    plot="已有剧情" * 5,
+                    cover_url="https://pics.dmm.co.jp/digital/video/abc00123/abc00123pl.jpg",
+                    source="dmm",
+                ),
+                "avbase": JavMetadata(
+                    number="ABC-123",
+                    title="Test",
+                    cover_url="https://image.mgstage.com/images/prestige/abc/123/pb_e_abc-123.jpg",
+                    source="avbase",
+                ),
+            }
+            merged = eng._aggregate("ABC-123", "censored", results)
+            self.assertEqual(merged.cover_url, "https://image.mgstage.com/images/prestige/abc/123/pb_e_abc-123.jpg")
+
+    def test_avbase_next_data_and_search_fallback(self):
+        import json
+        from bs4 import BeautifulSoup
+        from javorganizer.scrapers import avbase as avbase_mod
+
+        next_data = {
+            "props": {
+                "pageProps": {
+                    "work": {
+                        "title": "ABF-399 テスト作品",
+                        "min_date": "2026-09-01T00:00:00.000Z",
+                        "casts": [{"actor": {"name": "涼森れむ"}}],
+                        "genres": [{"name": "単体作品"}],
+                        "products": [
+                            {
+                                "source": "fanza",
+                                "image_url": "https://pics.dmm.co.jp/digital/video/abf399/abf399pl.jpg",
+                                "maker": {"name": "プレステージ"},
+                                "iteminfo": {"director": "監督太郎", "volume": "120分"},
+                            },
+                            {
+                                "source": "mgstage",
+                                "image_url": "https://image.mgstage.com/images/prestige/abf/399/pb_e_abf-399.jpg",
+                                "date": "2026/09/01",
+                                "iteminfo": {"description": "MGStage 完整日文剧情描述，长度足够通过验证。"},
+                                "sample_image_urls": [{"l": "https://image.mgstage.com/cap1.jpg"}],
+                            },
+                        ],
+                    }
+                }
+            }
+        }
+        detail_html = f'<html><head><script id="__NEXT_DATA__" type="application/json">{json.dumps(next_data, ensure_ascii=False)}</script></head><body><h1>ABF-399 テスト作品</h1></body></html>'
+        search_html = '<html><body><a href="/works/prestige:ABF-399">ABF-399</a></body></html>'
+
+        class FakeClient:
+            def get_soup(self, url):
+                if url == "https://www.avbase.net/works/ABF-399":
+                    return BeautifulSoup("<html><body><h1>404 Not Found</h1></body></html>", "html.parser")
+                if "/works?q=ABF-399" in url:
+                    return BeautifulSoup(search_html, "html.parser")
+                if url == "https://www.avbase.net/works/prestige:ABF-399":
+                    return BeautifulSoup(detail_html, "html.parser")
+                return None
+
+        meta = avbase_mod.scrape(FakeClient(), "ABF-399")
+        self.assertIsNotNone(meta)
+        self.assertEqual(meta.cover_url, "https://image.mgstage.com/images/prestige/abf/399/pb_e_abf-399.jpg")
+        self.assertIn("MGStage 完整日文剧情描述", meta.plot)
+        self.assertEqual(meta.director, "監督太郎")
+        self.assertEqual(meta.runtime, 120)
+        self.assertEqual(meta.studio, "プレステージ")
+        self.assertEqual(meta.release_date, "2026-09-01")
+        self.assertEqual([a.name for a in meta.actors], ["涼森れむ"])
+
+    def test_gemini_safety_config_and_structured_translate_fallback(self):
+        cfg = Translator._build_gemini_config()
+        if cfg is not None:
+            self.assertEqual(len(cfg.safety_settings), 4)
+            for s in cfg.safety_settings:
+                self.assertIn(str(s.threshold).upper().split(".")[-1], ("OFF", "BLOCK_NONE"))
+
+        tr = Translator(provider="gemini", api_key="dummy", plot_translate_mode="follow_ai")
+        tr._translate_gemini = lambda prompt: ""
+        tr._translate_google = lambda text: "谷歌兜底译文:" + text
+        t_zh, p_zh, used_ai = tr.translate_title_and_plot("日本語タイトル", "日本語あらすじ", fallback_google_on_block=True)
+        self.assertFalse(used_ai)
+        self.assertIn("谷歌兜底译文", t_zh)
+        self.assertIn("谷歌兜底译文", p_zh)
 
     def test_unified_suffix_folder_and_post_sub_upgrade(self):
         p_abf = parse_file("/云下载/ABF-403-LTX.mp4")

@@ -1,4 +1,4 @@
-# JavOrganizer - MoviePilot v3 成人电影刮削整理插件（v1.1.0）
+# JavOrganizer - MoviePilot v3 成人电影刮削整理插件（v1.2.0）
 
 > **MoviePilot v3 插件市场地址**：[`https://github.com/distress1023/MoviePilot-Plugins/`](https://github.com/distress1023/MoviePilot-Plugins/)  
 > 在 MoviePilot v3「设定 / 环境变量 `PLUGIN_MARKET`」或插件市场中添加上述仓库地址，即可直接在线搜索、安装与更新 **成人电影刮削整理（JavOrganizer）**。
@@ -45,6 +45,13 @@
 | **OneSTRM / Emby（可选）** | 如使用 302 `.strm` 播放，需提前部署 OneSTRM 与 Emby |
 
 ---
+
+## v1.2.0 更新要点
+
+- **Gemini 安全过滤放开与翻译兜底**：显式放开 4 项可配置安全过滤阈值（`OFF/BLOCK_NONE`）减少成人标题/简介误拦，将真实拦截原因记录到告警日志，新增结构化单次标题+简介翻译及遇到拦截时自动降级 Google 翻译兜底。
+- **AVBase 刮削器增强**：完整解析 `__NEXT_DATA__` 官方无水印高清封面、女优、简介、厂牌与剧照，支持 `prestige:ABF-399` 等前缀搜索回退与多商品合并，并纳入素人优先链路。
+- **DMM 占位封面拦截与回退**：自动识别并跳过 `NOW PRINTING` / `noimage` 占位封面图，自动回退其他高清封面源。
+- **番号与素人识别优化**：支持 `【DPMI-080】` 等中文括号包裹番号识别，兼容 `390JAC-095` 等 3–4 位数字前缀去前缀匹配，优化素人早停逻辑并去除 R18.dev 冗余请求。
 
 ## v1.1.0 更新要点
 

@@ -99,14 +99,14 @@ class ScraperEngine:
         elif category == "fc2":
             order = ["fc2", "javdb", "javbus"]
         elif category == "amateur":
-            order = ["mgstage", "dmm", "javdb", "javbus", "r18dev"]
+            order = ["mgstage", "avbase", "javdb", "javbus", "dmm", "r18dev"]
         elif category == "uncensored":
             order = ["javbus", "javdb", "avbase"]
         else:
             order = ["r18dev", "dmm", "javbus", "javdb", "avbase"]
         return [s for s in order if s in self.enabled_sources]
 
-    def _call_source(self, source: str, number: str) -> Optional[JavMetadata]:
+    def _call_source_once(self, source: str, number: str) -> Optional[JavMetadata]:
         try:
             if source == "madou":
                 return madou.scrape(self.client, number)
@@ -126,6 +126,19 @@ class ScraperEngine:
                 return fc2.scrape(self.client, number)
         except Exception:
             return None
+        return None
+
+    def _call_source(self, source: str, number: str) -> Optional[JavMetadata]:
+        meta = self._call_source_once(source, number)
+        if meta is not None:
+            return meta
+        if source == "javbus":
+            stripped = re.sub(r"^\d{3,4}([A-Z]{2,6}-\d{2,5})$", r"\1", number.upper().strip())
+            if stripped != number.upper().strip():
+                meta = self._call_source_once(source, stripped)
+                if meta is not None:
+                    meta.number = number.upper()
+                    return meta
         return None
 
     def _aggregate(self, number: str, category: str, results: Dict[str, JavMetadata]) -> JavMetadata:
@@ -149,30 +162,34 @@ class ScraperEngine:
         merged.original_title = pick_first(["r18dev", "dmm", "mgstage", "javbus", "avbase", "fc2", "madou", "javdb"], "original_title") or ""
         merged.title = pick_first(["madou", "javdb", "r18dev", "dmm", "mgstage", "javbus", "avbase", "fc2"], "title") or merged.original_title
         merged.title_zh = pick_first(["madou", "javdb"], "title_zh") or ""
-        merged.plot = pick_first(["r18dev", "dmm", "mgstage", "javdb", "javbus", "madou"], "plot") or ""
+        merged.plot = pick_first(["r18dev", "dmm", "mgstage", "avbase", "javdb", "javbus", "madou"], "plot") or ""
         if not merged.plot and category in ("censored", "amateur"):
             merged.plot = dmm.fetch_xcity_plot(self.client, number) or dmm.fetch_jav321_plot(self.client, number) or ""
         merged.release_date = pick_first(["r18dev", "dmm", "javdb", "javbus", "mgstage", "fc2", "madou", "avbase"], "release_date") or ""
         merged.year = pick_first(["r18dev", "dmm", "javdb", "javbus", "mgstage", "fc2", "madou", "avbase"], "year") or ""
-        merged.runtime = pick_first(["r18dev", "dmm", "javdb", "javbus", "mgstage"], "runtime") or 0
-        merged.director = pick_first(["r18dev", "dmm", "javbus", "javdb"], "director") or ""
-        merged.studio = pick_first(["madou", "r18dev", "dmm", "mgstage", "javbus", "javdb", "fc2"], "studio") or ""
-        merged.maker = pick_first(["madou", "r18dev", "dmm", "mgstage", "javbus", "javdb", "fc2"], "maker") or merged.studio
-        merged.label = pick_first(["r18dev", "dmm", "mgstage", "javbus", "javdb"], "label") or ""
-        merged.series = pick_first(["r18dev", "dmm", "mgstage", "javbus", "javdb"], "series") or ""
+        merged.runtime = pick_first(["r18dev", "dmm", "javdb", "javbus", "mgstage", "avbase"], "runtime") or 0
+        merged.director = pick_first(["r18dev", "dmm", "javbus", "avbase", "javdb"], "director") or ""
+        merged.studio = pick_first(["madou", "r18dev", "dmm", "mgstage", "avbase", "javbus", "javdb", "fc2"], "studio") or ""
+        merged.maker = pick_first(["madou", "r18dev", "dmm", "mgstage", "avbase", "javbus", "javdb", "fc2"], "maker") or merged.studio
+        merged.label = pick_first(["r18dev", "dmm", "mgstage", "avbase", "javbus", "javdb"], "label") or ""
+        merged.series = pick_first(["r18dev", "dmm", "mgstage", "avbase", "javbus", "javdb"], "series") or ""
         merged.cover_url = ""
-        # Strictly prefer unwatermarked HD sources first (avoid ps.jpg low-res & javdb watermarked covers)
-        for s in ["r18dev", "dmm", "mgstage", "javbus", "avbase", "madou", "fc2"]:
+        rejected_covers = set()
+        # Strictly prefer unwatermarked HD sources first (avoid ps.jpg low-res, DMM now_printing, & javdb watermarked covers)
+        for s in ["r18dev", "dmm", "mgstage", "avbase", "javbus", "madou", "fc2"]:
             if s in results:
                 cu = results[s].cover_url
                 if cu and not _is_low_res_thumb(cu) and "jdbstatic.com" not in cu.lower() and "javdb" not in cu.lower():
+                    if ("dmm.co" in cu.lower() or "dmm.com" in cu.lower()) and dmm.is_placeholder_image_response(self.client.get(cu)):
+                        rejected_covers.add(cu)
+                        continue
                     merged.cover_url = cu
                     break
         if not merged.cover_url and category in ("censored", "amateur"):
             merged.cover_url = dmm.probe_dmm_cover(self.client, number) or dmm.search_amazon_jp_cover(self.client, number)
         if not merged.cover_url:
-            for s in ["r18dev", "dmm", "mgstage", "javbus", "avbase", "madou", "fc2", "javdb"]:
-                if s in results and results[s].cover_url:
+            for s in ["r18dev", "dmm", "mgstage", "avbase", "javbus", "madou", "fc2", "javdb"]:
+                if s in results and results[s].cover_url and results[s].cover_url not in rejected_covers:
                     merged.cover_url = results[s].cover_url
                     break
 
@@ -258,7 +275,7 @@ class ScraperEngine:
         merged.genres = genres[:20]
 
         # Sample images
-        for s in ["r18dev", "dmm", "mgstage", "javbus", "javdb"]:
+        for s in ["r18dev", "dmm", "mgstage", "avbase", "javbus", "javdb"]:
             if s in results and results[s].sample_images:
                 merged.sample_images = results[s].sample_images
                 break
@@ -278,6 +295,9 @@ class ScraperEngine:
             if meta:
                 results[src] = meta
                 has_plot = any(r.plot for r in results.values())
+                # Amateur releases (390JAC/550ENE etc.) rarely exist on R18/DMM; stop once MGStage, AVBase, or JavDB yields title & cover
+                if parsed.category == "amateur" and ("mgstage" in results or "avbase" in results or "javdb" in results) and any(r.title and r.cover_url for r in results.values()):
+                    break
                 # If we already have R18.dev + JavDB + plot, we have plenty
                 if "r18dev" in results and "javdb" in results and has_plot:
                     break

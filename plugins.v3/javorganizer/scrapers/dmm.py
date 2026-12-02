@@ -1,12 +1,30 @@
 """DMM / FANZA scraper with Amazon JP high-res cover fallback."""
 from __future__ import annotations
 
+import hashlib
 import re
 import urllib.parse
 from typing import Any, Dict, List, Optional
 
 from ..models import ActorInfo, JavMetadata
 from .base import HttpClient, clean_text
+
+_NOW_PRINTING_MD5S = {"8c6455760bf9c0c487142280fcef1877"}
+
+
+def is_placeholder_image_response(resp: Any) -> bool:
+    """Return True when an image response is missing, redirected to noimage/now_printing, or tiny DMM placeholder."""
+    if resp is None or getattr(resp, "status_code", 0) != 200:
+        return True
+    content = getattr(resp, "content", b"") or b""
+    final_url = str(getattr(resp, "url", "") or "").lower()
+    if "now_printing" in final_url or "noimage" in final_url:
+        return True
+    if hashlib.md5(content).hexdigest() in _NOW_PRINTING_MD5S:
+        return True
+    if ("dmm.co" in final_url or "dmm.com" in final_url) and len(content) < 25000:
+        return True
+    return False
 
 FANZA_GQL_URL = "https://api.video.dmm.co.jp/graphql"
 _FANZA_EXT_QUERY = (
@@ -97,7 +115,7 @@ def _scrape_fanza_graphql(client: HttpClient, number: str) -> Optional[JavMetada
         "Origin": "https://video.dmm.co.jp",
         "Referer": "https://video.dmm.co.jp/",
     }
-    for cid in _cid_candidates(number)[:4]:
+    for cid in _cid_candidates(number)[:6]:
         for query in (_FANZA_EXT_QUERY, _FANZA_MIN_QUERY):
             res = client.post_json(
                 FANZA_GQL_URL,
@@ -165,7 +183,7 @@ def fetch_xcity_plot(client: HttpClient, number: str) -> str:
 
 def fetch_jav321_plot(client: HttpClient, number: str) -> str:
     """Fallback synopsis fetch from jav321.com when primary sources lack plot."""
-    for cid in _cid_candidates(number)[:3]:
+    for cid in _cid_candidates(number)[:6]:
         soup = client.get_soup(f"https://www.jav321.com/video/{cid}")
         if not soup:
             continue
@@ -207,7 +225,7 @@ def probe_dmm_cover(client: HttpClient, number: str) -> str:
     for cid in _cid_candidates(number):
         url = f"https://pics.dmm.co.jp/digital/video/{cid}/{cid}pl.jpg"
         resp = client.get(url)
-        if resp and len(resp.content) > 25000:
+        if resp and not is_placeholder_image_response(resp):
             return url
     return ""
 
