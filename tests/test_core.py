@@ -951,6 +951,40 @@ class TestNfoAndTranslator(unittest.TestCase):
         self.assertIn("谷歌兜底译文", t_zh)
         self.assertIn("谷歌兜底译文", p_zh)
 
+    def test_v130_ui_form_and_page_render(self):
+        from javorganizer import JavOrganizer
+
+        with tempfile.TemporaryDirectory() as td:
+            plugin = object.__new__(JavOrganizer)
+            plugin._config = {}
+            plugin._data_dir = Path(td)
+            plugin._history_db = Path(td) / "history.db"
+            plugin._batch_retranslate_status = {"running": False}
+            plugin._init_history_db()
+
+            self.assertEqual(plugin.plugin_version, "1.3.0")
+            self.assertEqual(
+                plugin.plugin_icon,
+                "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png",
+            )
+            plugin._fetch_u115_dir_options = lambda: ["/MP下载/岛国动作片", "/最近接收"]
+            plugin._fetch_qb_downloader_options = lambda: [{"title": "qB (默认)", "value": "qb"}]
+            form, defaults = plugin.get_form()
+            self.assertTrue(isinstance(form, list) and len(form) >= 1)
+            form_json = repr(form)
+            self.assertIn("cloud115_tab", form_json)
+            self.assertIn("min_video_size_mb", form_json)
+            self.assertEqual(defaults.get("min_video_size_mb"), 100)
+            self.assertEqual(defaults.get("target_115_root"), "/MP下载/岛国动作片")
+            self.assertIn("manual_rescrape_dir", defaults)
+            self.assertIn("batch_retranslate_since", defaults)
+
+            page = plugin.get_page()
+            self.assertEqual(len(page), 2)
+            page_json = repr(page)
+            self.assertIn("累计成功整理", page_json)
+            self.assertIn("批量 AI 重译", page_json)
+
     def test_unified_suffix_folder_and_post_sub_upgrade(self):
         p_abf = parse_file("/云下载/ABF-403-LTX.mp4")
         m_abf = JavMetadata(number="ABF-403", release_date="2026-11-26", actors=[ActorInfo(name="涼森れむ")])

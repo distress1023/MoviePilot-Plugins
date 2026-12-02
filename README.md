@@ -1,4 +1,4 @@
-# JavOrganizer - MoviePilot v3 成人电影刮削整理插件（v1.2.0）
+# JavOrganizer - MoviePilot v3 成人电影刮削整理插件（v1.3.0）
 
 > **MoviePilot v3 插件市场地址**：[`https://github.com/distress1023/MoviePilot-Plugins/`](https://github.com/distress1023/MoviePilot-Plugins/)  
 > 在 MoviePilot v3「设定 / 环境变量 `PLUGIN_MARKET`」或插件市场中添加上述仓库地址，即可直接在线搜索、安装与更新 **成人电影刮削整理（JavOrganizer）**。
@@ -45,6 +45,11 @@
 | **OneSTRM / Emby（可选）** | 如使用 302 `.strm` 播放，需提前部署 OneSTRM 与 Emby |
 
 ---
+
+## v1.3.0 更新要点
+
+- **新版插件界面与专属 Logo**：设置页采用左侧分类导航 + 卡片 + 手风琴折叠面板，支持本地目录浏览选择器 (`VPathField`)、qBittorrent 下载器显式多选与「最小视频体积过滤(MB)」可视化配置；详情页升级为 4 个统计概览卡片与彩色状态/角标标签。
+- **115网盘Plus 手动工具**：新增「手动重刮 115 目录」（`/manual_rescrape`）与「批量 AI 重译」（`/batch_retranslate`）可视化操作及接口，全面适配 `115网盘Plus` 与 `u115` 双存储。
 
 ## v1.2.0 更新要点
 

@@ -2,11 +2,12 @@
   "JavOrganizer": {
     "name": "成人电影刮削整理",
     "description": "qB 与 115 转存双入口自动化：番号识别、多源刮削、Gemini 中文翻译、封面裁切水印、4级字幕同步、115 分流上传、OneSTRM 与 Emby 联动。",
-    "version": "1.2.0",
-    "icon": "mdi-movie-open-star",
+    "version": "1.3.0",
+    "icon": "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png",
     "author": "distress1023",
     "level": 1,
     "history": {
+      "v1.3.0": "全面升级新版插件界面与专属 Logo：设置页重构为左侧导航 + 卡片 + 手风琴折叠面板，支持本地目录浏览器 (VPathField)、qB 下载器显式多选与 115 最小视频过滤体积 (MB) 可视化配置；详情页升级为 4 个统计概览卡片与彩色角标/状态标签；新增适配 115网盘Plus 的「手动重刮 115 目录」与「批量 AI 重译」可视化工具及 API。",
       "v1.2.0": "放开 Gemini 翻译 4 项安全过滤阈值（OFF/BLOCK_NONE）并记录拦截原因，支持结构化单次标题+简介翻译与拦截自动降级 Google 翻译兜底；升级 AVBase 刮削器支持 __NEXT_DATA__ 解析、前缀搜索回退与多商品元数据合并并纳入素人优先链路；新增 DMM NOW PRINTING/noimage 占位封面拦截与自动回退；增强【中文括号】番号识别及 3-4 位素人前缀（如 390JAC-095）去前缀兼容匹配，优化素人早停与去除 R18.dev 冗余请求。",
       "v1.1.0": "支持 115网盘Plus 存储优选与 move 模式重新整理去重；默认整理树支持 3 层目录结构（女优中文名/多人合集/日期.番号后缀）并自动同步中文字幕改名 -C；115 监控支持 3 层嵌套目录扫描与小于 100MB 小视频过滤；新增 XCity 日文简介兜底、JavDB 男优精准过滤、Gfriends 空格/括号别名头像匹配与 28 项回归单元测试。",
       "v1.0.0": "支持 MP 原生整理链补充识别与重命名分流、115 转存双引擎监控与防风控限流、多源聚合刮削（含 FANZA 简介与 Gfriends 高清头像）、Gemini/OpenAI/DeepSeek 翻译、多字体封面角标水印、4级字幕同步、OneSTRM 完整 Webhook 补发、Emby 延迟刷新与馒头 LTX 批量下载。"

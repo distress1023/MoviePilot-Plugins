@@ -53,8 +53,8 @@ _U115_DIR_CACHE: Tuple[float, List[str]] = (0.0, [])
 class JavOrganizer(_PluginBase):
     plugin_name = "成人电影刮削整理"
     plugin_desc = "qB 与 115 转存双入口自动化：番号识别、多源刮削、Gemini 中文翻译、封面裁切水印、4级字幕同步、115 分流上传、OneSTRM 与 Emby 联动。"
-    plugin_icon = "mdi-movie-open-star"
-    plugin_version = "1.2.0"
+    plugin_icon = "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png"
+    plugin_version = "1.3.0"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -76,6 +76,10 @@ class JavOrganizer(_PluginBase):
         self._mteam_lock = threading.Lock()
         self._cleanup_lock = threading.Lock()
         self._rescue_lock = threading.Lock()
+        self._rescue_exec_lock = threading.Lock()
+        self._manual_rescrape_lock = threading.Lock()
+        self._batch_retranslate_lock = threading.Lock()
+        self._batch_retranslate_status: Dict[str, Any] = {"running": False}
         self._rescue_inflight: set[str] = set()
         self._last_115_full_scan: float = 0.0
 
@@ -141,6 +145,48 @@ class JavOrganizer(_PluginBase):
                 self._config = cfg
                 self.update_config(cfg)
                 threading.Thread(target=self.run_mteam_batch, daemon=True).start()
+            if bool(cfg.get("manual_rescrape_run_once", False)):
+                manual_dirs = str(cfg.get("manual_rescrape_dir", "") or "").strip()
+                manual_num = str(cfg.get("manual_rescrape_number", "") or "").strip()
+                refresh_art = bool(cfg.get("manual_rescrape_refresh_artwork", True))
+                sync_emby = bool(cfg.get("manual_rescrape_sync_emby", True))
+                cfg["manual_rescrape_run_once"] = False
+                self._config = cfg
+                self.update_config(cfg)
+                if manual_dirs:
+                    threading.Thread(
+                        target=self.run_manual_rescrape_dirs,
+                        args=(manual_dirs,),
+                        kwargs={
+                            "override_number": manual_num,
+                            "refresh_artwork": refresh_art,
+                            "sync_emby": sync_emby,
+                            "force_scrape": True,
+                        },
+                        daemon=True,
+                    ).start()
+            if bool(cfg.get("batch_retranslate_run_once", False)):
+                bt_since = str(cfg.get("batch_retranslate_since", "2026-12-01 19:30:00") or "2026-12-01 19:30:00").strip()
+                bt_rescrape = bool(cfg.get("batch_retranslate_rescrape_missing", True))
+                bt_upload = bool(cfg.get("batch_retranslate_upload_115", True))
+                bt_emby = bool(cfg.get("batch_retranslate_sync_emby", True))
+                bt_reset = bool(cfg.get("batch_retranslate_reset_checkpoint", False))
+                cfg["batch_retranslate_run_once"] = False
+                cfg["batch_retranslate_reset_checkpoint"] = False
+                self._config = cfg
+                self.update_config(cfg)
+                threading.Thread(
+                    target=self.run_batch_retranslate,
+                    kwargs={
+                        "since": bt_since,
+                        "rescrape_missing_plot": bt_rescrape,
+                        "upload_115": bt_upload,
+                        "sync_emby": bt_emby,
+                        "reset_checkpoint": bt_reset,
+                    },
+                    daemon=True,
+                ).start()
+
 
     def get_state(self) -> bool:
         return self._enabled
@@ -263,7 +309,24 @@ class JavOrganizer(_PluginBase):
                 "summary": "按指定 115 路径补发 STRM 通知",
                 "description": "解析指定 115 视频文件或目录的 fileid 并向 OneSTRM 补发完整 TransferComplete Webhook",
             },
+            {
+                "path": "/manual_rescrape",
+                "endpoint": self.api_manual_rescrape,
+                "methods": ["GET", "POST"],
+                "auth": "bear",
+                "summary": "手动指定 115 目录重新识别与刮削",
+                "description": "根据手动输入的 115 影片目录（或父目录）重新识别/指定番号、强制刮削翻译、生成封面与 NFO 上传到 115 并同步刷新 Emby",
+            },
+            {
+                "path": "/batch_retranslate",
+                "endpoint": self.api_batch_retranslate,
+                "methods": ["GET", "POST"],
+                "auth": "bear",
+                "summary": "批量用当前 AI 重译历史入库影片并同步 NFO 与 Emby",
+                "description": "使用当前配置的 AI（如 Gemini）批量重译指定时间后的入库影片（带 115 锁、断点续跑，并可选重刮缺失简介），更新 NFO 与 Emby",
+            },
         ]
+
 
     def get_service(self) -> List[Dict[str, Any]]:
         services: List[Dict[str, Any]] = []
@@ -379,6 +442,37 @@ class JavOrganizer(_PluginBase):
     # ------------------------------------------------------------------
     # Config helpers
     # ------------------------------------------------------------------
+    def _get_history_summary(self) -> Dict[str, Any]:
+        summary = {"total_ok": 0, "today_ok": 0, "manual_ok": 0, "fail_count": 0}
+        db_path = getattr(self, "_history_db", None)
+        if not db_path:
+            return summary
+        today_prefix = datetime.now().strftime("%Y-%m-%d")
+        try:
+            with sqlite3.connect(db_path) as conn:
+                row = conn.execute(
+                    """
+                    SELECT
+                        COALESCE(SUM(CASE WHEN status='成功' THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN status='成功' AND created_at LIKE ? THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN entry_type='手动重刮' AND status='成功' THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN status!='成功' THEN 1 ELSE 0 END), 0)
+                    FROM organize_history
+                    """,
+                    (f"{today_prefix}%",),
+                ).fetchone()
+                if row:
+                    summary = {
+                        "total_ok": int(row[0] or 0),
+                        "today_ok": int(row[1] or 0),
+                        "manual_ok": int(row[2] or 0),
+                        "fail_count": int(row[3] or 0),
+                    }
+        except Exception:
+            pass
+        return summary
+
+
     def _watch_local_dirs(self) -> List[str]:
         raw = str(self._config.get("watch_local_dirs", "/pt/小姐姐/") or "/pt/小姐姐/")
         return ["/" + x.strip().strip("/") for x in raw.replace("\n", ",").split(",") if x.strip()]
@@ -1449,17 +1543,96 @@ class JavOrganizer(_PluginBase):
         return "", "m-team.cc", False
 
     @staticmethod
-    def _get_qb_instance():
+    def _fetch_qb_downloader_options() -> List[Dict[str, str]]:
+        """Return enabled qBittorrent downloaders from MoviePilot ordered with default first."""
         try:
-            services = DownloaderHelper().get_services() or {}
-            if "qb" in services and services["qb"] and services["qb"].instance:
-                return services["qb"].instance
-            for svc in services.values():
-                if svc and svc.instance and hasattr(svc.instance, "add_torrent"):
-                    return svc.instance
+            cfgs = DownloaderHelper().get_configs() or {}
+            items = [
+                (name, cfg)
+                for name, cfg in cfgs.items()
+                if getattr(cfg, "type", None) == "qbittorrent"
+            ]
+            items.sort(key=lambda pair: (not bool(getattr(pair[1], "default", False)), pair[0]))
+            return [
+                {
+                    "title": f"{name}（默认）" if bool(getattr(cfg, "default", False)) else name,
+                    "value": name,
+                }
+                for name, cfg in items
+            ]
+        except Exception as e:
+            logger.debug(f"[JavOrganizer] 读取 qBittorrent 下载器列表失败: {e}")
+            return []
+
+    def _selected_qb_names(self) -> List[str]:
+        """Parse configured qBittorrent downloader names in order without duplicates."""
+        raw = (self._config or {}).get("qb_downloaders")
+        if not raw:
+            return []
+        if isinstance(raw, str):
+            parts = [p.strip() for p in raw.split(",") if p.strip()]
+        elif isinstance(raw, (list, tuple, set)):
+            parts = [str(p).strip() for p in raw if str(p).strip()]
+        else:
+            parts = [str(raw).strip()] if str(raw).strip() else []
+        seen: set[str] = set()
+        out: List[str] = []
+        for p in parts:
+            if p not in seen:
+                seen.add(p)
+                out.append(p)
+        return out
+
+    def _get_qb_services(self, *, allow_fallback_all: bool = False) -> List[Tuple[str, Any]]:
+        """Resolve active qBittorrent instances respecting explicit selection or MP default flag."""
+        try:
+            services = DownloaderHelper().get_services(type_filter="qbittorrent") or {}
+            valid: Dict[str, Any] = {
+                name: svc
+                for name, svc in services.items()
+                if svc and getattr(svc, "instance", None) is not None
+            }
+            if not valid:
+                return []
+
+            selected = self._selected_qb_names()
+            if selected:
+                picked = [(name, valid[name].instance) for name in selected if name in valid]
+                if not picked:
+                    logger.warn(f"[JavOrganizer] 已配置的 qBittorrent 下载器均不可用或未启用: {selected}")
+                    return []
+                return picked
+
+            defaults = sorted(
+                [
+                    (name, svc.instance)
+                    for name, svc in valid.items()
+                    if bool(getattr(getattr(svc, "config", None), "default", False))
+                ],
+                key=lambda pair: pair[0],
+            )
+            if defaults:
+                primary = defaults
+            elif "qb" in valid:
+                primary = [("qb", valid["qb"].instance)]
+            else:
+                first_name = next(iter(valid))
+                primary = [(first_name, valid[first_name].instance)]
+
+            if not allow_fallback_all:
+                return primary
+
+            seen = {name for name, _ in primary}
+            extras = [(name, svc.instance) for name, svc in valid.items() if name not in seen]
+            return primary + extras
         except Exception as e:
             logger.warn(f"[JavOrganizer] 获取 qBittorrent 实例失败: {e}")
-        return None
+            return []
+
+    def _get_qb_instance(self):
+        svcs = self._get_qb_services()
+        return svcs[0][1] if svcs else None
+
 
     def _done_numbers_from_history(self) -> set[str]:
         try:
@@ -2110,31 +2283,468 @@ class JavOrganizer(_PluginBase):
             **actors_sync,
         }
 
+    def run_manual_rescrape_dirs(
+        self,
+        dirs_text: str,
+        override_number: str = "",
+        refresh_artwork: bool = True,
+        sync_emby: bool = True,
+        force_scrape: bool = True,
+    ) -> Dict[str, Any]:
+        """Manually re-identify/re-scrape specified 115 video directories, upload NFO/artwork, and sync Emby."""
+        if not self._scraper or not self._translator:
+            self.init_plugin(self._config)
+
+        raw_lines = [ln.strip() for ln in str(dirs_text or "").splitlines() if ln.strip()]
+        if not raw_lines:
+            return {"success": False, "message": "请输入至少一个 115 目录路径"}
+
+        results: List[Dict[str, Any]] = []
+        with self._manual_rescrape_lock:
+            sc = StorageChain()
+            storage_name = self._storage_name(sc)
+            targets: List[Tuple[str, FileItem, FileItem]] = []
+
+            for raw_dir in raw_lines:
+                clean_path = "/" + raw_dir.strip().strip("/")
+                with _U115_LOCK:
+                    item = sc.get_item(FileItem(storage=storage_name, path=clean_path + "/")) or sc.get_item(
+                        FileItem(storage=storage_name, path=clean_path)
+                    )
+                    if not item:
+                        msg = f"115 路径不存在: {clean_path}"
+                        logger.warning(f"[JavOrganizer] 手动重刮失败: {msg}")
+                        self._add_history("手动重刮", override_number.strip().upper() or PurePosixPath(clean_path).name, "", clean_path, clean_path, [], "", "失败", msg)
+                        results.append({"dir": clean_path, "success": False, "reason": "not_found"})
+                        continue
+
+                    if item.type != "dir":
+                        if is_video_file(item.name):
+                            parent_path = str(PurePosixPath(item.path).parent)
+                            parent_item = sc.get_item(FileItem(storage=storage_name, path=parent_path.rstrip("/") + "/")) or sc.get_item(
+                                FileItem(storage=storage_name, path=parent_path)
+                            )
+                            if parent_item:
+                                targets.append((parent_path, parent_item, item))
+                        continue
+
+                    entries = sc.list_files(item, recursion=False) or []
+                    direct_videos = [f for f in entries if f.type == "file" and is_video_file(f.name)]
+                    if direct_videos:
+                        for v in direct_videos:
+                            targets.append((clean_path, item, v))
+                    else:
+                        child_dirs = [f for f in entries if f.type == "dir"]
+                        for cdir in child_dirs:
+                            cpath = "/" + cdir.path.strip("/")
+                            cfiles = sc.list_files(cdir, recursion=False) or []
+                            for v in cfiles:
+                                if v.type == "file" and is_video_file(v.name):
+                                    targets.append((cpath, cdir, v))
+                            time.sleep(0.2)
+
+            override_clean = override_number.strip().upper()
+            apply_override = bool(override_clean and len(targets) == 1)
+
+            for idx, (folder_clean, folder_diritem, video_item) in enumerate(targets):
+                if idx > 0:
+                    time.sleep(0.5)
+                parsed = parse_file(video_item.name) or parse_file(f"{PurePosixPath(folder_clean).name}.mp4")
+                if apply_override:
+                    ov = parse_file(f"{override_clean}.mp4")
+                    if parsed:
+                        parsed.number = ov.number if ov else override_clean
+                        if ov:
+                            parsed.category = ov.category
+                    else:
+                        parsed = ov or ParsedFile(raw_name=video_item.name, number=override_clean, category="censored", ext=PurePosixPath(video_item.name).suffix or ".mp4")
+
+                if not parsed:
+                    msg = f"无法识别番号，请在“强制指定番号”中填写后重试: {video_item.name}"
+                    logger.warning(f"[JavOrganizer] 手动重刮失败 ({folder_clean}): {msg}")
+                    self._add_history("手动重刮", PurePosixPath(folder_clean).name, "", video_item.path, video_item.path, [], "", "失败", msg)
+                    results.append({"dir": folder_clean, "file": video_item.name, "success": False, "reason": "unrecognized"})
+                    continue
+
+                meta = self._scraper.scrape(parsed, force_refresh=force_scrape)
+                if not meta or meta.source == "local":
+                    msg = f"未匹配到在线元数据 ({parsed.number})"
+                    logger.warning(f"[JavOrganizer] 手动重刮失败 ({folder_clean}): {msg}")
+                    self._add_history("手动重刮", parsed.number, "", video_item.path, video_item.path, [], "", "失败", msg)
+                    results.append({"dir": folder_clean, "number": parsed.number, "success": False, "reason": "no_online_meta"})
+                    continue
+
+                src_title = meta.original_title or meta.title
+                if parsed.category == "domestic":
+                    from .translator import to_simplified
+                    meta.title_zh = to_simplified(meta.title_zh or meta.title)
+                    if meta.plot and not meta.plot_zh:
+                        meta.plot_zh = to_simplified(meta.plot)
+                else:
+                    if src_title:
+                        meta.title_zh = self._translator.translate_text(src_title, kind="title") or meta.title_zh
+                    if getattr(self._translator, "plot_translate_mode", "follow_ai") == "off":
+                        meta.plot_zh = ""
+                    elif meta.plot:
+                        meta.plot_zh = self._translator.translate_plot(meta.plot) or meta.plot_zh
+                self._scraper.save_cache(meta)
+
+                use_stem = PurePosixPath(video_item.name).stem
+                use_crack_model = bool(self._config.get("watermark_crack_model", True))
+                badges = self._filter_enabled_badges(parsed.get_watermark_badges(use_crack_model_badge=use_crack_model))
+
+                with tempfile.TemporaryDirectory(prefix="javorg_man_") as td:
+                    tmp = Path(td)
+                    nfo_path = write_nfo(tmp, stem=use_stem, meta=meta, parsed=parsed)
+                    files_to_upload = [nfo_path]
+
+                    if refresh_artwork:
+                        art_files = generate_artwork_files(
+                            out_dir=tmp,
+                            stem=use_stem,
+                            cover_url=meta.cover_url,
+                            poster_url=meta.poster_url,
+                            badges=badges,
+                            watermark_enabled=bool(self._config.get("watermark_enabled", True)),
+                            watermark_style=str(self._config.get("watermark_style", "pill_row") or "pill_row"),
+                            watermark_position=str(self._config.get("watermark_position", "top_left") or "top_left"),
+                            watermark_thumb=bool(self._config.get("watermark_thumb", True)),
+                            watermark_font=str(self._config.get("watermark_font", "pmzd") or "pmzd"),
+                            watermark_custom_font=str(self._config.get("watermark_custom_font", "") or "").strip(),
+                            proxy=str(self._config.get("proxy", "") or "").strip() or None,
+                            use_mp_proxy=bool(self._config.get("use_mp_proxy", True)),
+                        )
+                        files_to_upload.extend(art_files.values())
+
+                    with _U115_LOCK:
+                        u115_oper = Cloud115Watcher.get_u115_oper(sc, storage_name=storage_name)
+                        existing = {it.name: it for it in (sc.list_files(folder_diritem, recursion=False) or [])}
+                        for gf in files_to_upload:
+                            if gf.name in existing and u115_oper:
+                                try:
+                                    u115_oper.delete(existing[gf.name])
+                                except Exception:
+                                    pass
+                            sc.upload_file(folder_diritem, gf, gf.name)
+
+                    if bool(self._config.get("mirror_local_media", True)) and folder_clean.startswith("/媒体库"):
+                        local_dir = Path(folder_clean)
+                        local_dir.mkdir(parents=True, exist_ok=True)
+                        for gf in files_to_upload:
+                            shutil.copy2(gf, local_dir / gf.name)
+
+                webhook_url = str(self._config.get("webhook_url", "") or "").strip()
+                if webhook_url:
+                    local_dir = Path(folder_clean)
+                    has_strm = local_dir.is_dir() and any(f.suffix.lower() == ".strm" for f in local_dir.iterdir() if f.is_file())
+                    if not has_strm:
+                        self._send_webhook(webhook_url, video_item, folder_clean, target_diritem=folder_diritem)
+
+                if sync_emby and bool(self._config.get("emby_refresh_enabled", True)):
+                    self._refresh_emby(video_item, actors=meta.actors, meta=meta)
+
+                self._add_history(
+                    "手动重刮",
+                    parsed.number,
+                    meta.display_title,
+                    video_item.path,
+                    video_item.path,
+                    badges,
+                    "",
+                    "成功",
+                    f"源:{','.join(meta.sources_used)}",
+                )
+                logger.info(f"[JavOrganizer] 完成手动重刮 [{parsed.number}]: {folder_clean} (源={','.join(meta.sources_used)}, 有简介={bool(meta.display_plot)})")
+                results.append(
+                    {
+                        "dir": folder_clean,
+                        "number": parsed.number,
+                        "success": True,
+                        "title_zh": meta.display_title,
+                        "plot_zh": meta.display_plot[:120],
+                        "cover_url": meta.cover_url,
+                        "sources_used": meta.sources_used,
+                    }
+                )
+
+        ok_count = sum(1 for r in results if r.get("success"))
+        return {"success": ok_count > 0 or len(results) == 0, "total": len(results), "ok": ok_count, "items": results}
+
+    def api_manual_rescrape(
+        self,
+        dir_path: str = "",
+        number: str = "",
+        refresh_artwork: bool = True,
+        sync_emby: bool = True,
+        force_scrape: bool = True,
+        sync: bool = False,
+    ):
+        target_dirs = (dir_path or "").strip() or str(self._config.get("manual_rescrape_dir", "") or "").strip()
+        if not target_dirs:
+            return {"success": False, "message": "请提供 115 目录路径 (dir_path)"}
+        lines = [ln.strip() for ln in target_dirs.splitlines() if ln.strip()]
+        if sync or len(lines) == 1:
+            return self.run_manual_rescrape_dirs(
+                target_dirs,
+                override_number=number,
+                refresh_artwork=refresh_artwork,
+                sync_emby=sync_emby,
+                force_scrape=force_scrape,
+            )
+        threading.Thread(
+            target=self.run_manual_rescrape_dirs,
+            args=(target_dirs,),
+            kwargs={
+                "override_number": number,
+                "refresh_artwork": refresh_artwork,
+                "sync_emby": sync_emby,
+                "force_scrape": force_scrape,
+            },
+            daemon=True,
+        ).start()
+        return {"success": True, "async": True, "message": f"已启动后台手动重刮任务（共 {len(lines)} 个目录）"}
+
+    def run_batch_retranslate(
+        self,
+        since: str = "2026-12-01 19:30:00",
+        rescrape_missing_plot: bool = True,
+        upload_115: bool = True,
+        sync_emby: bool = True,
+        reset_checkpoint: bool = False,
+    ) -> Dict[str, Any]:
+        """Batch re-translate organized movies using the current AI provider/key with checkpointing and 115 lock."""
+        if not self._scraper or not self._translator:
+            self.init_plugin(self._config)
+        if self._translator.provider in ("off", "google") or not self._translator.api_key:
+            return {"success": False, "message": "当前未配置有效的 AI 翻译引擎或 API Key"}
+
+        if not self._batch_retranslate_lock.acquire(blocking=False):
+            return {"success": False, "message": "已有批量重译任务正在运行中", "status": dict(self._batch_retranslate_status)}
+
+        ckpt_file = self._data_dir / "retranslate_done.json"
+        try:
+            done_set: set[str] = set()
+            if not reset_checkpoint and ckpt_file.exists():
+                try:
+                    raw_ckpt = json.loads(ckpt_file.read_text(encoding="utf-8"))
+                    done_set = {str(x).upper() for x in (raw_ckpt.get("done") or [])}
+                except Exception:
+                    done_set = set()
+
+            with sqlite3.connect(self._history_db) as conn:
+                rows = conn.execute(
+                    "SELECT number, dest_path, title, created_at FROM organize_history WHERE status='成功' AND created_at >= ? ORDER BY id DESC",
+                    (since,),
+                ).fetchall()
+
+            seen_nums: set[str] = set()
+            queue: List[Tuple[str, str, str, str]] = []
+            for num, dest_path, old_title, created_at in rows:
+                u_num = str(num or "").upper().strip()
+                if not u_num or u_num in seen_nums:
+                    continue
+                seen_nums.add(u_num)
+                if u_num not in done_set:
+                    queue.append((u_num, str(dest_path or ""), str(old_title or ""), str(created_at or "")))
+
+            status: Dict[str, Any] = {
+                "running": True,
+                "since": since,
+                "total": len(queue),
+                "done": 0,
+                "skipped": 0,
+                "failed": 0,
+                "plots_recovered": 0,
+                "already_checkpointed": len(done_set),
+                "current": "",
+                "recent_samples": [],
+                "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            self._batch_retranslate_status = status
+            logger.info(f"[JavOrganizer] 启动批量 AI 重译任务: 待处理={len(queue)} 部 (已完成断点={len(done_set)}, since={since})")
+
+            sc = StorageChain()
+            for idx, (u_num, dest_path, old_title, _) in enumerate(queue, 1):
+                if not self._enabled:
+                    break
+                status["current"] = u_num
+                dest_p = PurePosixPath(dest_path)
+                use_stem = dest_p.stem or u_num
+                folder_clean = "/" + str(dest_p.parent).strip("/")
+                parsed = parse_file(dest_p.name) or ParsedFile(raw_name=u_num, number=u_num, category="censored")
+
+                meta = self._scraper.get_cached(u_num)
+                had_plot = bool(meta and meta.plot)
+                if not meta or (rescrape_missing_plot and not meta.plot and (meta.category or parsed.category) in ("censored", "amateur")):
+                    fresh = self._scraper.scrape(parsed, force_refresh=True)
+                    if fresh:
+                        meta = fresh
+                        if not had_plot and meta.plot:
+                            status["plots_recovered"] += 1
+
+                if not meta or meta.source == "local":
+                    status["skipped"] += 1
+                    continue
+                if (meta.category or parsed.category) == "domestic":
+                    done_set.add(u_num)
+                    status["skipped"] += 1
+                    continue
+
+                src_title = meta.original_title or meta.title or u_num
+                title_zh, plot_zh, used_ai = self._translator.translate_title_and_plot(
+                    src_title, meta.plot, fallback_google_on_block=True
+                )
+                if not used_ai and not title_zh:
+                    time.sleep(5)
+                    title_zh, plot_zh, used_ai = self._translator.translate_title_and_plot(
+                        src_title, meta.plot, fallback_google_on_block=True
+                    )
+                if not title_zh:
+                    status["failed"] += 1
+                    err_reason = getattr(self._translator, "last_ai_error", "") or "未知原因"
+                    logger.warning(f"[JavOrganizer] 批量重译跳过 ({u_num}): AI 与兜底翻译均失败 ({err_reason})")
+                    continue
+                if not used_ai:
+                    err_reason = getattr(self._translator, "last_ai_error", "") or "AI 拦截"
+                    logger.warning(f"[JavOrganizer] 批量重译降级 Google 翻译 ({u_num}): {err_reason}")
+
+                meta.title_zh = title_zh
+                if getattr(self._translator, "plot_translate_mode", "follow_ai") == "off":
+                    meta.plot_zh = ""
+                elif plot_zh:
+                    meta.plot_zh = plot_zh
+                self._scraper.save_cache(meta)
+
+                with tempfile.TemporaryDirectory(prefix="javorg_bt_") as td:
+                    nfo_path = write_nfo(Path(td), stem=use_stem, meta=meta, parsed=parsed)
+                    if bool(self._config.get("mirror_local_media", True)) and folder_clean.startswith("/媒体库"):
+                        local_dir = Path(folder_clean)
+                        local_dir.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(nfo_path, local_dir / nfo_path.name)
+
+                    if upload_115:
+                        with _U115_LOCK:
+                            u115_oper = Cloud115Watcher.get_u115_oper(sc, storage_name=storage_name)
+                            dir_item = sc.get_item(FileItem(storage=storage_name, path=folder_clean + "/")) or sc.get_item(
+                                FileItem(storage=storage_name, path=folder_clean)
+                            )
+                            if dir_item:
+                                existing = {it.name: it for it in (sc.list_files(dir_item, recursion=False) or [])}
+                                if nfo_path.name in existing and u115_oper:
+                                    try:
+                                        u115_oper.delete(existing[nfo_path.name])
+                                    except Exception:
+                                        pass
+                                sc.upload_file(dir_item, nfo_path, nfo_path.name)
+
+                try:
+                    with sqlite3.connect(self._history_db) as conn:
+                        conn.execute(
+                            "UPDATE organize_history SET title = ? WHERE number = ? AND status = '成功'",
+                            (meta.display_title, u_num),
+                        )
+                        conn.commit()
+                except Exception:
+                    pass
+
+                if sync_emby and bool(self._config.get("emby_refresh_enabled", True)):
+                    self._sync_emby_item_metadata(
+                        FileItem(storage=storage_name, path=dest_path, name=dest_p.name, type="file"),
+                        meta,
+                    )
+
+                done_set.add(u_num)
+                status["done"] += 1
+                samples = status["recent_samples"]
+                samples.append({"number": u_num, "old": old_title[:40], "new": meta.display_title[:45], "has_plot": bool(meta.display_plot)})
+                if len(samples) > 10:
+                    del samples[:-10]
+
+                try:
+                    ckpt_file.write_text(json.dumps({"done": sorted(done_set)}, ensure_ascii=False), encoding="utf-8")
+                except Exception:
+                    pass
+
+                if status["done"] % 10 == 0 or status["done"] <= 3:
+                    logger.info(
+                        f"[JavOrganizer] 批量重译进度: {status['done']}/{status['total']} "
+                        f"(失败={status['failed']}, 补全简介={status['plots_recovered']}) | 最新: {u_num} -> {meta.display_title[:36]}"
+                    )
+                time.sleep(1.2)
+
+            status["running"] = False
+            status["current"] = ""
+            status["finished_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            logger.info(
+                f"[JavOrganizer] 批量 AI 重译完成: 成功={status['done']}, 跳过={status['skipped']}, "
+                f"失败={status['failed']}, 补全简介={status['plots_recovered']}"
+            )
+            return {"success": True, **status}
+        except Exception as e:
+            logger.error(f"[JavOrganizer] 批量 AI 重译异常: {e}", exc_info=True)
+            self._batch_retranslate_status["running"] = False
+            self._batch_retranslate_status["error"] = str(e)
+            return {"success": False, "message": str(e)}
+        finally:
+            self._batch_retranslate_status["running"] = False
+            self._batch_retranslate_lock.release()
+
+    def api_batch_retranslate(
+        self,
+        since: str = "2026-12-01 19:30:00",
+        rescrape_missing_plot: bool = True,
+        upload_115: bool = True,
+        sync_emby: bool = True,
+        status_only: bool = False,
+        reset_checkpoint: bool = False,
+    ):
+        if status_only or self._batch_retranslate_status.get("running"):
+            return {"success": True, "status": dict(self._batch_retranslate_status)}
+        threading.Thread(
+            target=self.run_batch_retranslate,
+            kwargs={
+                "since": since,
+                "rescrape_missing_plot": rescrape_missing_plot,
+                "upload_115": upload_115,
+                "sync_emby": sync_emby,
+                "reset_checkpoint": reset_checkpoint,
+            },
+            daemon=True,
+        ).start()
+        return {"success": True, "started": True, "message": f"已启动后台批量 AI 重译任务 (since={since})"}
+
+
     # ------------------------------------------------------------------
     # Dynamic 115 directory options for UI form
     # ------------------------------------------------------------------
-    @staticmethod
-    def _fetch_u115_dir_options() -> List[str]:
+    def _fetch_u115_dir_options(self) -> List[str]:
         global _U115_DIR_CACHE
         now = time.time()
         cached_ts, cached_opts = _U115_DIR_CACHE
         if cached_opts and (now - cached_ts) < 600:
-            return list(cached_opts)
+            opts = list(cached_opts)
+            for seed in (DEFAULT_TARGET_ROOT, self._default_target_root(), "/最近接收"):
+                if seed and seed not in opts:
+                    opts.insert(0, seed)
+            return opts
 
         opts = [
             "/MP下载/岛国动作片",
-            "/MP下载/岛国动作片/多人合集",
-            "/MP下载/岛国动作片/未知女优",
+            "/最近接收",
             "/MP下载/岛国动作片/国产传媒",
             "/云下载",
         ]
+        if self._default_target_root() not in opts:
+            opts.insert(0, self._default_target_root())
         if not _U115_LOCK.acquire(blocking=False):
             return list(cached_opts) if cached_opts else opts
         try:
             sc = StorageChain()
-            storage_name = Cloud115Watcher.resolve_storage_name(sc)
-            for base in ("/MP下载/岛国动作片",):
-                it = sc.get_item(FileItem(storage=storage_name, path=base))
+            storage_name = self._storage_name(sc)
+            for base in ("/", "/MP下载", "/MP下载/岛国动作片"):
+                it = sc.get_item(FileItem(storage=storage_name, path=base if base == "/" else base + "/")) or sc.get_item(
+                    FileItem(storage=storage_name, path=base)
+                )
                 if not it:
                     continue
                 for sub in sc.list_files(it, recursion=False) or []:
@@ -2149,629 +2759,535 @@ class JavOrganizer(_PluginBase):
             _U115_LOCK.release()
         return opts
 
-    # ------------------------------------------------------------------
-    # Vuetify UI Form & Detail Page
-    # ------------------------------------------------------------------
     def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
         dir_options = self._fetch_u115_dir_options()
+        qb_options = self._fetch_qb_downloader_options()
+
+        def _col(item: dict, md: int = 6, sm: Optional[int] = None) -> dict:
+            props: Dict[str, Any] = {"cols": 12, "md": md}
+            if sm is not None:
+                props["sm"] = sm
+            return {"component": "VCol", "props": props, "content": [item]}
+
+        def _switch(model: str, label: str, md: int = 6) -> dict:
+            return _col(
+                {"component": "VSwitch", "props": {"model": model, "label": label, "color": "primary", "hideDetails": "auto"}},
+                md=md,
+                sm=6,
+            )
+
+        def _field(comp: str, model: str, label: str, md: int = 6, **extra: Any) -> dict:
+            props: Dict[str, Any] = {
+                "model": model,
+                "label": label,
+                "variant": "outlined",
+                "density": "comfortable",
+                "hideDetails": "auto",
+            }
+            if extra.get("hint") or extra.get("persistentHint"):
+                props["hideDetails"] = False
+            props.update(extra)
+            return _col({"component": comp, "props": props}, md=md)
+
+        def _row(*cols: dict) -> dict:
+            return {"component": "VRow", "props": {"dense": True, "class": "mb-1"}, "content": list(cols)}
+
+        def _section_header(title: str, subtitle: str) -> List[dict]:
+            return [
+                {"component": "div", "props": {"class": "text-h6 font-weight-bold"}, "text": title},
+                {"component": "div", "props": {"class": "text-body-2 text-medium-emphasis mt-1"}, "text": subtitle},
+                {"component": "VDivider", "props": {"class": "my-4"}},
+            ]
+
+        def _panels(model: str, items: List[Tuple[str, str, List[dict]]]) -> dict:
+            return {
+                "component": "VExpansionPanels",
+                "props": {"model": model, "multiple": True, "variant": "accordion"},
+                "content": [
+                    {
+                        "component": "VExpansionPanel",
+                        "content": [
+                            {
+                                "component": "VExpansionPanelTitle",
+                                "content": [
+                                    {"component": "VIcon", "props": {"icon": icon, "color": "primary", "size": "small", "class": "me-2"}},
+                                    {"component": "span", "props": {"class": "font-weight-medium"}, "text": p_title},
+                                ],
+                            },
+                            {"component": "VExpansionPanelText", "content": content},
+                        ],
+                    }
+                    for p_title, icon, content in items
+                ],
+            }
+
+        nav_tabs = [
+            ("base_tab", "基础设置", "mdi-tune-variant"),
+            ("qb_tab", "qB 入库", "mdi-folder-move-outline"),
+            ("cloud115_tab", "115 网盘", "mdi-cloud-outline"),
+            ("scrape_ai_tab", "刮削与翻译", "mdi-translate"),
+            ("artwork_sub_tab", "封面与字幕", "mdi-image-multiple-outline"),
+            ("external_tab", "外部联动", "mdi-connection"),
+            ("mteam_tab", "馒头与清理", "mdi-download-box-outline"),
+            ("tools_tab", "手动工具", "mdi-wrench-outline"),
+        ]
+
+        preview_cards = [
+            {
+                "component": "VCol",
+                "props": {"cols": 6, "sm": 4, "md": 2},
+                "content": [
+                    {
+                        "component": "VCard",
+                        "props": {
+                            "variant": "outlined",
+                            "color": "{{ (model.watermark_style || 'pill_row') === '" + s["id"] + "' ? 'primary' : '' }}",
+                            "class": "pa-2 text-center",
+                            "style": "cursor: pointer;",
+                            "onClick": "() => { model.watermark_style = '" + s["id"] + "' }",
+                        },
+                        "content": [
+                            {
+                                "component": "VImg",
+                                "props": {
+                                    "src": "{{ '/api/v1/plugin/JavOrganizer/watermark_preview?style="
+                                    + s["id"]
+                                    + "&position=' + encodeURIComponent(model.watermark_position || 'top_left') + '&font=' + encodeURIComponent(model.watermark_font || 'pmzd') + '&custom_font=' + encodeURIComponent(model.watermark_custom_font || '') + '&crack_model=' + (model.watermark_crack_model === false ? '0' : '1') }}",
+                                    "aspectRatio": "2/3",
+                                    "cover": True,
+                                    "class": "rounded mb-1",
+                                },
+                            },
+                            {"component": "div", "props": {"class": "text-caption font-weight-medium"}, "text": s["title"]},
+                        ],
+                    }
+                ],
+            }
+            for s in WATERMARK_STYLES
+        ]
+
+        base_tab_panel = [
+            *_section_header("基础设置", "管理插件主开关、输出命名后缀、115 默认上传目录及海外站点代理策略。"),
+            _row(
+                _switch("enabled", "启用插件", md=3),
+                _switch("preserve_suffix", "保留特征后缀 (-LTX/-UC/-C)", md=3),
+                _switch("mirror_local_media", "镜像写入本地 /媒体库", md=3),
+                _switch("use_mp_proxy", "复用 MP 系统代理", md=3),
+            ),
+            _row(
+                _field("VCombobox", "target_115_root", "115 默认上传目录", md=6, items=dir_options, hint="未命中特征分流规则时的兜底目录，可下拉选择或手填", persistentHint=True),
+                _field("VTextField", "proxy", "自定义代理地址", md=6, placeholder="http://127.0.0.1:7890", hint="关闭「复用 MP 系统代理」时生效", persistentHint=True),
+            ),
+        ]
+
+        qb_tab_panel = [
+            *_section_header("qB 入库", "配置 qBittorrent 下载器、本地下载目录与 115 特征分流规则。115 默认上传目录见「基础设置」。"),
+            _row(
+                _field(
+                    "VSelect",
+                    "qb_downloaders",
+                    "qBittorrent 下载器",
+                    md=12,
+                    items=qb_options,
+                    multiple=True,
+                    chips=True,
+                    closableChips=True,
+                    clearable=True,
+                    hint="留空则优先使用 MoviePilot 中设为「默认」的 qB；多选时馒头推种按负载分配，每个种子仅发往一个下载器",
+                    persistentHint=True,
+                ),
+            ),
+            _row(
+                _field(
+                    "VPathField",
+                    "watch_local_dirs",
+                    "qB 下载目录（本地）",
+                    md=12,
+                    storage="local",
+                    placeholder="/pt/小姐姐/",
+                    hint="可点击文件夹浏览 MP 容器内目录，也可手填（多目录逗号分隔）；建议 MP 目录设置中该目录媒体类型设为「全部」",
+                    persistentHint=True,
+                ),
+            ),
+            _row(
+                _field(
+                    "VTextarea",
+                    "routing_rules",
+                    "115 特征自动分流规则",
+                    md=12,
+                    rows=5,
+                    hint="每行一条：条件 => 115目标目录，支持 leak / uncensored / cracked / chinese / fc2 / amateur / 4k 及 {brand}",
+                    persistentHint=True,
+                ),
+            ),
+        ]
+
+        cloud115_tab_panel = [
+            *_section_header("115 网盘", "配置 115 转存目录自动整理、云端秒移与生活事件防风控监听。"),
+            _row(
+                _switch("cloud115_enabled", "启用 115 转存监控", md=3),
+                _switch("cloud115_clean_empty", "移动后清理空目录", md=3),
+                _field(
+                    "VSelect",
+                    "cloud115_mode",
+                    "115 整理方式",
+                    md=3,
+                    items=[
+                        {"title": "云端秒移 (move)", "value": "move"},
+                        {"title": "云端复制 (copy)", "value": "copy"},
+                    ],
+                ),
+                _field("VTextField", "cloud115_interval", "监控间隔(分钟)", md=3, type="number"),
+            ),
+            _row(
+                _field("VCombobox", "cloud115_watch_dirs", "115 转存监控目录", md=4, items=dir_options, placeholder="/最近接收（多个用逗号分隔）"),
+                _field("VTextField", "cloud115_exclude_dirs", "监控排除子目录", md=4, placeholder="remux,4k特效remux,纪录片,种子文件"),
+                _field(
+                    "VTextField",
+                    "min_video_size_mb",
+                    "最小视频体积过滤(MB)",
+                    md=4,
+                    type="number",
+                    hint="小于此值的小视频(如广告)跳过并保留原目录，0不限",
+                    persistentHint=True,
+                ),
+            ),
+            _row(
+                _field(
+                    "VTextField",
+                    "cloud115_cookie",
+                    "115 Cookie（可选）",
+                    md=12,
+                    type="password",
+                    autocomplete="new-password",
+                    placeholder="CID=xxx; KID=xxx; SEID=xxx; UID=xxx",
+                    hint="填写后优先启用生活事件驱动并按 15 分钟保底扫描，多余空格会自动清理",
+                    persistentHint=True,
+                ),
+            ),
+        ]
+
+        scrape_ai_tab_panel = [
+            *_section_header("刮削与翻译", "配置 Gemini / OpenAI 中文精译标题与剧情简介，以及 JavDB 登录凭据。"),
+            _row(
+                _field(
+                    "VSelect",
+                    "ai_provider",
+                    "AI 翻译引擎",
+                    md=4,
+                    items=[
+                        {"title": "Google Gemini (默认)", "value": "gemini"},
+                        {"title": "OpenAI / DeepSeek 兼容", "value": "openai"},
+                        {"title": "仅免费 Google 翻译", "value": "google"},
+                        {"title": "关闭翻译", "value": "off"},
+                    ],
+                ),
+                _field("VCombobox", "ai_model", "AI 模型", md=4, autocomplete="off", items=["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-4-argon", "deepseek-chat"]),
+                _field(
+                    "VSelect",
+                    "plot_translate_mode",
+                    "简介翻译策略",
+                    md=4,
+                    items=[
+                        {"title": "跟随 AI 引擎精译（默认）", "value": "follow_ai"},
+                        {"title": "仅免费 Google 译简介", "value": "google"},
+                        {"title": "保留原版简介（不译）", "value": "off"},
+                    ],
+                ),
+            ),
+            _row(
+                _field("VTextField", "ai_api_key", "AI API Key", md=6, type="password", autocomplete="new-password", placeholder="Gemini Key 或 OpenAI sk-..."),
+                _field("VTextField", "ai_base_url", "自定义 Base URL（可选）", md=6, placeholder="OpenAI / DeepSeek 兼容接口地址，Gemini 留空"),
+            ),
+            _row(
+                _field("VTextField", "javdb_cookie", "JavDB Cookie（可选）", md=12, type="password", autocomplete="new-password", placeholder="仅需登录才可见的条目使用"),
+            ),
+        ]
+
+        artwork_sub_tab_panel = [
+            *_section_header("封面与字幕", "配置竖版海报角标样式、自定义字体预览，以及 4 级中文字幕自动同步策略。"),
+            _panels(
+                "_exp_artwork",
+                [
+                    (
+                        "海报角标、字体与实时预览",
+                        "mdi-palette-swatch",
+                        [
+                            _row(
+                                _switch("watermark_enabled", "启用封面角标", md=4),
+                                _switch("watermark_thumb", "缩略图同步打标", md=4),
+                                _switch("watermark_crack_model", "区分破解模型(LTX等)", md=4),
+                            ),
+                            _row(
+                                _field("VSelect", "watermark_style", "水印风格", md=6, items=[{"title": s["title"], "value": s["id"]} for s in WATERMARK_STYLES]),
+                                _field(
+                                    "VSelect",
+                                    "watermark_position",
+                                    "水印位置",
+                                    md=6,
+                                    items=[
+                                        {"title": "左上角", "value": "top_left"},
+                                        {"title": "右上角", "value": "top_right"},
+                                        {"title": "左下角", "value": "bottom_left"},
+                                        {"title": "右下角", "value": "bottom_right"},
+                                    ],
+                                ),
+                            ),
+                            _row(
+                                _field("VSelect", "watermark_font", "角标字体", md=6, items=[{"title": f["title"], "value": f["id"]} for f in WATERMARK_FONTS]),
+                                _field(
+                                    "VCombobox",
+                                    "watermark_custom_font",
+                                    "自定义字体路径",
+                                    md=6,
+                                    items=list_custom_font_files(),
+                                    placeholder="/config/plugins/JavOrganizer/fonts/myfont.ttf",
+                                    clearable=True,
+                                    hint="将 .ttf/.otf/.ttc 放入 /config/plugins/JavOrganizer/fonts/ 后可直接下拉选择",
+                                    persistentHint=True,
+                                ),
+                            ),
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2 mt-2"}, "text": "点击下方任意角标卡片即可切换选中并实时预览："},
+                            {"component": "VRow", "props": {"dense": True}, "content": preview_cards},
+                        ],
+                    ),
+                    (
+                        "中文字幕自动同步",
+                        "mdi-subtitles-outline",
+                        [
+                            _row(
+                                _switch("sub_enabled", "同步下载中文字幕", md=4),
+                                _switch("sub_thunder", "迅雷 CID/番号字幕", md=4),
+                                _switch("sub_subtitlecat", "SubtitleCat 字幕", md=4),
+                            ),
+                            _row(
+                                _switch("sub_translate_foreign", "AI 翻译外语字幕", md=4),
+                                _switch("sub_auto_badge", "字幕命中自动加「中字」标", md=4),
+                            ),
+                            _row(
+                                _field("VPathField", "local_sub_dir", "本地字幕库目录（可选）", md=12, storage="local", placeholder="/pt/subtitles（优先于在线下载匹配）"),
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+        ]
+
+        external_tab_panel = [
+            *_section_header("外部联动", "入库 115 后自动触发 OneSTRM Webhook 生成 .strm，并局部刷新 Emby 与高清女优头像。"),
+            _row(
+                _field("VTextField", "webhook_url", "OneSTRM Webhook", md=12, placeholder="http://<OneSTRM_IP>:18003/update_db/moviepilot"),
+            ),
+            _row(
+                _switch("emby_refresh_enabled", "自动刷新 Emby 与女优头像", md=6),
+                _field("VTextField", "emby_refresh_delay", "刷新延迟(秒)", md=6, type="number"),
+            ),
+        ]
+
+        mteam_tab_panel = [
+            *_section_header("馒头与清理", "控制 M-Team LTX 自动搜索推种过滤条件、并发限流与入库后自动删种。"),
+            _panels(
+                "_exp_mteam",
+                [
+                    (
+                        "M-Team LTX 自动检索与过滤",
+                        "mdi-magnify-scan",
+                        [
+                            _row(
+                                _switch("mteam_enabled", "启用自动滚动拉取", md=3),
+                                _switch("mteam_run_once", "保存后立即拉取一批", md=3),
+                                _switch("mteam_only_free", "仅限 Free / 站免", md=3),
+                                _switch("mteam_only_chinese", "仅限中字标签/标题", md=3),
+                            ),
+                            _row(
+                                _field("VTextField", "mteam_keyword", "搜索关键词", md=3, placeholder="LTX"),
+                                _field("VTextField", "mteam_min_seeders", "最少做种数", md=3, type="number"),
+                                _field("VTextField", "mteam_max_pages", "每次最多翻页", md=3, type="number"),
+                                _field("VTextField", "mteam_interval", "轮询间隔(分钟)", md=3, type="number"),
+                            ),
+                        ],
+                    ),
+                    (
+                        "并发限流、空间保护与自动删种",
+                        "mdi-harddisk",
+                        [
+                            _row(
+                                _field("VTextField", "mteam_max_active", "qB 最大同时下载数", md=3, type="number"),
+                                _field("VTextField", "mteam_batch_limit", "单轮最多推送部数", md=3, type="number"),
+                                _field("VTextField", "mteam_max_size_gb", "单部体积上限(GB)", md=3, type="number", hint="填 0 表示不限制体积", persistentHint=True),
+                                _field("VTextField", "mteam_min_free_gb", "/pt 最低剩余空间(GB)", md=3, type="number"),
+                            ),
+                            _row(
+                                _switch("qb_auto_delete_enabled", "整理完成后自动删种", md=6),
+                                _field("VTextField", "qb_auto_delete_delay", "延迟删种(分钟)", md=6, type="number"),
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+        ]
+
+        tools_tab_panel = [
+            *_section_header("手动工具", "无需重新下载，直接对 115 目录执行单部/批量重新刮削，或断点批量 AI 重译历史库。"),
+            _panels(
+                "_exp_tools",
+                [
+                    (
+                        "手动指定 115 目录重新刮削",
+                        "mdi-folder-refresh-outline",
+                        [
+                            _row(
+                                _field(
+                                    "VTextarea",
+                                    "manual_rescrape_dir",
+                                    "待重刮的 115 目录",
+                                    md=8,
+                                    rows=2,
+                                    placeholder="/媒体库/小姐姐/岛国AV/无码破解/ABF-399",
+                                    hint="支持单个影片目录或父目录批量（一行一个）",
+                                    persistentHint=True,
+                                ),
+                                _field(
+                                    "VTextField",
+                                    "manual_rescrape_number",
+                                    "强制指定番号（可选）",
+                                    md=4,
+                                    placeholder="留空自动识别，如 ABF-399",
+                                    hint="仅单目录无法自动识别时填写",
+                                    persistentHint=True,
+                                ),
+                            ),
+                            _row(
+                                _switch("manual_rescrape_refresh_artwork", "重下封面并重绘角标", md=4),
+                                _switch("manual_rescrape_sync_emby", "同步刷新 Emby 与头像", md=4),
+                                _switch("manual_rescrape_run_once", "保存后立即执行手动重刮", md=4),
+                            ),
+                        ],
+                    ),
+                    (
+                        "批量 AI 重译历史库（含缺简介补刮）",
+                        "mdi-auto-fix",
+                        [
+                            _row(
+                                _field(
+                                    "VTextField",
+                                    "batch_retranslate_since",
+                                    "起始入库时间 (since)",
+                                    md=6,
+                                    placeholder="2026-12-01 19:30:00",
+                                    hint="仅处理该时间之后整理成功的影片",
+                                    persistentHint=True,
+                                ),
+                                _switch("batch_retranslate_rescrape_missing", "缺简介时尝试补刮", md=3),
+                                _switch("batch_retranslate_upload_115", "同步覆盖 115 NFO", md=3),
+                            ),
+                            _row(
+                                _switch("batch_retranslate_sync_emby", "同步更新 Emby 元数据", md=4),
+                                _switch("batch_retranslate_reset_checkpoint", "清空断点从头重译", md=4),
+                                _switch("batch_retranslate_run_once", "保存后立即启动批量重译", md=4),
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+        ]
+
+        tab_contents = {
+            "base_tab": base_tab_panel,
+            "qb_tab": qb_tab_panel,
+            "cloud115_tab": cloud115_tab_panel,
+            "scrape_ai_tab": scrape_ai_tab_panel,
+            "artwork_sub_tab": artwork_sub_tab_panel,
+            "external_tab": external_tab_panel,
+            "mteam_tab": mteam_tab_panel,
+            "tools_tab": tools_tab_panel,
+        }
+
         return [
             {
                 "component": "VForm",
                 "content": [
                     {
                         "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VSwitch", "props": {"model": "enabled", "label": "启用插件"}}],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VSwitch", "props": {"model": "preserve_suffix", "label": "保留特征后缀 (-UC/-C)"}}],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VSwitch", "props": {"model": "mirror_local_media", "label": "镜像写入本地 /115open/岛国动作片"}}],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VSwitch", "props": {"model": "use_mp_proxy", "label": "复用 MP 系统代理"}}],
-                            },
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 6},
-                                "content": [
-                                    {
-                                        "component": "VTextField",
-                                        "props": {
-                                            "model": "proxy",
-                                            "label": "自定义代理地址（关闭“复用 MP 系统代理”时生效）",
-                                            "placeholder": "http://127.0.0.1:7890",
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 6},
-                                "content": [
-                                    {
-                                        "component": "VTextField",
-                                        "props": {
-                                            "model": "watch_local_dirs",
-                                            "label": "qB 成人下载目录（需与 MP 目录设置一致）",
-                                            "placeholder": "/pt/小姐姐/",
-                                            "hint": "由 MP 原生下载器监控触发：qB 下载完成后自动运行，非定时轮询",
-                                            "persistentHint": True,
-                                        },
-                                    }
-                                ],
-                            },
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12},
-                                "content": [
-                                    {
-                                        "component": "VCombobox",
-                                        "props": {
-                                            "model": "target_115_root",
-                                            "label": "115 默认上传目录（兜底目录，可下拉选择或手填）",
-                                            "items": dir_options,
-                                        },
-                                    }
-                                ],
-                            },
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12},
-                                "content": [
-                                    {
-                                        "component": "VTextarea",
-                                        "props": {
-                                            "model": "routing_rules",
-                                            "label": "115 特征自动分流规则（每行：条件 => 115目标目录，支持 leak/uncensored/cracked/chinese/fc2/amateur/4k）",
-                                            "rows": 3,
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    },
-                    {
-                        "component": "VRow",
+                        "props": {"align": "start"},
                         "content": [
                             {
                                 "component": "VCol",
                                 "props": {"cols": 12, "md": 3},
                                 "content": [
                                     {
-                                        "component": "VSelect",
-                                        "props": {
-                                            "model": "ai_provider",
-                                            "label": "AI 翻译引擎",
-                                            "items": [
-                                                {"title": "Google Gemini (默认)", "value": "gemini"},
-                                                {"title": "OpenAI / DeepSeek 兼容", "value": "openai"},
-                                                {"title": "仅免费 Google 翻译", "value": "google"},
-                                                {"title": "关闭翻译", "value": "off"},
-                                            ],
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [
-                                    {
-                                        "component": "VCombobox",
-                                        "props": {
-                                            "model": "ai_model",
-                                            "label": "AI 模型",
-                                            "autocomplete": "off",
-                                            "items": ["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-4-argon", "deepseek-chat"],
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [
-                                    {
-                                        "component": "VTextField",
-                                        "props": {
-                                            "model": "ai_api_key",
-                                            "label": "Gemini / AI API Key（留空用免费翻译）",
-                                            "type": "password",
-                                            "autocomplete": "new-password",
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [
-                                    {
-                                        "component": "VTextField",
-                                        "props": {
-                                            "model": "ai_base_url",
-                                            "label": "AI 自定义 Base URL（可选）",
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VSelect",
-                                        "props": {
-                                            "model": "plot_translate_mode",
-                                            "label": "影片简介翻译选项",
-                                            "items": [
-                                                {"title": "跟随 AI 引擎翻译简介（默认）", "value": "follow_ai"},
-                                                {"title": "仅用免费 Google 翻译简介（省 AI 额度）", "value": "google"},
-                                                {"title": "保留原版简介（不翻译）", "value": "off"},
-                                            ],
-                                        },
-                                    }
-                                ],
-                            },
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VSwitch", "props": {"model": "watermark_enabled", "label": "封面角标水印"}}],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [
-                                    {
-                                        "component": "VSelect",
-                                        "props": {
-                                            "model": "watermark_style",
-                                            "label": "水印风格",
-                                            "items": [
-                                                {"title": s["title"], "value": s["id"]}
-                                                for s in WATERMARK_STYLES
-                                            ],
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [
-                                    {
-                                        "component": "VSelect",
-                                        "props": {
-                                            "model": "watermark_position",
-                                            "label": "水印位置",
-                                            "items": [
-                                                {"title": "左上角", "value": "top_left"},
-                                                {"title": "右上角", "value": "top_right"},
-                                                {"title": "左下角", "value": "bottom_left"},
-                                                {"title": "右下角", "value": "bottom_right"},
-                                            ],
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VSwitch", "props": {"model": "watermark_thumb", "label": "缩略图同步打水印"}}],
-                            },
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VSwitch",
-                                        "props": {
-                                            "model": "watermark_crack_model",
-                                            "label": "启用破解模型角标（开: LTX等，关: 统一「破解」）",
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VSelect",
-                                        "props": {
-                                            "model": "watermark_font",
-                                            "label": "角标字体",
-                                            "items": [
-                                                {"title": f["title"], "value": f["id"]}
-                                                for f in WATERMARK_FONTS
-                                            ],
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VCombobox",
-                                        "props": {
-                                            "model": "watermark_custom_font",
-                                            "label": "自定义字体路径（选择「自定义字体」时生效）",
-                                            "items": list_custom_font_files(),
-                                            "placeholder": "/config/plugins/JavOrganizer/fonts/myfont.ttf",
-                                            "hint": "支持容器内 .ttf/.otf/.ttc 路径；也可将字体放入 NAS 的 /docker/mpv2/config/plugins/JavOrganizer/fonts/ 后下拉选择",
-                                            "persistentHint": True,
-                                            "clearable": True,
-                                        },
-                                    }
-                                ],
-                            },
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12},
-                                "content": [
-                                    {
-                                        "component": "VAlert",
-                                        "props": {
-                                            "type": "info",
-                                            "variant": "tonal",
-                                            "density": "compact",
-                                            "text": "角标实时预览：切换上方水印风格、位置、角标字体或填写自定义字体路径后，下方预览图会实时刷新；点击卡片可直接选中风格。",
-                                        },
-                                    }
-                                ],
-                            },
-                            *[
-                                {
-                                    "component": "VCol",
-                                    "props": {"cols": 6, "sm": 4, "md": 2},
-                                    "content": [
-                                        {
-                                            "component": "VCard",
-                                            "props": {
-                                                "variant": "outlined",
-                                                "color": "{{ (model.watermark_style || 'pill_row') === '" + s["id"] + "' ? 'primary' : '' }}",
-                                                "class": "pa-2 text-center",
-                                                "style": "cursor: pointer;",
-                                                "onClick": "() => { model.watermark_style = '" + s["id"] + "' }",
+                                        "component": "VCard",
+                                        "props": {"variant": "outlined", "rounded": "lg", "class": "pa-3"},
+                                        "content": [
+                                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis font-weight-medium px-3 pb-2"}, "text": "设置导航"},
+                                            {
+                                                "component": "VTabs",
+                                                "props": {
+                                                    "model": "_tabs",
+                                                    "direction": "vertical",
+                                                    "color": "primary",
+                                                    "density": "comfortable",
+                                                    "hideSlider": True,
+                                                },
+                                                "content": [
+                                                    {
+                                                        "component": "VTab",
+                                                        "props": {
+                                                            "value": val,
+                                                            "prependIcon": icon,
+                                                            "rounded": "lg",
+                                                            "class": "justify-start mb-1 text-none",
+                                                            "style": "letter-spacing: normal;",
+                                                        },
+                                                        "text": title,
+                                                    }
+                                                    for val, title, icon in nav_tabs
+                                                ],
                                             },
-                                            "content": [
-                                                {
-                                                    "component": "VImg",
-                                                    "props": {
-                                                        "src": "{{ '/api/v1/plugin/JavOrganizer/watermark_preview?style="
-                                                        + s["id"]
-                                                        + "&position=' + encodeURIComponent(model.watermark_position || 'top_left') + '&font=' + encodeURIComponent(model.watermark_font || 'pmzd') + '&custom_font=' + encodeURIComponent(model.watermark_custom_font || '') + '&crack_model=' + (model.watermark_crack_model === false ? '0' : '1') }}",
-                                                        "aspectRatio": "2/3",
-                                                        "cover": True,
-                                                        "class": "rounded mb-1",
-                                                    },
-                                                },
-                                                {
-                                                    "component": "div",
-                                                    "props": {"class": "text-caption font-weight-medium"},
-                                                    "text": s["title"],
-                                                },
-                                            ],
-                                        }
-                                    ],
-                                }
-                                for s in WATERMARK_STYLES
-                            ],
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VSwitch", "props": {"model": "sub_enabled", "label": "同步下载中文字幕"}}],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VSwitch", "props": {"model": "sub_thunder", "label": "迅雷 CID/番号字幕"}}],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VSwitch", "props": {"model": "sub_subtitlecat", "label": "SubtitleCat 字幕"}}],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VSwitch", "props": {"model": "sub_translate_foreign", "label": "Gemini 翻译日/英字幕"}}],
-                            },
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VSwitch", "props": {"model": "cloud115_enabled", "label": "启用 115 转存监控"}}],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [
-                                    {
-                                        "component": "VSelect",
-                                        "props": {
-                                            "model": "cloud115_mode",
-                                            "label": "115 转存整理方式",
-                                            "items": [
-                                                {"title": "云端秒移 (move)", "value": "move"},
-                                                {"title": "云端复制 (copy)", "value": "copy"},
-                                            ],
-                                        },
+                                        ],
                                     }
                                 ],
                             },
                             {
                                 "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
+                                "props": {"cols": 12, "md": 9},
                                 "content": [
                                     {
-                                        "component": "VTextField",
-                                        "props": {"model": "cloud115_interval", "label": "115 监控间隔(分钟)", "type": "number"},
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VSwitch", "props": {"model": "cloud115_clean_empty", "label": "移动后清理空目录"}}],
-                            },
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 6},
-                                "content": [
-                                    {
-                                        "component": "VCombobox",
-                                        "props": {
-                                            "model": "cloud115_watch_dirs",
-                                            "label": "115 转存监控目录（自定义，支持逗号分隔多个）",
-                                            "items": dir_options,
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 6},
-                                "content": [
-                                    {
-                                        "component": "VTextField",
-                                        "props": {
-                                            "model": "cloud115_exclude_dirs",
-                                            "label": "115 监控排除子目录（逗号分隔）",
-                                        },
+                                        "component": "VCard",
+                                        "props": {"variant": "outlined", "rounded": "lg", "class": "pa-5"},
+                                        "content": [
+                                            {
+                                                "component": "VWindow",
+                                                "props": {"model": "_tabs"},
+                                                "content": [
+                                                    {
+                                                        "component": "VWindowItem",
+                                                        "props": {"value": val},
+                                                        "content": tab_contents[val],
+                                                    }
+                                                    for val, _, _ in nav_tabs
+                                                ],
+                                            }
+                                        ],
                                     }
                                 ],
                             },
                         ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 6},
-                                "content": [
-                                    {
-                                        "component": "VTextField",
-                                        "props": {
-                                            "model": "cloud115_cookie",
-                                            "label": "115 Cookie（可选，填则优先监听 115 生活事件）",
-                                            "type": "password",
-                                            "autocomplete": "new-password",
-                                            "placeholder": "CID=xxx; KID=xxx; SEID=xxx; UID=xxx",
-                                            "hint": "格式示例：CID=xxx; KID=xxx; SEID=xxx; UID=xxx（多余空格会自动清理）",
-                                            "persistentHint": True,
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 6},
-                                "content": [
-                                    {
-                                        "component": "VTextField",
-                                        "props": {
-                                            "model": "javdb_cookie",
-                                            "label": "JavDB Cookie（可选）",
-                                            "type": "password",
-                                            "autocomplete": "new-password",
-                                        },
-                                    }
-                                ],
-                            },
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 6},
-                                "content": [
-                                    {
-                                        "component": "VTextField",
-                                        "props": {
-                                            "model": "webhook_url",
-                                            "label": "OneSTRM Webhook 补发地址",
-                                            "placeholder": "http://<OneSTRM_IP>:18003/update_db/moviepilot",
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VSwitch", "props": {"model": "emby_refresh_enabled", "label": "自动刷新 Emby"}}],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [
-                                    {
-                                        "component": "VTextField",
-                                        "props": {"model": "emby_refresh_delay", "label": "Emby 刷新延迟(秒)", "type": "number"},
-                                    }
-                                ],
-                            },
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12},
-                                "content": [
-                                    {
-                                        "component": "VAlert",
-                                        "props": {
-                                            "type": "info",
-                                            "variant": "tonal",
-                                            "density": "compact",
-                                            "text": "馒头 LTX 滚动批量下载与防爆盘自动删种：复用 MP 已配置的馒头 API Key 与 qB，按同时下载上限滚动推种；整理入库 115 后延迟自动删种释放空间（不影响 115 已有旧片重下）。",
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VSwitch", "props": {"model": "mteam_enabled", "label": "启用馒头自动滚动拉取"}}],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VSwitch", "props": {"model": "mteam_run_once", "label": "保存后立即拉取一批"}}],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VSwitch", "props": {"model": "mteam_only_free", "label": "仅限 Free / 站免种子"}}],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VSwitch", "props": {"model": "mteam_only_chinese", "label": "仅限中字标签/标题"}}],
-                            },
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VTextField", "props": {"model": "mteam_keyword", "label": "馒头搜索关键词"}}],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VTextField", "props": {"model": "mteam_max_active", "label": "qB 最大同时下载数", "type": "number"}}],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VTextField", "props": {"model": "mteam_batch_limit", "label": "单轮最多推送部数", "type": "number"}}],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VTextField", "props": {"model": "mteam_min_seeders", "label": "最少做种数", "type": "number"}}],
-                            },
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VTextField", "props": {"model": "mteam_max_size_gb", "label": "单部体积上限(GB,0不限)", "type": "number"}}],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VTextField", "props": {"model": "mteam_min_free_gb", "label": "/pt 最低剩余空间(GB)", "type": "number"}}],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VSwitch", "props": {"model": "qb_auto_delete_enabled", "label": "整理完成后自动删种"}}],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 3},
-                                "content": [{"component": "VTextField", "props": {"model": "qb_auto_delete_delay", "label": "整理后延迟删种(分钟)", "type": "number"}}],
-                            },
-                        ],
-                    },
+                    }
                 ],
             }
         ], {
+            "_tabs": "base_tab",
+            "_exp_artwork": [0],
+            "_exp_mteam": [0, 1],
+            "_exp_tools": [0, 1],
             "enabled": False,
             "preserve_suffix": True,
             "min_video_size_mb": 100,
             "mirror_local_media": True,
             "use_mp_proxy": True,
             "proxy": "",
+            "qb_downloaders": [],
             "watch_local_dirs": "/pt/小姐姐/",
             "target_115_root": DEFAULT_TARGET_ROOT,
             "routing_rules": DEFAULT_ROUTING_RULES,
@@ -2804,6 +3320,17 @@ class JavOrganizer(_PluginBase):
             "webhook_url": "",
             "emby_refresh_enabled": True,
             "emby_refresh_delay": 10,
+            "manual_rescrape_dir": "",
+            "manual_rescrape_number": "",
+            "manual_rescrape_refresh_artwork": True,
+            "manual_rescrape_sync_emby": True,
+            "manual_rescrape_run_once": False,
+            "batch_retranslate_since": "2026-12-01 19:30:00",
+            "batch_retranslate_rescrape_missing": True,
+            "batch_retranslate_upload_115": True,
+            "batch_retranslate_sync_emby": True,
+            "batch_retranslate_reset_checkpoint": False,
+            "batch_retranslate_run_once": False,
             "mteam_enabled": False,
             "mteam_run_once": False,
             "mteam_keyword": "LTX",
@@ -2822,20 +3349,71 @@ class JavOrganizer(_PluginBase):
 
     def get_page(self) -> List[dict]:
         rows = self._get_history(limit=30)
+        summary = self._get_history_summary()
+        bt = dict(getattr(self, "_batch_retranslate_status", {}) or {})
+        bt_running = bool(bt.get("running", False))
+        bt_text = f"{bt.get('done', 0)}/{bt.get('total', 0)}" if bt_running else "空闲"
+        bt_color = "warning" if bt_running else "secondary"
+
+        def _stat_card(label: str, value: str, icon: str, color: str) -> dict:
+            return {
+                "component": "VCol",
+                "props": {"cols": 6, "md": 3},
+                "content": [
+                    {
+                        "component": "VCard",
+                        "props": {"variant": "tonal", "color": color},
+                        "content": [
+                            {
+                                "component": "VCardText",
+                                "props": {"class": "d-flex align-center justify-space-between py-3 px-4"},
+                                "content": [
+                                    {
+                                        "component": "div",
+                                        "content": [
+                                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis"}, "text": label},
+                                            {"component": "div", "props": {"class": "text-h6 font-weight-bold"}, "text": value},
+                                        ],
+                                    },
+                                    {"component": "VIcon", "props": {"icon": icon, "size": "large"}},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+
+        def _chip(text: str, color: str) -> dict:
+            return {
+                "component": "VChip",
+                "props": {"size": "small", "variant": "tonal", "color": color, "class": "me-1"},
+                "text": text,
+            }
+
+        entry_colors = {"qB整理": "primary", "115转存": "purple", "手动重刮": "info", "手动补救": "teal"}
+        badge_colors = {"中字": "success", "LTX": "warning", "破解": "orange", "无码": "cyan", "流出": "pink", "4K": "indigo", "8K": "deep-purple"}
+
         trs = []
         for r in rows:
+            etype = str(r.get("entry_type") or "")
+            raw_badges = [b.strip() for b in str(r.get("badges") or "").split(",") if b.strip()]
+            badge_nodes = [_chip(b, badge_colors.get(b, "secondary")) for b in raw_badges] or [{"component": "span", "props": {"class": "text-medium-emphasis"}, "text": "-"}]
+            st_txt = str(r.get("status") or "")
+            st_color = "success" if st_txt == "成功" else "error"
+            title_txt = str(r.get("title") or "")
+            short_title = title_txt[:34] + ("…" if len(title_txt) > 34 else "")
             trs.append(
                 {
                     "component": "tr",
                     "content": [
-                        {"component": "td", "text": r.get("created_at", "")},
-                        {"component": "td", "text": r.get("entry_type", "")},
-                        {"component": "td", "text": r.get("number", "")},
-                        {"component": "td", "text": (r.get("title") or "")[:36]},
-                        {"component": "td", "text": r.get("badges", "")},
-                        {"component": "td", "text": r.get("subtitle_source", "") or "-"},
-                        {"component": "td", "text": r.get("dest_path", "")},
-                        {"component": "td", "text": r.get("status", "")},
+                        {"component": "td", "props": {"class": "text-caption text-no-wrap"}, "text": str(r.get("created_at") or "")},
+                        {"component": "td", "content": [_chip(etype or "-", entry_colors.get(etype, "secondary"))]},
+                        {"component": "td", "props": {"class": "font-weight-bold text-no-wrap"}, "text": str(r.get("number") or "")},
+                        {"component": "td", "text": short_title},
+                        {"component": "td", "props": {"class": "text-no-wrap"}, "content": badge_nodes},
+                        {"component": "td", "props": {"class": "text-caption"}, "text": str(r.get("subtitle_source") or "-")},
+                        {"component": "td", "props": {"class": "text-caption"}, "text": str(r.get("dest_path") or "")},
+                        {"component": "td", "content": [_chip(st_txt or "-", st_color)]},
                     ],
                 }
             )
@@ -2846,13 +3424,24 @@ class JavOrganizer(_PluginBase):
                     "content": [
                         {
                             "component": "td",
-                            "props": {"colspan": 8, "class": "text-center"},
-                            "text": "暂无整理记录，等待 qB 下载完成或 115 转存触发...",
+                            "props": {"colspan": 8, "class": "text-center text-medium-emphasis py-6"},
+                            "text": "暂无整理记录，等待 qB 下载完成、115 转存或手动工具触发...",
                         }
                     ],
                 }
             )
+
         return [
+            {
+                "component": "VRow",
+                "props": {"dense": True, "class": "mb-3"},
+                "content": [
+                    _stat_card("累计成功整理", str(summary["total_ok"]), "mdi-check-decagram-outline", "primary"),
+                    _stat_card("今日整理", str(summary["today_ok"]), "mdi-calendar-today", "success"),
+                    _stat_card("手动重刮", str(summary["manual_ok"]), "mdi-wrench-outline", "info"),
+                    _stat_card("批量 AI 重译", bt_text, "mdi-translate", bt_color),
+                ],
+            },
             {
                 "component": "VRow",
                 "content": [
@@ -2861,35 +3450,50 @@ class JavOrganizer(_PluginBase):
                         "props": {"cols": 12},
                         "content": [
                             {
-                                "component": "VTable",
-                                "props": {"hover": True},
+                                "component": "VCard",
+                                "props": {"variant": "outlined"},
                                 "content": [
                                     {
-                                        "component": "thead",
+                                        "component": "VCardTitle",
+                                        "props": {"class": "text-subtitle-1 font-weight-bold d-flex align-center ga-2 py-3 px-4"},
                                         "content": [
-                                            {
-                                                "component": "tr",
-                                                "content": [
-                                                    {"component": "th", "text": "时间"},
-                                                    {"component": "th", "text": "入口"},
-                                                    {"component": "th", "text": "番号"},
-                                                    {"component": "th", "text": "中文标题"},
-                                                    {"component": "th", "text": "角标"},
-                                                    {"component": "th", "text": "字幕"},
-                                                    {"component": "th", "text": "115 目标路径"},
-                                                    {"component": "th", "text": "状态"},
-                                                ],
-                                            }
+                                            {"component": "VIcon", "props": {"icon": "mdi-history", "color": "primary", "size": "small"}},
+                                            {"component": "span", "text": "最近整理记录"},
                                         ],
                                     },
-                                    {"component": "tbody", "content": trs},
+                                    {"component": "VDivider"},
+                                    {
+                                        "component": "VTable",
+                                        "props": {"hover": True, "density": "comfortable"},
+                                        "content": [
+                                            {
+                                                "component": "thead",
+                                                "content": [
+                                                    {
+                                                        "component": "tr",
+                                                        "content": [
+                                                            {"component": "th", "text": "时间"},
+                                                            {"component": "th", "text": "入口"},
+                                                            {"component": "th", "text": "番号"},
+                                                            {"component": "th", "text": "中文标题"},
+                                                            {"component": "th", "text": "角标"},
+                                                            {"component": "th", "text": "字幕"},
+                                                            {"component": "th", "text": "115 目标路径"},
+                                                            {"component": "th", "text": "状态"},
+                                                        ],
+                                                    }
+                                                ],
+                                            },
+                                            {"component": "tbody", "content": trs},
+                                        ],
+                                    },
                                 ],
                             }
                         ],
                     }
                 ],
-            }
+            },
         ]
 
     def stop_service(self):
-        pass
+        self._enabled = False
