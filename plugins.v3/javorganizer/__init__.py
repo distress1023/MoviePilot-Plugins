@@ -11,6 +11,7 @@ import time
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
+from uuid import uuid4
 
 import requests
 from apscheduler.triggers.interval import IntervalTrigger
@@ -54,7 +55,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "成人电影刮削整理"
     plugin_desc = "qB 与 115 转存双入口自动化：番号识别、多源刮削、Gemini 中文翻译、封面裁切水印、4级字幕同步、115 分流上传、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.3.0"
+    plugin_version = "1.3.1"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -354,7 +355,7 @@ class JavOrganizer(_PluginBase):
                     "kwargs": {},
                 }
             )
-        if bool(self._config.get("qb_auto_delete_enabled", True)):
+        if bool(self._config.get("qb_auto_delete_enabled", False)):
             services.append(
                 {
                     "id": "JavOrganizerQbCleanup",
@@ -1052,7 +1053,7 @@ class JavOrganizer(_PluginBase):
             if (
                 entry_type == "qB整理"
                 and source_video
-                and bool(self._config.get("qb_auto_delete_enabled", True))
+                and bool(self._config.get("qb_auto_delete_enabled", False))
                 and self._is_in_local_watch(str(source_video))
             ):
                 delay_mins = max(1, int(self._config.get("qb_auto_delete_delay", 5) or 5))
@@ -1860,6 +1861,8 @@ class JavOrganizer(_PluginBase):
     def run_qb_cleanup(self) -> Dict[str, Any]:
         if not self._enabled or not self._mteam_store:
             return {"skipped": True, "reason": "disabled"}
+        if not bool(self._config.get("qb_auto_delete_enabled", False)):
+            return {"skipped": True, "reason": "auto_delete_disabled"}
         if not self._cleanup_lock.acquire(blocking=False):
             return {"skipped": True, "reason": "already_running"}
 
@@ -1884,7 +1887,7 @@ class JavOrganizer(_PluginBase):
                     self._mteam_store.mark_cleanup(row["id"], "blocked_outside_watch")
                     continue
 
-                matched_hash = None
+                matched_torrent = None
                 for t in torrents or []:
                     prog = float(getattr(t, "progress", 0) or 0)
                     if prog < 0.999:
@@ -1898,15 +1901,29 @@ class JavOrganizer(_PluginBase):
                         src_path == content_path
                         or src_path.startswith(content_path + "/")
                     ):
-                        matched_hash = getattr(t, "hash", None)
+                        matched_torrent = t
                         break
                     if save_path and t_name:
                         joined = f"{save_path}/{t_name}"
                         if src_path == joined or src_path.startswith(joined + "/"):
-                            matched_hash = getattr(t, "hash", None)
+                            matched_torrent = t
                             break
 
+                matched_hash = getattr(matched_torrent, "hash", None)
                 if matched_hash:
+                    files = qb.get_files(matched_hash)
+                    if not files:
+                        continue
+                    if len(files) != 1:
+                        self._mteam_store.mark_cleanup(row["id"], "blocked_multi_file")
+                        continue
+                    save_path = str(getattr(matched_torrent, "save_path", "") or "")
+                    torrent_name = str(getattr(files[0], "name", "") or "")
+                    torrent_file = Path(torrent_name)
+                    if (not save_path or not torrent_name or torrent_file.is_absolute()
+                            or ".." in torrent_file.parts or Path(save_path) / torrent_file != Path(src_path)):
+                        self._mteam_store.mark_cleanup(row["id"], "blocked_file_mismatch")
+                        continue
                     if qb.delete_torrents(delete_file=True, ids=[matched_hash]):
                         self._mteam_store.mark_cleanup(row["id"], "deleted")
                         deleted += 1
@@ -2201,14 +2218,13 @@ class JavOrganizer(_PluginBase):
                 meta.plot_zh = ""
             elif meta.plot:
                 meta.plot_zh = self._translator.translate_plot(meta.plot) or meta.plot_zh
-        self._scraper.save_cache(meta)
-
         use_stem = stem or parsed.output_stem
         folder_clean = "/" + folder_115.strip().strip("/")
         sc = StorageChain()
         storage_name = self._storage_name(sc)
-        u115_oper = Cloud115Watcher.get_u115_oper(sc, storage_name=storage_name)
         dir_item = Cloud115Watcher.ensure_u115_folder(sc, folder_clean, storage_name=storage_name)
+        if not dir_item:
+            return {"success": False, "message": f"无法打开 115 目录: {folder_clean}"}
 
         with tempfile.TemporaryDirectory(prefix="javorg_re_") as td:
             tmp = Path(td)
@@ -2235,21 +2251,19 @@ class JavOrganizer(_PluginBase):
                 )
                 files_to_upload.extend(art_files.values())
 
-            if dir_item:
-                existing = {it.name: it for it in (sc.list_files(dir_item, recursion=False) or [])}
-                for gf in files_to_upload:
-                    if gf.name in existing and u115_oper:
-                        try:
-                            u115_oper.delete(existing[gf.name])
-                        except Exception:
-                            pass
-                    sc.upload_file(dir_item, gf, gf.name)
+            try:
+                self._replace_115_metadata(sc, dir_item, files_to_upload)
+            except Exception as exc:
+                logger.warning(f"[JavOrganizer] 重译后同步 115 失败 ({number}): {exc}")
+                return {"success": False, "message": str(exc)}
 
             if bool(self._config.get("mirror_local_media", True)) and folder_clean.startswith("/115open/岛国动作片"):
                 local_dir = Path(folder_clean)
                 local_dir.mkdir(parents=True, exist_ok=True)
                 for gf in files_to_upload:
                     shutil.copy2(gf, local_dir / gf.name)
+
+        self._scraper.save_cache(meta)
 
         # Update latest history row title
         try:
@@ -2282,6 +2296,60 @@ class JavOrganizer(_PluginBase):
             "plot_zh": meta.display_plot[:120],
             **actors_sync,
         }
+
+    @staticmethod
+    def _replace_115_metadata(sc: StorageChain, folder: FileItem, files: List[Path]) -> None:
+        """Upload a replacement before renaming the existing 115 file out of the way."""
+        with _U115_LOCK:
+            entries = sc.list_files(folder, recursion=False)
+            if entries is None:
+                raise OSError(f"无法列出 115 目录: {folder.path}")
+            existing = {item.name: item for item in entries}
+            for local_file in files:
+                name = local_file.name
+                old = existing.get(name)
+                if old is None:
+                    uploaded = sc.upload_file(folder, local_file, name)
+                    if not uploaded or uploaded.name != name:
+                        raise OSError(f"115 上传失败: {name}")
+                    continue
+
+                if old.type != "file" or not old.fileid:
+                    raise OSError(f"无法安全替换 115 项目: {name}")
+                token = uuid4().hex
+                staged_name = f"javorganizer-{token}.upload"
+                backup_name = f"javorganizer-{token}.backup"
+                staged = sc.upload_file(folder, local_file, staged_name)
+                if staged and not staged.fileid:
+                    staged_path = str(PurePosixPath(folder.path) / staged_name)
+                    staged = sc.get_item(FileItem(storage=folder.storage, path=staged_path))
+                if not staged or staged.name != staged_name or not staged.fileid or staged.fileid == old.fileid:
+                    raise OSError(f"115 上传失败，原文件已保留: {name}")
+
+                backup_path = str(PurePosixPath(folder.path) / backup_name)
+                backup = old.model_copy(update={"path": backup_path, "name": backup_name})
+                if not sc.rename_file(old, backup_name):
+                    raise OSError(f"115 原文件备份失败: {name}")
+                try:
+                    if not sc.rename_file(staged, name):
+                        raise OSError(f"115 新文件更名失败: {name}")
+                except Exception:
+                    try:
+                        if not sc.rename_file(backup, name):
+                            raise OSError(f"115 原文件回滚失败: {name}")
+                    except Exception as exc:
+                        raise OSError(f"115 替换未完成，原文件备份: {backup_path}") from exc
+                    raise
+
+                target_path = str(PurePosixPath(folder.path) / name)
+                replaced = sc.get_item(FileItem(storage=folder.storage, path=target_path))
+                if not replaced or replaced.fileid != staged.fileid:
+                    raise OSError(f"无法确认 115 新文件已生效: {name}；原文件备份: {backup_path}")
+                try:
+                    if not sc.delete_file(backup):
+                        logger.warning(f"[JavOrganizer] 新文件已保存，115 原文件备份待清理: {backup_path}")
+                except Exception as exc:
+                    logger.warning(f"[JavOrganizer] 115 原文件备份清理失败 ({backup_path}): {exc}")
 
     def run_manual_rescrape_dirs(
         self,
@@ -2387,8 +2455,6 @@ class JavOrganizer(_PluginBase):
                         meta.plot_zh = ""
                     elif meta.plot:
                         meta.plot_zh = self._translator.translate_plot(meta.plot) or meta.plot_zh
-                self._scraper.save_cache(meta)
-
                 use_stem = PurePosixPath(video_item.name).stem
                 use_crack_model = bool(self._config.get("watermark_crack_model", True))
                 badges = self._filter_enabled_badges(parsed.get_watermark_badges(use_crack_model_badge=use_crack_model))
@@ -2416,16 +2482,13 @@ class JavOrganizer(_PluginBase):
                         )
                         files_to_upload.extend(art_files.values())
 
-                    with _U115_LOCK:
-                        u115_oper = Cloud115Watcher.get_u115_oper(sc, storage_name=storage_name)
-                        existing = {it.name: it for it in (sc.list_files(folder_diritem, recursion=False) or [])}
-                        for gf in files_to_upload:
-                            if gf.name in existing and u115_oper:
-                                try:
-                                    u115_oper.delete(existing[gf.name])
-                                except Exception:
-                                    pass
-                            sc.upload_file(folder_diritem, gf, gf.name)
+                    try:
+                        self._replace_115_metadata(sc, folder_diritem, files_to_upload)
+                    except Exception as exc:
+                        logger.warning(f"[JavOrganizer] 手动重刮同步 115 失败 ({video_item.path}): {exc}")
+                        self._add_history("手动重刮", parsed.number, "", video_item.path, video_item.path, badges, "", "失败", str(exc))
+                        results.append({"dir": folder_clean, "number": parsed.number, "success": False, "reason": str(exc)})
+                        continue
 
                     if bool(self._config.get("mirror_local_media", True)) and folder_clean.startswith("/媒体库"):
                         local_dir = Path(folder_clean)
@@ -2433,6 +2496,7 @@ class JavOrganizer(_PluginBase):
                         for gf in files_to_upload:
                             shutil.copy2(gf, local_dir / gf.name)
 
+                self._scraper.save_cache(meta)
                 webhook_url = str(self._config.get("webhook_url", "") or "").strip()
                 if webhook_url:
                     local_dir = Path(folder_clean)
@@ -2564,7 +2628,8 @@ class JavOrganizer(_PluginBase):
             logger.info(f"[JavOrganizer] 启动批量 AI 重译任务: 待处理={len(queue)} 部 (已完成断点={len(done_set)}, since={since})")
 
             sc = StorageChain()
-            for idx, (u_num, dest_path, old_title, _) in enumerate(queue, 1):
+            storage_name = self._storage_name(sc)
+            for u_num, dest_path, old_title, _ in queue:
                 if not self._enabled:
                     break
                 status["current"] = u_num
@@ -2613,29 +2678,28 @@ class JavOrganizer(_PluginBase):
                     meta.plot_zh = ""
                 elif plot_zh:
                     meta.plot_zh = plot_zh
-                self._scraper.save_cache(meta)
-
                 with tempfile.TemporaryDirectory(prefix="javorg_bt_") as td:
                     nfo_path = write_nfo(Path(td), stem=use_stem, meta=meta, parsed=parsed)
+                    if upload_115:
+                        try:
+                            with _U115_LOCK:
+                                dir_item = sc.get_item(FileItem(storage=storage_name, path=folder_clean + "/")) or sc.get_item(
+                                    FileItem(storage=storage_name, path=folder_clean)
+                                )
+                                if not dir_item:
+                                    raise OSError(f"找不到 115 目录: {folder_clean}")
+                                self._replace_115_metadata(sc, dir_item, [nfo_path])
+                        except Exception as exc:
+                            status["failed"] += 1
+                            logger.warning(f"[JavOrganizer] 批量重译同步 115 失败 ({u_num}): {exc}")
+                            continue
+
                     if bool(self._config.get("mirror_local_media", True)) and folder_clean.startswith("/媒体库"):
                         local_dir = Path(folder_clean)
                         local_dir.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(nfo_path, local_dir / nfo_path.name)
 
-                    if upload_115:
-                        with _U115_LOCK:
-                            u115_oper = Cloud115Watcher.get_u115_oper(sc, storage_name=storage_name)
-                            dir_item = sc.get_item(FileItem(storage=storage_name, path=folder_clean + "/")) or sc.get_item(
-                                FileItem(storage=storage_name, path=folder_clean)
-                            )
-                            if dir_item:
-                                existing = {it.name: it for it in (sc.list_files(dir_item, recursion=False) or [])}
-                                if nfo_path.name in existing and u115_oper:
-                                    try:
-                                        u115_oper.delete(existing[nfo_path.name])
-                                    except Exception:
-                                        pass
-                                sc.upload_file(dir_item, nfo_path, nfo_path.name)
+                self._scraper.save_cache(meta)
 
                 try:
                     with sqlite3.connect(self._history_db) as conn:
@@ -2679,7 +2743,7 @@ class JavOrganizer(_PluginBase):
                 f"[JavOrganizer] 批量 AI 重译完成: 成功={status['done']}, 跳过={status['skipped']}, "
                 f"失败={status['failed']}, 补全简介={status['plots_recovered']}"
             )
-            return {"success": True, **status}
+            return {"success": status["failed"] == 0, **status}
         except Exception as e:
             logger.error(f"[JavOrganizer] 批量 AI 重译异常: {e}", exc_info=True)
             self._batch_retranslate_status["running"] = False
@@ -2968,7 +3032,7 @@ class JavOrganizer(_PluginBase):
         ]
 
         scrape_ai_tab_panel = [
-            *_section_header("刮削与翻译", "配置 Gemini / OpenAI 中文精译标题与剧情简介，以及 JavDB 登录凭据。"),
+            *_section_header("刮削与翻译", "配置 Gemini、OpenAI、DeepSeek 或自定义翻译接口，以及 JavDB 登录凭据。"),
             _row(
                 _field(
                     "VSelect",
@@ -2977,12 +3041,14 @@ class JavOrganizer(_PluginBase):
                     md=4,
                     items=[
                         {"title": "Google Gemini (默认)", "value": "gemini"},
-                        {"title": "OpenAI / DeepSeek 兼容", "value": "openai"},
+                        {"title": "OpenAI 官方", "value": "openai_official"},
+                        {"title": "DeepSeek 官方", "value": "deepseek"},
+                        {"title": "自定义 OpenAI 兼容接口", "value": "openai"},
                         {"title": "仅免费 Google 翻译", "value": "google"},
                         {"title": "关闭翻译", "value": "off"},
                     ],
                 ),
-                _field("VCombobox", "ai_model", "AI 模型", md=4, autocomplete="off", items=["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-4-argon", "deepseek-chat"]),
+                _field("VCombobox", "ai_model", "AI 模型", md=4, autocomplete="off", items=["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-4-argon", "deepseek-flash", "deepseek-chat"]),
                 _field(
                     "VSelect",
                     "plot_translate_mode",
@@ -2996,8 +3062,8 @@ class JavOrganizer(_PluginBase):
                 ),
             ),
             _row(
-                _field("VTextField", "ai_api_key", "AI API Key", md=6, type="password", autocomplete="new-password", placeholder="Gemini Key 或 OpenAI sk-..."),
-                _field("VTextField", "ai_base_url", "自定义 Base URL（可选）", md=6, placeholder="OpenAI / DeepSeek 兼容接口地址，Gemini 留空"),
+                _field("VTextField", "ai_api_key", "AI API Key", md=6, type="password", autocomplete="new-password", placeholder="填写所选服务的 API Key"),
+                _field("VTextField", "ai_base_url", "自定义 Base URL", md=6, hint="自定义兼容接口必填，OpenAI 和 DeepSeek 官方选项使用各自的固定地址", persistentHint=True),
             ),
             _row(
                 _field("VTextField", "javdb_cookie", "JavDB Cookie（可选）", md=12, type="password", autocomplete="new-password", placeholder="仅需登录才可见的条目使用"),
@@ -3118,7 +3184,7 @@ class JavOrganizer(_PluginBase):
                                 _field("VTextField", "mteam_min_free_gb", "/pt 最低剩余空间(GB)", md=3, type="number"),
                             ),
                             _row(
-                                _switch("qb_auto_delete_enabled", "整理完成后自动删种", md=6),
+                                _switch("qb_auto_delete_enabled", "整理完成后自动清理单文件种子", md=6),
                                 _field("VTextField", "qb_auto_delete_delay", "延迟删种(分钟)", md=6, type="number"),
                             ),
                         ],
@@ -3343,7 +3409,7 @@ class JavOrganizer(_PluginBase):
             "mteam_min_free_gb": 100,
             "mteam_interval": 5,
             "mteam_max_pages": 20,
-            "qb_auto_delete_enabled": True,
+            "qb_auto_delete_enabled": False,
             "qb_auto_delete_delay": 5,
         }
 

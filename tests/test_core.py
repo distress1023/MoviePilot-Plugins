@@ -1,11 +1,15 @@
 """Unit tests for JavOrganizer core modules."""
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
-from pathlib import Path
+from dataclasses import dataclass, replace
+from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins.v3"))
 
@@ -962,7 +966,7 @@ class TestNfoAndTranslator(unittest.TestCase):
             plugin._batch_retranslate_status = {"running": False}
             plugin._init_history_db()
 
-            self.assertEqual(plugin.plugin_version, "1.3.0")
+            self.assertEqual(plugin.plugin_version, "1.3.1")
             self.assertEqual(
                 plugin.plugin_icon,
                 "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png",
@@ -1019,6 +1023,174 @@ class TestNfoAndTranslator(unittest.TestCase):
         fp, filep, _ = build_target_paths(p_plain, meta=m_plain)
         self.assertEqual(fp, "/MP下载/岛国动作片/凉森玲梦/2026-03-06.PPR-004")
         self.assertEqual(filep, "/MP下载/岛国动作片/凉森玲梦/2026-03-06.PPR-004/PPR-004.mp4")
+
+
+@dataclass(frozen=True)
+class StorageItem:
+    storage: str
+    path: str
+    name: str
+    fileid: str
+    type: str = "file"
+
+    def model_copy(self, *, update):
+        return replace(self, **update)
+
+
+class TestReleaseRegressions(unittest.TestCase):
+    def setUp(self):
+        from javorganizer import JavOrganizer
+
+        self.plugin = JavOrganizer()
+        self.plugin._enabled = True
+
+    def test_qb_cleanup_checks_file_list_and_saved_setting(self):
+        plugin = self.plugin
+        queue_row = {"id": 1, "number": "ABC-100", "source_path": "/downloads/bundle/ABC-100.mp4"}
+        torrent = SimpleNamespace(progress=1, save_path="/downloads", content_path="/downloads/bundle", hash="test-hash")
+        torrent_file = SimpleNamespace(name="bundle/ABC-100.mp4")
+        plugin._mteam_store = Mock()
+        plugin._mteam_store.list_due_cleanups.return_value = [queue_row]
+        plugin._watch_local_dirs = lambda: ["/downloads"]
+        qb = Mock()
+        qb.get_torrents.return_value = ([torrent], None)
+        plugin._get_qb_instance = lambda: qb
+
+        self.assertEqual(plugin.run_qb_cleanup()["reason"], "auto_delete_disabled")
+        plugin._mteam_store.list_due_cleanups.assert_not_called()
+        plugin._config["qb_auto_delete_enabled"] = True
+
+        for files, status in (
+            ([torrent_file, SimpleNamespace(name="bundle/second.mp4")], "blocked_multi_file"),
+            ([SimpleNamespace(name="bundle/second.mp4")], "blocked_file_mismatch"),
+            (None, None),
+        ):
+            with self.subTest(files=files):
+                qb.get_files.return_value = files
+                plugin._mteam_store.mark_cleanup.reset_mock()
+                self.assertEqual(plugin.run_qb_cleanup()["deleted"], 0)
+                qb.delete_torrents.assert_not_called()
+                if status:
+                    plugin._mteam_store.mark_cleanup.assert_called_once_with(queue_row["id"], status)
+                else:
+                    plugin._mteam_store.mark_cleanup.assert_not_called()
+
+        qb.get_files.return_value = [torrent_file]
+        self.assertEqual(plugin.run_qb_cleanup()["deleted"], 1)
+        qb.delete_torrents.assert_called_once_with(delete_file=True, ids=[torrent.hash])
+
+    def test_115_replacement_upload_failure_preserves_old_file(self):
+        folder = StorageItem("u115", "/collection", "collection", "1", "dir")
+        old = StorageItem("u115", "/collection/item.nfo", "item.nfo", "2")
+        sc = Mock()
+        sc.list_files.return_value = [old]
+        sc.upload_file.return_value = None
+
+        with self.assertRaisesRegex(OSError, "115 上传失败"):
+            self.plugin._replace_115_metadata(sc, folder, [Path(old.name)])
+        self.assertTrue(sc.upload_file.call_args.args[2].endswith(".upload"))
+        sc.rename_file.assert_not_called()
+        sc.delete_file.assert_not_called()
+
+    def test_115_replacement_rolls_back_a_failed_promotion(self):
+        folder = StorageItem("115网盘Plus", "/collection", "collection", "1", "dir")
+        old = StorageItem(folder.storage, "/collection/item.nfo", "item.nfo", "2")
+        sc = Mock()
+        sc.list_files.return_value = [old]
+        sc.upload_file.side_effect = lambda parent, local, name: StorageItem(
+            parent.storage, f"{parent.path}/{name}", name, "3"
+        )
+        sc.rename_file.side_effect = [True, False, True]
+
+        with self.assertRaisesRegex(OSError, "115 新文件更名失败"):
+            self.plugin._replace_115_metadata(sc, folder, [Path(old.name)])
+        backup_name = sc.rename_file.call_args_list[0].args[1]
+        restored, final_name = sc.rename_file.call_args.args
+        self.assertEqual((restored.fileid, restored.name, final_name), (old.fileid, backup_name, old.name))
+        sc.delete_file.assert_not_called()
+
+    def test_115_replacement_verifies_new_file_before_deleting_backup(self):
+        folder = StorageItem("u115", "/collection", "collection", "1", "dir")
+        old = StorageItem("u115", "/collection/item.nfo", "item.nfo", "2")
+        sc = Mock()
+        sc.list_files.return_value = [old]
+        sc.rename_file.return_value = True
+        sc.upload_file.side_effect = lambda parent, local, name: StorageItem(
+            parent.storage, f"{parent.path}/{name}", name, "3"
+        )
+        sc.get_item.return_value = old
+
+        with self.assertRaisesRegex(OSError, "无法确认 115 新文件已生效"):
+            self.plugin._replace_115_metadata(sc, folder, [Path(old.name)])
+        sc.delete_file.assert_not_called()
+
+        sc.get_item.return_value = replace(old, fileid="3")
+        self.plugin._replace_115_metadata(sc, folder, [Path(old.name)])
+        (backup,) = sc.delete_file.call_args.args
+        self.assertEqual(backup.fileid, old.fileid)
+        self.assertTrue(backup.path.endswith(".backup"))
+
+    def test_batch_115_failure_does_not_checkpoint_or_skip_other_items(self):
+        plugin = self.plugin
+        sc = Mock()
+        sc.get_item.side_effect = lambda query: StorageItem(
+            query.storage, query.path.rstrip("/"), PurePosixPath(query.path).name, "1", "dir"
+        )
+        sc.list_files.return_value = []
+        sc.upload_file.side_effect = lambda folder, local, name: (
+            StorageItem(folder.storage, f"{folder.path}/{name}", name, "2")
+            if folder.path == "/collection/good" else None
+        )
+        plugin._storage_name = Mock(return_value="115网盘Plus")
+        plugin._sync_emby_item_metadata = Mock()
+        plugin._scraper = Mock()
+        plugin._scraper.get_cached.side_effect = lambda number: JavMetadata(number=number, title="title", plot="plot", source="fixture")
+        plugin._translator = SimpleNamespace(
+            provider="gemini", api_key="fixture", plot_translate_mode="follow_ai",
+            translate_title_and_plot=lambda *args, **kwargs: ("新标题", "新简介", True),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin._data_dir = Path(tmp)
+            plugin._history_db = plugin._data_dir / "history.db"
+            plugin._init_history_db()
+            plugin._add_history("fixture", "ABC-100", "title", "/source/good.mp4", "/collection/good/ABC-100.mp4", [], "", "成功")
+            plugin._add_history("fixture", "ABC-101", "title", "/source/bad.mp4", "/collection/bad/ABC-101.mp4", [], "", "成功")
+            with patch("javorganizer.StorageChain", return_value=sc), patch("javorganizer.time.sleep"):
+                result = plugin.run_batch_retranslate(since="2000-01-01")
+            checkpoint = json.loads((plugin._data_dir / "retranslate_done.json").read_text(encoding="utf-8"))
+
+        self.assertFalse(result["success"])
+        self.assertEqual((result["done"], result["failed"]), (1, 1))
+        self.assertEqual(checkpoint["done"], ["ABC-100"])
+        emby_item, _ = plugin._sync_emby_item_metadata.call_args.args
+        self.assertEqual(emby_item.storage, "115网盘Plus")
+        self.assertEqual(emby_item.path, "/collection/good/ABC-100.mp4")
+
+    def test_ai_credentials_use_the_selected_provider(self):
+        client = Mock()
+        client.chat.completions.create.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content='{"title": "译文"}'))]
+        )
+        factory = Mock(return_value=client)
+        with patch.dict(sys.modules, {"openai": SimpleNamespace(OpenAI=factory)}):
+            for provider, url, expected in (
+                ("openai", "", None),
+                ("openai", "https://custom.example/v1", "https://custom.example/v1"),
+                ("openai_official", "https://custom.example/v1", "https://api.openai.com/v1"),
+                ("deepseek", "", "https://api.deepseek.com"),
+            ):
+                with self.subTest(provider=provider, url=url):
+                    factory.reset_mock()
+                    translator = Translator(provider=provider, api_key="fixture", model="fixture", base_url=url, use_mp_proxy=False)
+                    result = translator.translate_title_and_plot("title")
+                    if expected is None:
+                        factory.assert_not_called()
+                        self.assertEqual(translator.last_ai_error, "missing_base_url")
+                        self.assertEqual(result, ("", "", False))
+                    else:
+                        factory.assert_called_once_with(api_key="fixture", base_url=expected, http_client=None)
+                        self.assertEqual(result, ("译文", "", True))
 
 
 if __name__ == "__main__":

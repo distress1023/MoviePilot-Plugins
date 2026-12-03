@@ -1,4 +1,4 @@
-# JavOrganizer - MoviePilot v3 成人电影刮削整理插件（v1.3.0）
+# JavOrganizer - MoviePilot v3 成人电影刮削整理插件（v1.3.1）
 
 > **MoviePilot v3 插件市场地址**：[`https://github.com/distress1023/MoviePilot-Plugins/`](https://github.com/distress1023/MoviePilot-Plugins/)  
 > 在 MoviePilot v3「设定 / 环境变量 `PLUGIN_MARKET`」或插件市场中添加上述仓库地址，即可直接在线搜索、安装与更新 **成人电影刮削整理（JavOrganizer）**。
@@ -30,7 +30,7 @@
    - 原生兼容 MoviePilot `TransferComplete` 格式的 OneSTRM Webhook 补发（秒触发 `.strm` 生成与 302 播放）；支持同步镜像写入本地 `/媒体库/...` 元数据与字幕（适配 OneSTRM 开启 `不下载其他文件` 的场景）。
    - 支持延迟触发 Emby 局部刷新，并在 Emby 建档后自动写入中文标题/简介与 **Gfriends 高清女优头像**。
 7. **（可选，默认关闭）M-Team LTX 批量推种与安全自动删种**
-   - 通过 MP 内置站点配置自动搜索馒头 LTX 免费种子推送到 qB（自动打上 `MOVIEPILOT` 标签与分类），支持最低剩余空间/最大活跃任务数保护与整理完成后延迟自动删种。
+   - 通过 MP 内置站点配置自动搜索馒头 LTX 免费种子推送到 qB（自动打上 `MOVIEPILOT` 标签与分类），支持最低剩余空间/最大活跃任务数保护。开启自动清理后，仅处理文件清单与已整理路径一致的单文件种子。
 
 ---
 
@@ -45,6 +45,13 @@
 | **OneSTRM / Emby（可选）** | 如使用 302 `.strm` 播放，需提前部署 OneSTRM 与 Emby |
 
 ---
+
+## v1.3.1 更新日志
+
+- qB 自动清理前校验种子的文件清单与已整理路径，保留多文件种子。新安装默认关闭自动清理，已有配置按保存值执行。
+- 115 手动重刮和重译先上传新附件，再替换旧附件。同步失败会记录失败，批量任务继续处理下一条，失败条目留待重试。
+- 修复批量 AI 重译在 115 上传或 Emby 同步时缺少存储类型的问题。
+- OpenAI 和 DeepSeek 官方选项使用各自的服务地址。旧版组合选项如果留空了 Base URL，升级后请选择对应的官方服务并核对模型。自定义兼容接口需填写 Base URL。
 
 ## v1.3.0 更新要点
 
