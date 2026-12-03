@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from collections import Counter
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
@@ -36,14 +37,14 @@ from .artwork import (
     list_custom_font_files,
     render_style_preview_bytes,
 )
-from .cloud115 import Cloud115Watcher
+from .cloud115 import Cloud115Watcher, match_cloud_subtitles, split_cloud_subtitle
 from .models import ActorInfo, JavMetadata, ParsedFile, SubtitleResult
-from .mteam import MTeamClient, MTeamStore, detect_mteam_features, is_torrent_free
+from .mteam import MTeamClient, MTeamRateLimited, MTeamStore, detect_mteam_features, is_torrent_free
 from .nfo import write_nfo
 from .parser import is_video_file, parse_file
 from .router import DEFAULT_ROUTING_RULES, DEFAULT_TARGET_ROOT, build_target_paths, resolve_target_dir
 from .scrapers import ScraperEngine
-from .subtitles import SubtitleFinder
+from .subtitles import SUB_EXTS, SubtitleFinder
 from .translator import DEFAULT_GEMINI_MODEL, Translator, is_ai_refusal
 
 _POST_LOCK = threading.Lock()
@@ -55,7 +56,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "成人电影刮削整理"
     plugin_desc = "qB 与 115 转存双入口自动化：番号识别、多源刮削、Gemini 中文翻译、封面裁切水印、4级字幕同步、115 分流上传、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.3.2"
+    plugin_version = "1.3.3"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -212,7 +213,15 @@ class JavOrganizer(_PluginBase):
                 "methods": ["GET", "POST"],
                 "auth": "bear",
                 "summary": "立即扫描 115 转存目录",
-                "description": "扫描自定义 115 转存目录中的新增成人影片",
+                "description": "立即扫描监控目录；retry_no_meta=true 时重试暂未命中元数据的条目",
+            },
+            {
+                "path": "/preview_naming",
+                "endpoint": self.api_preview_naming,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "预览分流与落盘命名",
+                "description": "根据示例文件名和分流设置计算视频、NFO、海报及字幕路径",
             },
             {
                 "path": "/list_115_dirs",
@@ -814,9 +823,12 @@ class JavOrganizer(_PluginBase):
         target_diritem: Optional[FileItem],
         raw_event_data: Optional[Dict[str, Any]] = None,
         cloud_sibling_subs: Optional[List[FileItem]] = None,
+        cloud_move_key: Optional[str] = None,
+        allow_cloud_relocation: bool = True,
     ) -> Optional[str]:
         storagechain = StorageChain()
-        parsed = self._enrich_parsed_from_mteam(parsed)
+        if entry_type != "115转存":
+            parsed = self._enrich_parsed_from_mteam(parsed)
         target_path = PurePosixPath(target_item.path)
         target_folder = str(target_path.parent)
         stem = target_path.stem
@@ -828,7 +840,8 @@ class JavOrganizer(_PluginBase):
             sub_res: Optional[SubtitleResult] = None
 
             # 1. Subtitles first (domestic skips online foreign/JAV sub search)
-            if bool(self._config.get("sub_enabled", True)) and self._sub_finder:
+            cloud_has_chinese = any(split_cloud_subtitle(item.name)[2] for item in cloud_sibling_subs or [])
+            if bool(self._config.get("sub_enabled", True)) and self._sub_finder and not cloud_has_chinese:
                 if parsed.category == "domestic":
                     if source_video:
                         sub_res = self._sub_finder._from_local_sibling(source_video, tmp, stem, parsed.number)
@@ -855,7 +868,8 @@ class JavOrganizer(_PluginBase):
             desired_filename = desired_path.name
             desired_stem = desired_path.stem
             storage_name = target_item.storage or self._storage_name(storagechain)
-            if entry_type in ("qB整理", "115转存") and (
+            can_relocate = entry_type == "qB整理" or (entry_type == "115转存" and allow_cloud_relocation)
+            if can_relocate and (
                 target_folder != desired_folder or target_path.name != desired_filename
             ):
                 with _U115_LOCK:
@@ -868,17 +882,25 @@ class JavOrganizer(_PluginBase):
                         new_dir_item = Cloud115Watcher.ensure_u115_folder(
                             storagechain, desired_folder, storage_name=storage_name
                         )
-                        if u115_oper and new_dir_item and u115_oper.move(target_item, Path(desired_folder), desired_filename):
+                        relocated = self._change_115_file_location(
+                            storagechain, u115_oper, target_item, desired_path, new_dir_item, cloud_move_key,
+                        ) if u115_oper and new_dir_item else None
+                        if relocated:
                             # Move/rename any sibling subtitles already in old folder
                             sub_items_to_sync = list(cloud_sibling_subs or [])
                             if old_dir_item and not sub_items_to_sync:
                                 try:
                                     for ch in (storagechain.list_files(old_dir_item, recursion=False) or []):
                                         cname = ch.name or PurePosixPath(ch.path).name
-                                        if ch.type == "file" and cname.startswith(f"{old_stem}.") and cname != target_path.name:
+                                        if ch.type == "file" and cname.startswith(f"{old_stem}.") and cname != target_path.name and (
+                                            entry_type != "115转存" or PurePosixPath(cname).suffix.lower() in SUB_EXTS
+                                        ):
                                             sub_items_to_sync.append(ch)
                                 except Exception:
                                     pass
+                            if entry_type == "115转存":
+                                self._transfer_cloud_subtitles(storagechain, u115_oper, sub_items_to_sync, relocated, new_dir_item, "move")
+                                sub_items_to_sync = []
                             for sub_it in sub_items_to_sync:
                                 sname = sub_it.name or PurePosixPath(sub_it.path).name
                                 if sname.startswith(old_stem):
@@ -894,18 +916,7 @@ class JavOrganizer(_PluginBase):
                             target_path = desired_path
                             stem = desired_stem
                             target_diritem = new_dir_item
-                            refreshed = storagechain.get_item(FileItem(storage=storage_name, path=desired_file_abs))
-                            if refreshed:
-                                target_item = refreshed
-                            else:
-                                target_item = FileItem(
-                                    **{
-                                        **target_item.model_dump(),
-                                        "path": desired_file_abs,
-                                        "name": desired_filename,
-                                        "parent_fileid": new_dir_item.fileid,
-                                    }
-                                )
+                            target_item = relocated
                             logger.info(
                                 f"[JavOrganizer] 字幕/特征更新后已同步 115({storage_name}) 路径: {desired_file_abs}"
                             )
@@ -915,16 +926,23 @@ class JavOrganizer(_PluginBase):
                                     self._delete_empty_115_folder(storagechain, u115_oper, old_dir_item)
                                 except Exception as exc:
                                     logger.warning(f"[JavOrganizer] 保留 115 原目录 {old_dir_item.path}: {exc}")
-                    elif u115_oper and u115_oper.rename(target_item, desired_filename):
+                    elif u115_oper and (relocated := self._change_115_file_location(
+                        storagechain, u115_oper, target_item, desired_path, target_diritem, cloud_move_key,
+                    )):
                         sub_items_to_sync = list(cloud_sibling_subs or [])
                         if target_diritem and not sub_items_to_sync:
                             try:
                                 for ch in (storagechain.list_files(target_diritem, recursion=False) or []):
                                     cname = ch.name or PurePosixPath(ch.path).name
-                                    if ch.type == "file" and cname.startswith(f"{old_stem}.") and cname != desired_filename:
+                                    if ch.type == "file" and cname.startswith(f"{old_stem}.") and cname != desired_filename and (
+                                        entry_type != "115转存" or PurePosixPath(cname).suffix.lower() in SUB_EXTS
+                                    ):
                                         sub_items_to_sync.append(ch)
                             except Exception:
                                 pass
+                        if entry_type == "115转存" and target_diritem:
+                            self._transfer_cloud_subtitles(storagechain, u115_oper, sub_items_to_sync, relocated, target_diritem, "move")
+                            sub_items_to_sync = []
                         for sub_it in sub_items_to_sync:
                             sname = sub_it.name or PurePosixPath(sub_it.path).name
                             if sname.startswith(old_stem):
@@ -934,17 +952,7 @@ class JavOrganizer(_PluginBase):
                                     pass
                         target_path = desired_path
                         stem = desired_stem
-                        refreshed = storagechain.get_item(FileItem(storage=storage_name, path=desired_file_abs))
-                        if refreshed:
-                            target_item = refreshed
-                        else:
-                            target_item = FileItem(
-                                **{
-                                    **target_item.model_dump(),
-                                    "path": desired_file_abs,
-                                    "name": desired_filename,
-                                }
-                            )
+                        target_item = relocated
                         logger.info(
                             f"[JavOrganizer] 字幕/特征更新后已重命名 115({storage_name}) 文件: {desired_file_abs}"
                         )
@@ -1344,16 +1352,153 @@ class JavOrganizer(_PluginBase):
     # ------------------------------------------------------------------
     # 115 Transfer Watcher Service
     # ------------------------------------------------------------------
-    def run_cloud115_watch(self) -> Dict[str, Any]:
+    @staticmethod
+    def _get_cloud_file(sc: StorageChain, storage: str, path: str, file_id: Optional[str] = None) -> Optional[FileItem]:
+        found = sc.get_item(FileItem(storage=storage, path=path))
+        if not found or found.type != "file" or not found.fileid or not found.path or PurePosixPath(found.path) != PurePosixPath(path):
+            return None
+        if file_id and str(found.fileid) != str(file_id):
+            return None
+        return found
+
+    @staticmethod
+    def _assert_cloud_destination_free(sc: StorageChain, folder: FileItem, name: str) -> None:
+        entries = sc.list_files(folder, recursion=False)
+        if not isinstance(entries, list):
+            raise OSError(f"无法读取 115 目标目录: {folder.path}")
+        if any(item.name.casefold() == name.casefold() for item in entries):
+            raise FileExistsError(f"115 目标已有同名文件: {folder.path}/{name}")
+
+    def _change_115_file_location(
+        self, sc: StorageChain, operator: Any, item: FileItem, destination: PurePosixPath,
+        folder: Optional[FileItem], checkpoint: Optional[str] = None,
+    ) -> Optional[FileItem]:
+        if checkpoint:
+            if not folder:
+                raise OSError(f"无法确认 115 目标目录: {destination.parent}")
+            self._assert_cloud_destination_free(sc, folder, destination.name)
+            self._watcher.mark_processed(checkpoint, item.path, str(destination), "move_pending")
+        same_folder = PurePosixPath(item.path).parent == destination.parent
+        moved = operator.rename(item, destination.name) if same_folder else operator.move(item, Path(destination.parent), destination.name)
+        storage = item.storage or self._storage_name(sc)
+        if checkpoint:
+            confirmed = self._get_cloud_file(sc, storage, str(destination), item.fileid)
+            if not confirmed:
+                raise OSError(f"尚未确认 115 重分流后的文件: {destination}")
+            return confirmed
+        if not moved:
+            return None
+        return sc.get_item(FileItem(storage=storage, path=str(destination))) or item.model_copy(update={
+            "path": str(destination), "name": destination.name,
+            "parent_fileid": folder.fileid if folder else item.parent_fileid,
+        })
+
+    def _transfer_cloud_subtitles(
+        self, sc: StorageChain, operator: Any, source_items: List[FileItem], target: FileItem,
+        folder: FileItem, mode: str,
+    ) -> List[FileItem]:
+        if not source_items:
+            return []
+        entries = sc.list_files(folder, recursion=False)
+        if not isinstance(entries, list):
+            logger.warning(f"[JavOrganizer] 无法核对字幕目标目录，保留来源字幕: {folder.path}")
+            return []
+        reserved = {item.name.casefold() for item in entries}
+        stem = PurePosixPath(target.path).stem
+        names = [f"{stem}{split_cloud_subtitle(item.name)[1]}" for item in source_items]
+        counts = Counter(name.casefold() for name in names)
+        moved = []
+        transfer = operator.copy if mode == "copy" else operator.move
+        for item, name in zip(source_items, names):
+            if counts[name.casefold()] > 1 or name.casefold() in reserved:
+                logger.warning(f"[JavOrganizer] 字幕同名，保留来源文件: {item.path}")
+                continue
+            try:
+                same_folder = PurePosixPath(item.path).parent == PurePosixPath(folder.path)
+                transferred = operator.rename(item, name) if same_folder and mode == "move" else transfer(item, Path(folder.path), name)
+                if transferred:
+                    new_path = str(PurePosixPath(folder.path) / name)
+                    new_item = self._get_cloud_file(sc, target.storage, new_path, item.fileid if mode == "move" else None)
+                    if new_item:
+                        moved.append(new_item)
+            except Exception as exc:
+                logger.warning(f"[JavOrganizer] 115 字幕转存异常 ({item.path}): {exc}")
+        return moved
+
+    def _finish_cloud_transfer(
+        self, sc: StorageChain, operator: Any, file_key: str, source_path: str, source_folder: Optional[FileItem],
+        target: FileItem, target_folder: FileItem, parsed: ParsedFile, subtitles: List[FileItem],
+        mode: str, summary: Dict[str, Any], *, allow_relocation: bool = True,
+    ) -> None:
+        with _U115_LOCK:
+            moved_subtitles = self._transfer_cloud_subtitles(sc, operator, subtitles, target, target_folder, mode)
+        if bool(self._config.get("sub_auto_badge", True)):
+            parsed.has_chinese_sub = parsed.has_chinese_sub or any(split_cloud_subtitle(item.name)[2] for item in moved_subtitles)
+        final_path = self._post_process_item(
+            entry_type="115转存", parsed=parsed, source_video=None, target_item=target, target_diritem=target_folder,
+            cloud_sibling_subs=moved_subtitles, cloud_move_key=file_key if mode == "move" else None,
+            allow_cloud_relocation=allow_relocation,
+        ) or target.path
+        self._watcher.mark_processed(file_key, source_path, final_path, "done")
+        if mode == "move" and source_folder and bool(self._config.get("cloud115_clean_empty", True)):
+            with _U115_LOCK:
+                try:
+                    self._delete_empty_115_folder(sc, operator, source_folder)
+                except Exception as exc:
+                    logger.warning(f"[JavOrganizer] 保留 115 来源目录 {source_folder.path}: {exc}")
+        summary["processed"] += 1
+        summary["items"].append({"number": parsed.number, "dest": final_path})
+
+    def _reconcile_cloud_moves(self, sc: StorageChain, operator: Any, storage: str, summary: Dict[str, Any]) -> None:
+        for file_id, source, expected in self._watcher.pending_moves(storage):
+            try:
+                with _U115_LOCK:
+                    target_path = PurePosixPath(expected)
+                    original = PurePosixPath(source)
+                    folder = sc.get_item(FileItem(storage=storage, path=str(target_path.parent)))
+                    target = self._get_cloud_file(sc, storage, expected, file_id)
+                    if not target and folder and folder.type == "dir" and original.name != target_path.name:
+                        old_name_path = str(target_path.parent / original.name)
+                        moved = self._get_cloud_file(sc, storage, old_name_path, file_id)
+                        entries = sc.list_files(folder, recursion=False) if moved else None
+                        if moved and isinstance(entries, list) and all(it.name.casefold() != target_path.name.casefold() for it in entries):
+                            operator.rename(moved, target_path.name)
+                            target = self._get_cloud_file(sc, storage, expected, file_id)
+                    parsed = parse_file(source, extra_context=target_path.name)
+                    if not target or not folder or folder.type != "dir" or not parsed:
+                        summary["pending_moves"].append({"source": source, "target": expected})
+                        continue
+                    source_folder = sc.get_item(FileItem(storage=storage, path=str(original.parent)))
+                    entries = sc.list_files(source_folder, recursion=False) if source_folder else None
+                    if source_folder and not isinstance(entries, list):
+                        raise OSError(f"无法读取来源目录的字幕清单: {source_folder.path}")
+                    remaining_subs = []
+                    if isinstance(entries, list):
+                        original_video = target.model_copy(update={"path": source, "name": original.name})
+                        remaining_subs = match_cloud_subtitles(entries + [original_video]).get(source, [])
+                    watch_roots = set(self._cloud115_watch_dirs())
+                    cleanup_folder = source_folder if str(original.parent) not in watch_roots else None
+                self._finish_cloud_transfer(sc, operator, f"{storage}:{file_id}", source, cleanup_folder,
+                                            target, folder, parsed, remaining_subs, "move", summary, allow_relocation=False)
+            except Exception as exc:
+                logger.warning(f"[JavOrganizer] 暂无法核对 115 转存 ({source}): {exc}")
+                self._report_pending_cloud_move(summary, f"{storage}:{file_id}")
+
+    def _report_pending_cloud_move(self, summary: Dict[str, Any], file_key: str) -> None:
+        record = self._watcher.get_processed_record(file_key)
+        if record and record[2] == "move_pending":
+            summary["pending_moves"].append({"source": record[0], "target": record[1]})
+
+    def run_cloud115_watch(self, force: bool = False, retry_no_meta: bool = False) -> Dict[str, Any]:
         if not self._enabled or not self._watcher:
             return {"skipped": True, "reason": "disabled"}
         if not self._scan_lock.acquire(blocking=False):
             return {"skipped": True, "reason": "already_running"}
 
-        summary = {"scanned": 0, "processed": 0, "errors": 0, "life_events": 0, "items": []}
+        summary = {"scanned": 0, "processed": 0, "errors": 0, "life_events": 0, "items": [], "pending_moves": []}
         try:
             cookie = str(self._config.get("cloud115_cookie", "") or "").strip()
-            if cookie:
+            if cookie and not force and not retry_no_meta:
                 evs = self._watcher.poll_life_events(cookie)
                 summary["life_events"] = len(evs)
                 if (
@@ -1380,6 +1525,7 @@ class JavOrganizer(_PluginBase):
                     storage_name=storage_name,
                     mode=mode,
                     min_video_size_mb=self._min_video_size_mb(),
+                    retry_no_meta=retry_no_meta,
                 )
                 self._last_115_full_scan = time.time()
             finally:
@@ -1387,7 +1533,7 @@ class JavOrganizer(_PluginBase):
             summary["scanned"] = len(candidates)
             summary["storage"] = storage_name
             preserve_suffix = bool(self._config.get("preserve_suffix", True))
-            clean_empty = bool(self._config.get("cloud115_clean_empty", True))
+            self._reconcile_cloud_moves(storagechain, u115_oper, storage_name, summary)
 
             for video_item, sibling_subs, parent_dir_item in candidates:
                 fkey = f"{storage_name}:{video_item.fileid or video_item.path}"
@@ -1395,6 +1541,8 @@ class JavOrganizer(_PluginBase):
                 if not parsed:
                     continue
 
+                if bool(self._config.get("sub_auto_badge", True)):
+                    parsed.has_chinese_sub = parsed.has_chinese_sub or any(split_cloud_subtitle(it.name)[2] for it in sibling_subs)
                 meta = self._scrape_and_translate(parsed)
                 if not meta or meta.source == "local":
                     logger.info(f"[JavOrganizer] 115 监控跳过未命中在线源的文件: {video_item.path}")
@@ -1408,70 +1556,35 @@ class JavOrganizer(_PluginBase):
                     meta=meta,
                 )
                 dest_name = PurePosixPath(file_abs).name
-                dest_stem = PurePosixPath(file_abs).stem
-
-                with _U115_LOCK:
-                    dest_dir_item = Cloud115Watcher.ensure_u115_folder(storagechain, folder_abs, storage_name=storage_name)
-                    if not dest_dir_item:
-                        summary["errors"] += 1
-                        continue
-
-                    ok = (
-                        u115_oper.copy(video_item, Path(folder_abs), dest_name)
-                        if mode == "copy"
-                        else u115_oper.move(video_item, Path(folder_abs), dest_name)
-                    )
-                    if not ok:
-                        summary["errors"] += 1
-                        continue
-
-                    # Also move/copy sibling subtitles in 115 folder
-                    moved_subs: List[FileItem] = []
-                    for sub_item in sibling_subs:
-                        sub_ext = Path(sub_item.name).suffix.lower()
-                        sub_new_name = f"{dest_stem}.chs{sub_ext}"
-                        sub_ok = (
-                            u115_oper.copy(sub_item, Path(folder_abs), sub_new_name)
-                            if mode == "copy"
-                            else u115_oper.move(sub_item, Path(folder_abs), sub_new_name)
-                        )
-                        if sub_ok:
-                            moved_sub_item = storagechain.get_item(
-                                FileItem(storage=storage_name, path=f"{folder_abs}/{sub_new_name}")
-                            ) or FileItem(
-                                **{
-                                    **sub_item.model_dump(),
-                                    "path": f"{folder_abs}/{sub_new_name}",
-                                    "name": sub_new_name,
-                                    "parent_fileid": dest_dir_item.fileid,
-                                }
-                            )
-                            moved_subs.append(moved_sub_item)
-
-                    new_video_item = storagechain.get_item(FileItem(storage=storage_name, path=file_abs)) or FileItem(
-                        storage=storage_name, path=file_abs, name=dest_name, type="file"
-                    )
-
-                final_file_abs = self._post_process_item(
-                    entry_type="115转存",
-                    parsed=parsed,
-                    source_video=None,
-                    target_item=new_video_item,
-                    target_diritem=dest_dir_item,
-                    cloud_sibling_subs=moved_subs,
-                ) or file_abs
-                self._watcher.mark_processed(fkey, video_item.path, final_file_abs, "done")
-
-                # Clean empty source subfolder after move
-                if mode == "move" and clean_empty and parent_dir_item:
+                pending = False
+                try:
                     with _U115_LOCK:
-                        try:
-                            self._delete_empty_115_folder(storagechain, u115_oper, parent_dir_item)
-                        except Exception as exc:
-                            logger.warning(f"[JavOrganizer] 保留 115 来源目录 {parent_dir_item.path}: {exc}")
+                        dest_dir_item = Cloud115Watcher.ensure_u115_folder(storagechain, folder_abs, storage_name=storage_name)
+                        if not dest_dir_item or dest_dir_item.type != "dir":
+                            raise OSError(f"无法打开 115 目标目录: {folder_abs}")
+                        self._assert_cloud_destination_free(storagechain, dest_dir_item, dest_name)
+                        if mode == "copy":
+                            copied = u115_oper.copy(video_item, Path(folder_abs), dest_name)
+                            target = self._get_cloud_file(storagechain, storage_name, file_abs) if copied else None
+                            if target and video_item.size is not None and target.size is not None and video_item.size != target.size:
+                                target = None
+                        else:
+                            if not video_item.fileid:
+                                raise OSError(f"缺少 115 源文件 ID: {video_item.path}")
+                            self._watcher.mark_processed(fkey, video_item.path, file_abs, "move_pending")
+                            pending = True
+                            u115_oper.move(video_item, Path(folder_abs), dest_name)
+                            target = self._get_cloud_file(storagechain, storage_name, file_abs, video_item.fileid)
+                        if not target:
+                            raise OSError(f"尚未确认 115 目标文件: {file_abs}")
 
-                summary["processed"] += 1
-                summary["items"].append({"number": parsed.number, "dest": final_file_abs})
+                    self._finish_cloud_transfer(storagechain, u115_oper, fkey, video_item.path, parent_dir_item,
+                                                target, dest_dir_item, parsed, sibling_subs, mode, summary)
+                except Exception as exc:
+                    summary["errors"] += 1
+                    logger.warning(f"[JavOrganizer] 115 转存未完成 ({video_item.path}): {exc}")
+                    if pending:
+                        self._report_pending_cloud_move(summary, fkey)
         finally:
             self._scan_lock.release()
         return summary
@@ -1661,6 +1774,12 @@ class JavOrganizer(_PluginBase):
             if not apikey:
                 return {"success": False, "error": "未在 MoviePilot 站点中配置有效的馒头 (m-team) API Key"}
 
+            site_key = domain.casefold().strip().rstrip("/")
+            rate_key = f"rate:{site_key}"
+            _, retry_at = self._mteam_store.read_scan_state(rate_key)
+            if retry_at > time.time():
+                return {"success": True, "skipped": True, "rate_limited": True, "retry_at": retry_at}
+
             qb = self._get_qb_instance()
             if not qb and not dry_run:
                 return {"success": False, "error": "未找到可用的 qBittorrent 下载器"}
@@ -1732,22 +1851,40 @@ class JavOrganizer(_PluginBase):
             skipped = {"not_free": 0, "no_number": 0, "seeders": 0, "size": 0, "no_sub": 0, "dup": 0}
             scanned_pages = 0
             target_count = batch_limit if dry_run else allowed_slots
+            cursor_key = f"search:{site_key}:{keyword.casefold()}"
+            saved_page, _ = self._mteam_store.read_scan_state(cursor_key)
+            first_page = saved_page if not dry_run and 1 <= saved_page <= max_pages else 1
+            next_page = first_page
+            rate_limited = False
+            search_failed = False
 
-            for page in range(1, max_pages + 1):
-                rows, total_pages = MTeamClient.search_adult(
-                    apikey=apikey,
-                    domain=domain,
-                    keyword=keyword,
-                    page_number=page,
-                    page_size=100,
-                    proxies=proxies,
-                )
-                scanned_pages = page
+            for page in range(first_page, max_pages + 1):
+                next_page = page
+                try:
+                    rows, total_pages = MTeamClient.search_adult(
+                        apikey=apikey, domain=domain, keyword=keyword, page_number=page,
+                        page_size=100, proxies=proxies,
+                    )
+                except MTeamRateLimited as exc:
+                    retry_at = time.time() + exc.retry_seconds
+                    rate_limited = True
+                    break
+                except Exception as exc:
+                    search_failed = True
+                    logger.warning(f"[JavOrganizer] 馒头搜索第 {page} 页失败: {type(exc).__name__}")
+                    break
+                if total_pages <= 0:
+                    search_failed = True
+                    break
+                scanned_pages += 1
                 if not rows:
+                    next_page = 1 if page >= total_pages or page >= max_pages else page + 1
                     break
 
+                page_complete = True
                 for item in rows:
                     if len(items_out) >= target_count:
+                        page_complete = False
                         break
                     if only_free and not is_torrent_free(item):
                         skipped["not_free"] += 1
@@ -1799,12 +1936,15 @@ class JavOrganizer(_PluginBase):
                         items_out.append(entry)
                         continue
 
-                    torrent_bytes = MTeamClient.fetch_torrent_bytes(
-                        apikey=apikey,
-                        domain=domain,
-                        torrent_id=tid,
-                        proxies=proxies,
-                    )
+                    try:
+                        torrent_bytes = MTeamClient.fetch_torrent_bytes(
+                            apikey=apikey, domain=domain, torrent_id=tid, proxies=proxies,
+                        )
+                    except MTeamRateLimited as exc:
+                        retry_at = time.time() + exc.retry_seconds
+                        rate_limited = True
+                        page_complete = False
+                        break
                     if not torrent_bytes:
                         logger.warn(f"[JavOrganizer] 获取馒头种子文件失败: {num} (id={tid})")
                         continue
@@ -1837,17 +1977,26 @@ class JavOrganizer(_PluginBase):
                         )
                         time.sleep(1.5)
 
-                if len(items_out) >= target_count or page >= total_pages:
+                if page_complete:
+                    next_page = 1 if page >= total_pages or page >= max_pages else page + 1
+                if rate_limited or len(items_out) >= target_count or page >= total_pages or page >= max_pages:
                     break
-                time.sleep(0.5)
+                time.sleep(2.5)
 
+            if rate_limited:
+                self._mteam_store.write_scan_state(rate_key, 1, retry_at)
+            if not dry_run:
+                self._mteam_store.write_scan_state(cursor_key, next_page)
             return {
-                "success": True,
+                "success": not search_failed,
                 "dry_run": dry_run,
                 "disk_free_gb": free_gb,
                 "active_qb": active_qb,
                 "allowed_slots": allowed_slots,
                 "scanned_pages": scanned_pages,
+                "next_page": next_page,
+                "rate_limited": rate_limited,
+                "retry_at": retry_at if rate_limited else None,
                 "pushed": len(items_out) if not dry_run else 0,
                 "candidates": len(items_out) if dry_run else len(items_out),
                 "skipped": skipped,
@@ -1969,8 +2118,32 @@ class JavOrganizer(_PluginBase):
             "metadata": meta.to_dict() if meta else None,
         }
 
-    def api_scan_115(self):
-        return {"success": True, "data": self.run_cloud115_watch()}
+    def api_scan_115(self, force: bool = True, retry_no_meta: bool = False):
+        data = self.run_cloud115_watch(force=force, retry_no_meta=retry_no_meta)
+        return {"success": not (data.get("error") or data.get("errors") or data.get("pending_moves")), "data": data}
+
+    def api_preview_naming(
+        self, file_name: str = "ABC-100-LTX-C-CD1.mp4", routing_rules: Optional[str] = None,
+        target_root: Optional[str] = None, preserve_suffix: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Use the same router as the transfer job, without scraping or writing files."""
+        name = PurePosixPath(file_name.replace("\\", "/")).name
+        if not name:
+            return {"success": False, "message": "请输入影片文件名"}
+        if not PurePosixPath(name).suffix:
+            name = f"{name}.mp4"
+        parsed = parse_file(name) if is_video_file(name) else None
+        if not parsed:
+            return {"success": False, "message": f"无法识别影片文件名: {name}"}
+        folder, video, _ = build_target_paths(
+            parsed=parsed,
+            default_root=target_root if target_root is not None else self._default_target_root(),
+            raw_rules=routing_rules if routing_rules is not None else self._routing_rules_text(),
+            preserve_suffix=preserve_suffix if preserve_suffix is not None else bool(self._config.get("preserve_suffix", True)),
+        )
+        base = PurePosixPath(video).with_suffix("")
+        return {"success": True, "number": parsed.number, "folder": folder, "video": video,
+                "nfo": f"{base}.nfo", "poster": f"{base}-poster.jpg", "subtitle_example": f"{base}.chs.srt"}
 
     def api_list_115_dirs(self, path: str = "/"):
         sc = StorageChain()
@@ -3010,6 +3183,18 @@ class JavOrganizer(_PluginBase):
                     persistentHint=True,
                 ),
             ),
+            {
+                "component": "VCard",
+                "props": {"variant": "outlined", "class": "mt-4 pa-4"},
+                "content": [
+                    {"component": "div", "props": {"class": "text-subtitle-2 mb-2"}, "text": "命名预览 · 已保存设置"},
+                    *[
+                        {"component": "div", "props": {"class": "text-caption mb-2 text-break"}, "text": preview["video"]}
+                        for sample in ("ABC-100.mp4", "ABC-101-LTX-C-4K.mp4", "ABC-102-C-CD2.mp4")
+                        if (preview := self.api_preview_naming(sample))["success"]
+                    ],
+                ],
+            },
         ]
 
         cloud115_tab_panel = [

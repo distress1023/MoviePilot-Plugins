@@ -966,7 +966,7 @@ class TestNfoAndTranslator(unittest.TestCase):
             plugin._batch_retranslate_status = {"running": False}
             plugin._init_history_db()
 
-            self.assertEqual(plugin.plugin_version, "1.3.2")
+            self.assertEqual(plugin.plugin_version, "1.3.3")
             self.assertEqual(
                 plugin.plugin_icon,
                 "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png",
@@ -1032,6 +1032,7 @@ class StorageItem:
     name: str
     fileid: str
     type: str = "file"
+    size: int | None = None
 
     def model_copy(self, *, update):
         return replace(self, **update)
@@ -1262,10 +1263,12 @@ class TestV132Regressions(unittest.TestCase):
         video = StorageItem(folder.storage, f"{folder.path}/ABC-100.mp4", "ABC-100.mp4", "video")
         dest = StorageItem(folder.storage, "/library/destination", "destination", "two", "dir")
         plugin._watcher.scan_watch_dirs.return_value = [(video, [], folder)]
+        plugin._watcher.pending_moves.return_value = []
         plugin._scrape_and_translate = Mock(return_value=JavMetadata(number="ABC-100", title="Example", source="fixture"))
         plugin._post_process_item = Mock(return_value=f"{dest.path}/{video.name}")
         sc = Mock()
-        sc.list_files.return_value = None
+        sc.list_files.side_effect = lambda directory, **kwargs: [] if directory == dest else None
+        sc.get_item.side_effect = lambda query: replace(video, path=query.path, name=PurePosixPath(query.path).name)
         operator = Mock()
         operator.move.return_value = True
         with patch("javorganizer.StorageChain", return_value=sc), \
@@ -1333,6 +1336,190 @@ class TestV132Regressions(unittest.TestCase):
             with Image.open(paths["poster"]) as rendered:
                 self.assertEqual(rendered.size, (505, 758))
             self.assertEqual(watermark.call_args.args[0].size, (505, 758))
+
+
+class TestV133Regressions(unittest.TestCase):
+    def test_cloud_subtitles_keep_part_language_and_ambiguous_tracks(self):
+        from javorganizer import JavOrganizer
+        from javorganizer.cloud115 import match_cloud_subtitles, split_cloud_subtitle
+
+        names = ["ABC-100-CD1.mp4", "ABC-100-CD2.mp4", "ABC-100-CD1.en.srt", "ABC-100-CD2.zh_CN.forced.srt",
+                 "ABC-100.srt", "ABC-101.chs.srt"]
+        items = [StorageItem("u115", f"/watch/{name}", name, str(index)) for index, name in enumerate(names)]
+        matched = match_cloud_subtitles(items)
+        self.assertEqual(matched, {items[0].path: [items[2]], items[1].path: [items[3]]})
+        self.assertEqual(split_cloud_subtitle(items[2].name), ("ABC-100-CD1", ".en.srt", False))
+        self.assertEqual(split_cloud_subtitle(items[3].name), ("ABC-100-CD2", ".zh-cn.forced.srt", True))
+
+        plugin = JavOrganizer()
+        sc = Mock()
+        cloud = Mock()
+        target = StorageItem("u115", "/library/ABC-100-CD1.mp4", "ABC-100-CD1.mp4", "video")
+        folder = StorageItem("u115", "/library", "library", "folder", "dir")
+        sc.list_files.return_value = []
+        sc.get_item.side_effect = lambda query: replace(items[2], path=query.path, name=PurePosixPath(query.path).name)
+        self.assertEqual(len(plugin._transfer_cloud_subtitles(sc, cloud, [items[2]], target, folder, "move")), 1)
+        cloud.move.assert_called_once_with(items[2], Path(folder.path), "ABC-100-CD1.en.srt")
+        cloud.reset_mock()
+        occupied = replace(items[2], path=f"/library/{items[2].name}", fileid="other")
+        sc.list_files.return_value = [occupied]
+        self.assertEqual(plugin._transfer_cloud_subtitles(sc, cloud, [items[2]], target, folder, "move"), [])
+        cloud.move.assert_not_called()
+
+    def test_no_metadata_is_retried_without_unlocking_successful_copies(self):
+        from javorganizer.cloud115 import Cloud115Watcher, NO_METADATA_RETRY_SECONDS
+
+        with tempfile.TemporaryDirectory() as tmp, patch("javorganizer.cloud115.time.time") as clock:
+            watcher = Cloud115Watcher(Path(tmp) / "watch.db")
+            clock.return_value = 1000
+            watcher.mark_processed("u115:miss", "/watch/miss.mp4", "", "skipped_no_meta")
+            watcher.mark_processed("u115:done", "/watch/done.mp4", "/library/done.mp4", "done")
+            self.assertTrue(watcher.should_skip_processed("u115:miss", "/watch/miss.mp4"))
+            self.assertFalse(watcher.should_skip_processed("u115:miss", "/watch/miss.mp4", retry_no_meta=True))
+            self.assertTrue(watcher.should_skip_processed("u115:done", "/watch/done.mp4", "copy", retry_no_meta=True))
+            clock.return_value += NO_METADATA_RETRY_SECONDS
+            self.assertFalse(watcher.should_skip_processed("u115:miss", "/watch/miss.mp4"))
+
+    def test_manual_115_scan_bypasses_event_cache(self):
+        from javorganizer import JavOrganizer
+
+        plugin = JavOrganizer()
+        plugin._enabled = True
+        plugin._config = {"cloud115_cookie": "fixture"}
+        plugin._watcher = Mock()
+        plugin._watcher.poll_life_events.return_value = []
+        plugin._watcher.has_life_baseline.return_value = True
+        plugin._watcher.pending_moves.return_value = []
+        plugin._watcher.scan_watch_dirs.return_value = []
+        with patch("javorganizer.time.time", return_value=100), \
+             patch("javorganizer.Cloud115Watcher.get_u115_oper", return_value=Mock()):
+            self.assertEqual(plugin.run_cloud115_watch()["reason"], "no_life_events")
+            plugin._watcher.poll_life_events.reset_mock()
+            self.assertTrue(plugin.api_scan_115(retry_no_meta=True)["success"])
+        plugin._watcher.poll_life_events.assert_not_called()
+        self.assertTrue(plugin._watcher.scan_watch_dirs.call_args.kwargs["retry_no_meta"])
+
+    def test_partial_move_persists_then_confirms_the_same_115_id(self):
+        from javorganizer import JavOrganizer
+        from javorganizer.cloud115 import Cloud115Watcher
+
+        plugin = JavOrganizer()
+        plugin._enabled = True
+        plugin._config = {"cloud115_watch_dirs": "/watch", "cloud115_clean_empty": False}
+        plugin._scrape_and_translate = Mock(return_value=JavMetadata(number="ABC-100", title="Example", source="fixture"))
+        plugin._post_process_item = Mock(side_effect=lambda **kw: kw["target_item"].path)
+        parent = StorageItem("u115", "/watch", "watch", "root", "dir")
+        source = StorageItem("u115", "/watch/ABC-100_2.mp4", "ABC-100_2.mp4", "source-id")
+        files = {parent.path: parent, source.path: source}
+        sc = Mock()
+        sc.get_item.side_effect = lambda query: files.get(str(PurePosixPath(query.path)))
+        sc.list_files.side_effect = lambda folder, **kw: [obj for obj in files.values() if str(PurePosixPath(obj.path).parent) == folder.path]
+        cloud = Mock()
+
+        def ensure_folder(sc, path, **kwargs):
+            return files.setdefault(path, StorageItem("u115", path, PurePosixPath(path).name, "target-folder", "dir"))
+
+        def partial_move(video, folder, _):
+            folder = PurePosixPath(folder.as_posix())
+            moved_path = str(folder / video.name)
+            files[moved_path] = replace(files.pop(video.path), path=moved_path)
+            return False
+
+        def rename(video, name):
+            renamed_path = str(PurePosixPath(video.path).parent / name)
+            files[renamed_path] = replace(files.pop(video.path), path=renamed_path, name=name)
+            return True
+
+        cloud.move.side_effect = partial_move
+        cloud.rename.side_effect = rename
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("javorganizer.StorageChain", return_value=sc), \
+             patch("javorganizer.Cloud115Watcher.get_u115_oper", return_value=cloud), \
+             patch("javorganizer.Cloud115Watcher.ensure_u115_folder", side_effect=ensure_folder):
+            db_path = Path(tmp) / "watch.db"
+            plugin._watcher = Cloud115Watcher(db_path)
+            first = plugin.run_cloud115_watch()
+            self.assertEqual(first["processed"], 0)
+            self.assertEqual(len(first["pending_moves"]), 1)
+            desired = first["pending_moves"][0]["target"]
+            files[desired] = replace(source, path=desired, name=PurePosixPath(desired).name, fileid="other-id")
+            plugin._watcher = Cloud115Watcher(db_path)
+            self.assertEqual(len(plugin.run_cloud115_watch()["pending_moves"]), 1)
+            cloud.rename.assert_not_called()
+            files.pop(desired)
+            result = plugin.run_cloud115_watch()
+            self.assertEqual((result["processed"], result["pending_moves"]), (1, []))
+            self.assertEqual(plugin._watcher.get_processed_record("u115:source-id")[2], "done")
+        self.assertEqual(files[desired].fileid, source.fileid)
+        self.assertFalse(plugin._post_process_item.call_args.kwargs["allow_cloud_relocation"])
+        cloud.move.assert_called_once()
+        cloud.rename.assert_called_once()
+
+    def test_mteam_limit_persists_cursor_and_blocks_requests_until_due(self):
+        from javorganizer import JavOrganizer
+        from javorganizer.mteam import MTeamRateLimited, MTeamStore
+
+        plugin = JavOrganizer()
+        plugin._enabled = True
+        plugin._config = {"mteam_max_pages": 3, "mteam_min_free_gb": 0}
+        plugin._get_qb_instance = Mock(return_value=SimpleNamespace(get_torrents=lambda: ([], None)))
+        plugin._get_mteam_site_config = Mock(return_value=("fixture", "site.example", False))
+        plugin._done_numbers_from_history = Mock(return_value=set())
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("javorganizer.MTeamClient.search_adult", side_effect=[([{}], 3), MTeamRateLimited("60"), ([{}], 2)]) as search, \
+             patch("javorganizer.shutil.disk_usage", return_value=SimpleNamespace(free=1 << 40)), \
+             patch("javorganizer.time.sleep"), patch("javorganizer.time.time") as clock:
+            db_path = Path(tmp) / "mteam.db"
+            plugin._mteam_store = MTeamStore(db_path)
+            clock.return_value = 1000
+            limited = plugin.run_mteam_batch()
+            self.assertEqual((limited["next_page"], limited["rate_limited"], limited["retry_at"]), (2, True, 1060))
+            plugin._mteam_store = MTeamStore(db_path)
+            self.assertTrue(plugin.run_mteam_batch(dry_run=True)["skipped"])
+            self.assertEqual(search.call_count, 2)
+            clock.return_value = 1061
+            resumed = plugin.run_mteam_batch()
+        self.assertEqual([call.kwargs["page_number"] for call in search.call_args_list], [1, 2, 2])
+        self.assertEqual(resumed["next_page"], 1)
+
+    def test_mteam_rate_limit_stops_search_host_fallback(self):
+        from javorganizer.mteam import MTeamClient, MTeamRateLimited
+
+        response = SimpleNamespace(status_code=200, headers={"Retry-After": "90"}, json=lambda: {"code": 4})
+        with patch("javorganizer.mteam.requests.post", return_value=response) as post:
+            with self.assertRaises(MTeamRateLimited) as caught:
+                MTeamClient.search_adult("fixture", domain="mirror.example")
+        self.assertEqual(caught.exception.retry_seconds, 90)
+        post.assert_called_once()
+
+    def test_jav321_cover_accepts_matching_official_image_only(self):
+        from bs4 import BeautifulSoup
+        from javorganizer.scrapers.dmm import fetch_jav321_cover
+
+        correct = "https://pics.dmm.co.jp/digital/video/abc00100/abc00100pl.jpg"
+        html = f'''<div class="panel panel-info">
+        <img class="img-responsive" src="https://other.example/abc00100pl.jpg">
+        <img class="img-responsive" src="https://pics.dmm.co.jp/abc00101pl.jpg">
+        <img class="img-responsive" src="{correct}"></div>'''
+        client = Mock()
+        client.get_soup.return_value = BeautifulSoup(html, "html.parser")
+        client.get.return_value = SimpleNamespace(status_code=200, content=b"x" * 26000, url=correct)
+        self.assertEqual(fetch_jav321_cover(client, "ABC-100"), correct)
+        client.get.assert_called_once_with(correct, allow_redirects=False)
+
+    def test_naming_preview_uses_transfer_routing_without_scraping(self):
+        from javorganizer import JavOrganizer
+
+        plugin = JavOrganizer()
+        plugin._scraper = Mock()
+        rules = "chinese => /custom/chinese"
+        result = plugin.api_preview_naming("ABC-100-C-CD2.mp4", routing_rules=rules, preserve_suffix=False)
+        parsed = parse_file("ABC-100-C-CD2.mp4")
+        folder, video, _ = build_target_paths(parsed, raw_rules=rules, preserve_suffix=False)
+        self.assertEqual(result["video"], video)
+        self.assertEqual(result["nfo"], f"{folder}/ABC-100-CD2.nfo")
+        self.assertFalse(plugin.api_preview_naming("ordinary.srt")["success"])
+        plugin._scraper.scrape.assert_not_called()
 
 
 if __name__ == "__main__":

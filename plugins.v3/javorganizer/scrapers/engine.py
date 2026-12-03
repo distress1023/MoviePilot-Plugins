@@ -186,7 +186,9 @@ class ScraperEngine:
                     merged.cover_url = cu
                     break
         if not merged.cover_url and category in ("censored", "amateur"):
-            merged.cover_url = dmm.probe_dmm_cover(self.client, number) or dmm.search_amazon_jp_cover(self.client, number)
+            merged.cover_url = (dmm.probe_dmm_cover(self.client, number)
+                                or dmm.search_amazon_jp_cover(self.client, number)
+                                or dmm.fetch_jav321_cover(self.client, number))
         if not merged.cover_url:
             for s in ["r18dev", "dmm", "mgstage", "avbase", "javbus", "madou", "fc2", "javdb"]:
                 if s in results and results[s].cover_url and results[s].cover_url not in rejected_covers:

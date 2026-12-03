@@ -198,6 +198,34 @@ def fetch_jav321_plot(client: HttpClient, number: str) -> str:
     return ""
 
 
+def fetch_jav321_cover(client: HttpClient, number: str) -> str:
+    """Look for a matching official cover on a Jav321 detail page."""
+    candidates = _cid_candidates(number)
+    for cid in candidates[:6]:
+        soup = client.get_soup(f"https://www.jav321.com/video/{cid}")
+        if not soup:
+            continue
+        for img in soup.select("div.panel.panel-info img.img-responsive", limit=8):
+            raw = str(img.get("src") or "").strip()
+            if raw.startswith("//"):
+                raw = f"https:{raw}"
+            try:
+                url = urllib.parse.urlsplit(raw)
+                port = url.port
+            except ValueError:
+                continue
+            if (url.scheme != "https" or port not in (None, 443) or url.username or url.password
+                    or url.hostname not in {"pics.dmm.co.jp", "pics.dmm.com", "awsimgsrc.dmm.co.jp"}):
+                continue
+            file_name = url.path.rsplit("/", 1)[-1].lower()
+            if not any(file_name == f"{key}pl.jpg" for key in candidates):
+                continue
+            response = client.get(raw, allow_redirects=False)
+            if not is_placeholder_image_response(response):
+                return raw
+    return ""
+
+
 def _cid_candidates(number: str) -> List[str]:
     m = re.match(r"^([A-Za-z0-9]+)-(\d+)$", number.strip())
     if not m:

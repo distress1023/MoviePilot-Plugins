@@ -1,4 +1,4 @@
-# JavOrganizer - MoviePilot v3 成人电影刮削整理插件（v1.3.2）
+# JavOrganizer - MoviePilot v3 成人电影刮削整理插件（v1.3.3）
 
 > **MoviePilot v3 插件市场地址**：[`https://github.com/distress1023/MoviePilot-Plugins/`](https://github.com/distress1023/MoviePilot-Plugins/)  
 > 在 MoviePilot v3「设定 / 环境变量 `PLUGIN_MARKET`」或插件市场中添加上述仓库地址，即可直接在线搜索、安装与更新 **成人电影刮削整理（JavOrganizer）**。
@@ -45,6 +45,14 @@
 | **OneSTRM / Emby（可选）** | 如使用 302 `.strm` 播放，需提前部署 OneSTRM 与 Emby |
 
 ---
+
+## v1.3.3 更新日志
+
+- 115 转存按文件名、番号和分集匹配同目录字幕，保留语言和字幕标记。同名或归属不明确的字幕留在来源目录。
+- 未命中元数据的条目在 30 分钟后可重新刮削。手动 `/scan_115` 默认绕过生活事件缓存，传入 `retry_no_meta=true` 可立即重试旧条目。
+- 115 移动和改名先保存待核对记录，再按文件 ID 确认目标。已移动但改名失败的文件可在下次扫描恢复；身份不明或遇到同名冲突时会继续显示待核对。
+- M-Team 按站点和关键词保存搜索页码。遇到限流时暂停该站点请求，等待 `Retry-After` 或默认五分钟后再从断点继续。
+- 增加 Jav321 封面兜底，仅接受与番号对应的官方 DMM 大图。qB 入库设置页新增已保存规则的命名预览，`/preview_naming` API 支持传入待测试规则和目录。
 
 ## v1.3.2 更新日志
 

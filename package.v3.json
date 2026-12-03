@@ -2,11 +2,12 @@
   "JavOrganizer": {
     "name": "成人电影刮削整理",
     "description": "qB 与 115 转存双入口自动化：番号识别、多源刮削、Gemini 中文翻译、封面裁切水印、4级字幕同步、115 分流上传、OneSTRM 与 Emby 联动。",
-    "version": "1.3.2",
+    "version": "1.3.3",
     "icon": "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png",
     "author": "distress1023",
     "level": 1,
     "history": {
+      "v1.3.3": "115 字幕按番号与分集匹配并保留语言。同目录未命中元数据的条目可自动或手动重试，115 移动改名按文件 ID 核对与恢复。M-Team 支持页码断点与限流退避，新增 Jav321 封面兜底和命名预览。",
       "v1.3.2": "仅在成功核验目录为空后才清理 115 来源目录，手动迁移反馈失败详情。修复 BluRay / BDRip 番号和数字分集识别，拦截 AI 拒答文案，补充 AVBase / MGStage 素人番号回退，并在加角标前裁切方形和宽竖版海报。",
       "v1.3.1": "qB 自动清理仅处理路径核验通过的单文件种子，新安装默认关闭。115 重刮和重译先确认新附件上传再替换旧附件，失败条目可重试。修复批量重译的 115 和 Emby 存储类型。OpenAI 与 DeepSeek 官方选项分开，旧版兼容选项留空 Base URL 时请改选实际服务与模型。",
       "v1.3.0": "全面升级新版插件界面与专属 Logo：设置页重构为左侧导航 + 卡片 + 手风琴折叠面板，支持本地目录浏览器 (VPathField)、qB 下载器显式多选与 115 最小视频过滤体积 (MB) 可视化配置；详情页升级为 4 个统计概览卡片与彩色角标/状态标签；新增适配 115网盘Plus 的「手动重刮 115 目录」与「批量 AI 重译」可视化工具及 API。",

@@ -1,6 +1,7 @@
 """115 Cloud transfer monitor (115 Life Events + MP u115 OpenAPI incremental snapshot) & cloud organizer."""
 from __future__ import annotations
 
+import re
 import sqlite3
 import time
 from pathlib import Path, PurePosixPath
@@ -13,6 +14,50 @@ from .subtitles import SUB_EXTS
 
 LIFE_HISTORY_URL = "https://life.115.com/api/1.0/web/1.0/life/life_list"
 PREFERRED_115_STORAGES = ("115网盘Plus", "u115")
+NO_METADATA_RETRY_SECONDS = 1800
+_SUBTITLE_TAGS = re.compile(
+    r"[._-](zh[-_](?:cn|tw|hans|hant)|chs|cht|chi|zho|zh|en[-_](?:us|gb)|eng|en|ja|jpn|jp|ko|kor|"
+    r"fr|fra|es|spa|ru|rus|und|forced|sdh|cc|中字|简体|繁体|双语)$", re.IGNORECASE,
+)
+_CHINESE_SUBTITLE_TAGS = {"chs", "cht", "chi", "zho", "zh", "zh-cn", "zh-tw", "zh-hans", "zh-hant", "中字", "简体", "繁体", "双语"}
+
+
+def split_cloud_subtitle(name: str) -> Tuple[str, str, bool]:
+    subtitle = PurePosixPath(name)
+    stem = subtitle.stem
+    tags = []
+    while match := _SUBTITLE_TAGS.search(stem):
+        tags.append(match[1].lower().replace("_", "-"))
+        stem = stem[:match.start()]
+    suffix = "".join(f".{tag}" for tag in reversed(tags)) + subtitle.suffix.lower()
+    return stem, suffix, any(tag in _CHINESE_SUBTITLE_TAGS for tag in tags)
+
+
+def match_cloud_subtitles(entries: List[Any]) -> Dict[str, List[Any]]:
+    """Index subtitles by the one sibling video they can be matched to unambiguously."""
+    videos_by_stem: Dict[str, List[Any]] = {}
+    videos_by_part: Dict[Tuple[str, str], List[Any]] = {}
+    for entry in entries:
+        if entry.type != "file" or not is_video_file(entry.name):
+            continue
+        videos_by_stem.setdefault(PurePosixPath(entry.name).stem.casefold(), []).append(entry)
+        parsed = parse_file(entry.name)
+        if parsed:
+            videos_by_part.setdefault((parsed.number, parsed.part_suffix), []).append(entry)
+
+    matched: Dict[str, List[Any]] = {}
+    for entry in entries:
+        if entry.type != "file" or PurePosixPath(entry.name).suffix.lower() not in SUB_EXTS:
+            continue
+        stem, _, _ = split_cloud_subtitle(entry.name)
+        matches = videos_by_stem.get(stem.casefold(), [])
+        if not matches:
+            parsed = parse_file(f"{stem}.mp4")
+            if parsed:
+                matches = videos_by_part.get((parsed.number, parsed.part_suffix), [])
+        if len(matches) == 1:
+            matched.setdefault(matches[0].path, []).append(entry)
+    return matched
 
 
 class Cloud115Watcher:
@@ -53,19 +98,27 @@ class Cloud115Watcher:
             ).fetchone()
         return row is not None
 
-    def get_processed_record(self, file_key: str) -> Optional[Tuple[str, str, str]]:
+    def _processed_row(self, file_key: str) -> Optional[Tuple[str, str, str, int]]:
         with sqlite3.connect(self.db_path) as conn:
             row = conn.execute(
-                "SELECT src_path, dest_path, status FROM cloud115_processed WHERE file_key = ?",
+                "SELECT src_path, dest_path, status, created_at FROM cloud115_processed WHERE file_key = ?",
                 (file_key,),
             ).fetchone()
-        return (str(row[0] or ""), str(row[1] or ""), str(row[2] or "")) if row else None
+        return (str(row[0] or ""), str(row[1] or ""), str(row[2] or ""), int(row[3])) if row else None
 
-    def should_skip_processed(self, file_key: str, current_path: str, mode: str = "move") -> bool:
-        rec = self.get_processed_record(file_key)
+    def get_processed_record(self, file_key: str) -> Optional[Tuple[str, str, str]]:
+        row = self._processed_row(file_key)
+        return (row[0], row[1], row[2]) if row else None
+
+    def should_skip_processed(
+        self, file_key: str, current_path: str, mode: str = "move", retry_no_meta: bool = False
+    ) -> bool:
+        rec = self._processed_row(file_key)
         if not rec:
             return False
-        _, prev_dest, prev_status = rec
+        _, prev_dest, prev_status, tried_at = rec
+        if prev_status == "skipped_no_meta":
+            return not retry_no_meta and time.time() - tried_at < NO_METADATA_RETRY_SECONDS
         norm = lambda p: "/" + str(p or "").strip().strip("/")
         if (
             (mode or "move").lower() == "move"
@@ -75,6 +128,16 @@ class Cloud115Watcher:
         ):
             return False
         return True
+
+    def pending_moves(self, storage: str) -> List[Tuple[str, str, str]]:
+        prefix = f"{storage}:"
+        with sqlite3.connect(self.db_path) as conn:
+            rows = conn.execute(
+                "SELECT file_key, src_path, dest_path FROM cloud115_processed "
+                "WHERE status = 'move_pending' AND substr(file_key, 1, ?) = ? ORDER BY created_at",
+                (len(prefix), prefix),
+            ).fetchall()
+        return [(key[len(prefix):], source, dest) for key, source, dest in rows if dest]
 
     def mark_processed(self, file_key: str, src_path: str, dest_path: str, status: str) -> None:
         with sqlite3.connect(self.db_path) as conn:
@@ -246,6 +309,7 @@ class Cloud115Watcher:
         mode: str = "move",
         max_depth: int = 3,
         min_video_size_mb: int = 100,
+        retry_no_meta: bool = False,
     ) -> List[Tuple[Any, List[Any], Optional[Any]]]:
         """
         Scan custom 115 watch directories (top-level + up to max_depth nested sub-levels) for unprocessed JAV videos.
@@ -261,7 +325,7 @@ class Cloud115Watcher:
 
         def _walk(dir_item: Any, depth: int, parent_dir_for_item: Optional[Any], extra_ctx: str) -> None:
             entries = storagechain.list_files(dir_item, recursion=False) or []
-            sibling_subs = [e for e in entries if e.type == "file" and Path(e.name).suffix.lower() in SUB_EXTS]
+            subtitles = match_cloud_subtitles(entries)
 
             for entry in entries:
                 if entry.type == "file":
@@ -276,10 +340,10 @@ class Cloud115Watcher:
                             except (TypeError, ValueError):
                                 pass
                     fkey = f"{storage}:{entry.fileid or entry.path}"
-                    if self.should_skip_processed(fkey, entry.path, mode=mode):
+                    if self.should_skip_processed(fkey, entry.path, mode=mode, retry_no_meta=retry_no_meta):
                         continue
                     if parse_file(entry.path, extra_context=extra_ctx):
-                        candidates.append((entry, sibling_subs, parent_dir_for_item))
+                        candidates.append((entry, subtitles.get(entry.path, []), parent_dir_for_item))
                 elif entry.type == "dir" and depth < max_depth:
                     dname = (entry.name or "").strip().lower()
                     if dname in exclude_set or dname.startswith("."):
