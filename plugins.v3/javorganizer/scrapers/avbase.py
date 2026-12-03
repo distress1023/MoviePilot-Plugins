@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from bs4 import BeautifulSoup
 
 from ..models import ActorInfo, JavMetadata
-from .base import HttpClient, clean_text
+from .base import HttpClient, amateur_catalog_numbers, clean_text
 
 
 def _parse_avbase_date(raw: Any) -> str:
@@ -58,14 +58,16 @@ def _is_valid_work_page(soup: Optional[BeautifulSoup], work: Dict[str, Any]) -> 
     return bool(h1_txt and "404" not in h1_txt)
 
 
-def _search_avbase_work(client: HttpClient, upper_num: str) -> Tuple[Optional[BeautifulSoup], Dict[str, Any], str]:
-    target_norm = upper_num.replace("-", "")
+def _search_avbase_work(
+    client: HttpClient, upper_num: str, catalog_numbers: List[str]
+) -> Tuple[Optional[BeautifulSoup], Dict[str, Any], str]:
+    target_norms = [number.replace("-", "") for number in catalog_numbers]
     q = urllib.parse.quote(upper_num)
     search_soup = client.get_soup(f"https://www.avbase.net/works?q={q}")
     if not search_soup:
         return None, {}, ""
 
-    candidates: List[str] = []
+    candidates: Dict[str, int] = {}
     for a in search_soup.select("a[href*='/works/']"):
         href = clean_text(a.get("href") or "")
         if not href:
@@ -77,10 +79,10 @@ def _search_avbase_work(client: HttpClient, upper_num: str) -> Tuple[Optional[Be
         if not slug or slug.startswith(("date", "recent", "rank")):
             continue
         tail = slug.split(":", 1)[-1].upper().replace("-", "")
-        if tail == target_norm and path not in candidates:
-            candidates.append(path)
+        if tail in target_norms:
+            candidates[path] = target_norms.index(tail)
 
-    for path in candidates[:3]:
+    for path in sorted(candidates, key=candidates.__getitem__)[:3]:
         detail_url = f"https://www.avbase.net{path}"
         dsoup = client.get_soup(detail_url)
         work = _extract_work(dsoup) if dsoup else {}
@@ -91,21 +93,27 @@ def _search_avbase_work(client: HttpClient, upper_num: str) -> Tuple[Optional[Be
 
 def scrape(client: HttpClient, number: str) -> Optional[JavMetadata]:
     upper_num = number.upper().strip()
-    url = f"https://www.avbase.net/works/{upper_num}"
-    soup = client.get_soup(url)
-    work = _extract_work(soup) if soup else {}
-
-    if not _is_valid_work_page(soup, work):
-        soup, work, searched_url = _search_avbase_work(client, upper_num)
-        if not soup:
-            return None
-        url = searched_url
+    catalog_numbers = amateur_catalog_numbers(upper_num)
+    for lookup in catalog_numbers:
+        url = f"https://www.avbase.net/works/{lookup}"
+        soup = client.get_soup(url)
+        work = _extract_work(soup) if soup else {}
+        if _is_valid_work_page(soup, work):
+            break
+        if lookup == upper_num or len(lookup) < len(upper_num):
+            soup, work, searched_url = _search_avbase_work(client, lookup, catalog_numbers)
+            if soup:
+                url = searched_url
+                break
+    else:
+        return None
 
     h1 = soup.select_one("h1")
     raw_title = clean_text(str(work.get("title") or "")) or clean_text(h1.get_text() if h1 else "")
     if not raw_title or "404" in raw_title:
         return None
-    title = re.sub(rf"^{re.escape(upper_num)}\s*", "", raw_title, flags=re.IGNORECASE).strip() or raw_title
+    matched_number = url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1].upper()
+    title = re.sub(rf"^{re.escape(matched_number)}\s*", "", raw_title, flags=re.IGNORECASE).strip() or raw_title
 
     products = [p for p in (work.get("products") or []) if isinstance(p, dict)]
 

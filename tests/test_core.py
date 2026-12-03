@@ -966,7 +966,7 @@ class TestNfoAndTranslator(unittest.TestCase):
             plugin._batch_retranslate_status = {"running": False}
             plugin._init_history_db()
 
-            self.assertEqual(plugin.plugin_version, "1.3.1")
+            self.assertEqual(plugin.plugin_version, "1.3.2")
             self.assertEqual(
                 plugin.plugin_icon,
                 "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png",
@@ -1191,6 +1191,148 @@ class TestReleaseRegressions(unittest.TestCase):
                     else:
                         factory.assert_called_once_with(api_key="fixture", base_url=expected, http_client=None)
                         self.assertEqual(result, ("译文", "", True))
+
+
+class TestV132Regressions(unittest.TestCase):
+    def test_bluray_and_numbered_parts_keep_distinct_target_files(self):
+        self.assertEqual(parse_file("STARBD-409.BDRip.LTX.mp4").output_stem, "STARBD-409-LTX")
+        self.assertEqual(parse_file("IPX-540.BluRay.mp4").number, "IPX-540")
+        self.assertEqual(parse_file("FC2-PPV-1234567.BDRip.mp4").number, "FC2-PPV-1234567")
+        self.assertIsNone(parse_file("Ordinary.Movie-2024.BluRay.1080p.mkv"))
+        self.assertIsNone(parse_file("ABC-100.S01E01.BluRay.mkv"))
+
+        first = parse_file("ABC-100_1_8K.mp4")
+        second = parse_file("ABC-100_2_8K.mp4")
+        self.assertEqual((first.output_stem, second.output_stem), ("ABC-100-8K-CD1", "ABC-100-8K-CD2"))
+        self.assertEqual(first.folder_stem, second.folder_stem)
+        self.assertEqual(parse_file("/ABC-100-CD1/ABC-100_2_2160p.mp4").part_suffix, "-CD2")
+        self.assertEqual(parse_file("ABC-100CD3.mp4").part_suffix, "-CD3")
+        self.assertEqual(parse_file("ABC-100_2024.mp4").part_suffix, "")
+
+    def test_115_cleanup_requires_a_confirmed_empty_non_root_directory(self):
+        from javorganizer import JavOrganizer
+
+        sc = Mock()
+        operator = Mock()
+        folder = StorageItem("115网盘Plus", "/watch/source", "source", "one", "dir")
+        child = StorageItem(folder.storage, f"{folder.path}/keep.txt", "keep.txt", "two")
+        for invalid in (None, False):
+            with self.subTest(invalid=invalid):
+                sc.list_files.return_value = invalid
+                with self.assertRaisesRegex(OSError, "无法确认 115 目录为空"):
+                    JavOrganizer._delete_empty_115_folder(sc, operator, folder)
+        operator.delete.assert_not_called()
+
+        sc.list_files.return_value = [child]
+        self.assertEqual(JavOrganizer._delete_empty_115_folder(sc, operator, folder), [child])
+        operator.delete.assert_not_called()
+        sc.list_files.return_value = []
+        with self.assertRaises(OSError):
+            JavOrganizer._delete_empty_115_folder(sc, operator, replace(folder, path="/./"))
+        operator.delete.assert_not_called()
+        self.assertEqual(JavOrganizer._delete_empty_115_folder(sc, operator, folder), [])
+        operator.delete.assert_called_once_with(folder)
+
+    def test_manual_move_reports_unknown_remainder_without_deleting(self):
+        from javorganizer import JavOrganizer
+
+        plugin = JavOrganizer()
+        sc = Mock()
+        operator = Mock()
+        folder = StorageItem("u115", "/source", "source", "one", "dir")
+        video = StorageItem(folder.storage, "/source/ABC-100.mp4", "ABC-100.mp4", "video")
+        dest = StorageItem(folder.storage, "/destination", "destination", "two", "dir")
+        sc.get_item.return_value = folder
+        sc.list_files.side_effect = [[video], None]
+        operator.move.return_value = True
+        with patch("javorganizer.StorageChain", return_value=sc), \
+             patch("javorganizer.Cloud115Watcher.get_u115_oper", return_value=operator), \
+             patch("javorganizer.Cloud115Watcher.ensure_u115_folder", return_value=dest):
+            result = plugin.api_move_115(folder.path, dest.path)
+        self.assertEqual((result["success"], result["moved"], result["remaining"]), (False, [video.name], None))
+        operator.delete.assert_not_called()
+
+    def test_cloud_watch_keeps_source_when_followup_listing_fails(self):
+        from javorganizer import JavOrganizer
+
+        plugin = JavOrganizer()
+        plugin._enabled = True
+        plugin._watcher = Mock()
+        folder = StorageItem("u115", "/watch/source", "source", "one", "dir")
+        video = StorageItem(folder.storage, f"{folder.path}/ABC-100.mp4", "ABC-100.mp4", "video")
+        dest = StorageItem(folder.storage, "/library/destination", "destination", "two", "dir")
+        plugin._watcher.scan_watch_dirs.return_value = [(video, [], folder)]
+        plugin._scrape_and_translate = Mock(return_value=JavMetadata(number="ABC-100", title="Example", source="fixture"))
+        plugin._post_process_item = Mock(return_value=f"{dest.path}/{video.name}")
+        sc = Mock()
+        sc.list_files.return_value = None
+        operator = Mock()
+        operator.move.return_value = True
+        with patch("javorganizer.StorageChain", return_value=sc), \
+             patch("javorganizer.Cloud115Watcher.get_u115_oper", return_value=operator), \
+             patch("javorganizer.Cloud115Watcher.ensure_u115_folder", return_value=dest):
+            result = plugin.run_cloud115_watch()
+        self.assertEqual(result["processed"], 1)
+        operator.delete.assert_not_called()
+
+    def test_ai_refusal_uses_existing_fallback_and_clears_cached_refusal(self):
+        from javorganizer import JavOrganizer
+        from javorganizer.translator import is_ai_refusal
+
+        self.assertFalse(is_ai_refusal("A report on safety policy"))
+        self.assertTrue(is_ai_refusal("抱歉，我无法翻译这段内容。"))
+        client = Mock()
+        client.chat.completions.create.side_effect = [
+            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="I cannot translate this."))]),
+            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"title":"译名","plot":"抱歉，我无法提供译文。"}'))]),
+            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="", refusal="policy"))]),
+        ]
+        translator = Translator(provider="openai_official", api_key="fixture", model="fixture", use_mp_proxy=False)
+        with patch.dict(sys.modules, {"openai": SimpleNamespace(OpenAI=Mock(return_value=client))}), \
+             patch.object(translator, "_translate_google", return_value="备用译文"):
+            self.assertEqual(translator.translate_text("Sample"), "备用译文")
+            self.assertEqual(translator.last_ai_error, "safety_refusal")
+            self.assertEqual(translator.translate_title_and_plot("Sample", "Summary", True), ("译名", "备用译文", True))
+
+        plugin = JavOrganizer()
+        cached = JavMetadata(number="ABC-100", title="Sample", title_zh="抱歉，我无法提供译文。")
+        plugin._scraper = Mock()
+        plugin._scraper.scrape.return_value = cached
+        plugin._translator = Translator(provider="off", use_mp_proxy=False)
+        self.assertEqual(plugin._scrape_and_translate(parse_file("ABC-100.mp4")).display_title, "Sample")
+        plugin._scraper.save_cache.assert_called_once_with(cached)
+
+    def test_amateur_lookup_preserves_number_with_catalog_fallbacks(self):
+        from bs4 import BeautifulSoup
+        from javorganizer.scrapers import avbase, mgstage
+
+        work = {"props": {"pageProps": {"work": {"title": "259LUXU-593 Sample Title"}}}}
+        html = {
+            "https://www.avbase.net/works?q=LUXU-593": '<a href="/works/mgstage:259LUXU-593">Sample</a>',
+            "https://www.avbase.net/works/mgstage:259LUXU-593": f'<script id="__NEXT_DATA__">{json.dumps(work)}</script>',
+            "https://www.mgstage.com/product/product_detail/259LUXU-593/": '<h1 class="tag">Sample Title</h1>',
+        }
+        client = Mock()
+        client.get_soup.side_effect = lambda url, **kwargs: BeautifulSoup(html[url], "html.parser") if url in html else None
+        for scraper in (avbase, mgstage):
+            with self.subTest(scraper=scraper.__name__):
+                result = scraper.scrape(client, "LUXU-0593")
+                self.assertIsNotNone(result)
+                self.assertEqual((result.number, result.title), ("LUXU-0593", "Sample Title"))
+
+    def test_wide_portrait_is_center_cropped_before_watermark_rendering(self):
+        from PIL import Image
+        from javorganizer.artwork import generate_artwork_files
+
+        cover = Image.new("RGB", (900, 506), "black")
+        poster = Image.new("RGB", (631, 758), "white")
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("javorganizer.artwork.download_image", side_effect=[cover, poster]), \
+             patch("javorganizer.artwork.apply_watermarks", side_effect=lambda img, *args, **kwargs: img) as watermark:
+            paths = generate_artwork_files(Path(tmp), "ABC-100", "cover", "poster", ["LTX"], watermark_thumb=False)
+            with Image.open(paths["poster"]) as rendered:
+                self.assertEqual(rendered.size, (505, 758))
+            self.assertEqual(watermark.call_args.args[0].size, (505, 758))
 
 
 if __name__ == "__main__":

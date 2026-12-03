@@ -193,12 +193,15 @@ def download_image(url: str, proxy: Optional[str] = None, use_mp_proxy: bool = T
 
 def crop_poster_from_cover(cover: Image.Image) -> Image.Image:
     """
-    Crop a standard 2:3 vertical poster from a landscape JAV cover (right side focus,
-    matching classic MetaTube/MDC-NGi DVD jacket layout).
+    Keep the right side of landscape jackets and center-crop wide portrait artwork.
     """
     w, h = cover.size
-    if h >= w * 1.15:
+    if h >= w * 1.4:
         return cover.copy()
+    if h >= w:
+        target_w = max(1, round(h * 2 / 3))
+        left = (w - target_w) // 2
+        return cover.crop((left, 0, left + target_w, h))
 
     target_w = max(int(h * 0.675), min(w, int(w * 0.4725)))
     target_w = min(target_w, w)
@@ -502,8 +505,12 @@ def generate_artwork_files(
         thumb_img.save(thumb_path, format="JPEG", quality=95)
         saved["thumb"] = thumb_path
 
-    if poster_img is None and cover_img is not None:
-        poster_img = crop_poster_from_cover(cover_img)
+    if poster_img is not None and poster_img.height < poster_img.width * 1.4:
+        poster_img = crop_poster_from_cover(poster_img)
+    if cover_img is not None and (poster_img is None or poster_img.width < 240 or poster_img.height < 360):
+        cover_poster = crop_poster_from_cover(cover_img)
+        if poster_img is None or cover_poster.height > poster_img.height:
+            poster_img = cover_poster
 
     if poster_img is not None:
         if poster_img.width < 360:

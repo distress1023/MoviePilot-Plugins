@@ -44,7 +44,7 @@ from .parser import is_video_file, parse_file
 from .router import DEFAULT_ROUTING_RULES, DEFAULT_TARGET_ROOT, build_target_paths, resolve_target_dir
 from .scrapers import ScraperEngine
 from .subtitles import SubtitleFinder
-from .translator import DEFAULT_GEMINI_MODEL, Translator
+from .translator import DEFAULT_GEMINI_MODEL, Translator, is_ai_refusal
 
 _POST_LOCK = threading.Lock()
 _U115_LOCK = threading.RLock()
@@ -55,7 +55,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "成人电影刮削整理"
     plugin_desc = "qB 与 115 转存双入口自动化：番号识别、多源刮削、Gemini 中文翻译、封面裁切水印、4级字幕同步、115 分流上传、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.3.1"
+    plugin_version = "1.3.2"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -562,7 +562,8 @@ class JavOrganizer(_PluginBase):
             self._translator.needs_actor_translation(a.name)
             for a in (meta.actors or [])
         )
-        if not meta.title_zh or has_kana or need_plot_zh or need_actor_zh:
+        rejected_translation = is_ai_refusal(meta.title_zh) or is_ai_refusal(meta.plot_zh)
+        if not meta.title_zh or has_kana or need_plot_zh or need_actor_zh or rejected_translation:
             meta = self._translator.translate_metadata(meta)
             self._scraper.save_cache(meta)
         return meta
@@ -911,10 +912,9 @@ class JavOrganizer(_PluginBase):
                             if old_dir_item:
                                 try:
                                     time.sleep(1.0)
-                                    if not (storagechain.list_files(old_dir_item, recursion=False) or []):
-                                        u115_oper.delete(old_dir_item)
-                                except Exception:
-                                    pass
+                                    self._delete_empty_115_folder(storagechain, u115_oper, old_dir_item)
+                                except Exception as exc:
+                                    logger.warning(f"[JavOrganizer] 保留 115 原目录 {old_dir_item.path}: {exc}")
                     elif u115_oper and u115_oper.rename(target_item, desired_filename):
                         sub_items_to_sync = list(cloud_sibling_subs or [])
                         if target_diritem and not sub_items_to_sync:
@@ -1466,11 +1466,9 @@ class JavOrganizer(_PluginBase):
                 if mode == "move" and clean_empty and parent_dir_item:
                     with _U115_LOCK:
                         try:
-                            rem = storagechain.list_files(parent_dir_item, recursion=False) or []
-                            if not rem:
-                                u115_oper.delete(parent_dir_item)
-                        except Exception:
-                            pass
+                            self._delete_empty_115_folder(storagechain, u115_oper, parent_dir_item)
+                        except Exception as exc:
+                            logger.warning(f"[JavOrganizer] 保留 115 来源目录 {parent_dir_item.path}: {exc}")
 
                 summary["processed"] += 1
                 summary["items"].append({"number": parsed.number, "dest": final_file_abs})
@@ -2031,6 +2029,19 @@ class JavOrganizer(_PluginBase):
             headers={"Cache-Control": "no-cache"},
         )
 
+    @staticmethod
+    def _delete_empty_115_folder(sc: StorageChain, operator: Any, folder: FileItem) -> List[FileItem]:
+        """Delete a 115 directory only after its contents have been listed successfully."""
+        path = PurePosixPath(folder.path or "/")
+        if folder.type != "dir" or path == PurePosixPath("/") or ".." in path.parts:
+            raise OSError(f"禁止清理 115 根目录或非目录项: {folder.path}")
+        remaining = sc.list_files(folder, recursion=False)
+        if not isinstance(remaining, list):
+            raise OSError(f"无法确认 115 目录为空: {folder.path}")
+        if not remaining and not operator.delete(folder):
+            raise OSError(f"115 空目录清理失败: {folder.path}")
+        return remaining
+
     def api_move_115(self, src_folder: str, dest_folder: str, only_ext: str = ""):
         sc = StorageChain()
         storage_name = self._storage_name(sc)
@@ -2039,26 +2050,41 @@ class JavOrganizer(_PluginBase):
             return {"success": False, "message": f"{storage_name} 未初始化"}
         src_clean = "/" + src_folder.strip().strip("/")
         dest_clean = "/" + dest_folder.strip().strip("/")
-        src_dir = sc.get_item(FileItem(storage=storage_name, path=src_clean + "/")) or sc.get_item(FileItem(storage=storage_name, path=src_clean))
-        if not src_dir:
-            return {"success": False, "message": f"源目录不存在: {src_clean}"}
-        dest_dir = Cloud115Watcher.ensure_u115_folder(sc, dest_clean, storage_name=storage_name)
-        if not dest_dir:
-            return {"success": False, "message": f"无法创建目标目录: {dest_clean}"}
-        items = sc.list_files(src_dir, recursion=False) or []
+        src_path = PurePosixPath(src_clean)
+        dest_path = PurePosixPath(dest_clean)
+        if src_path == PurePosixPath("/") or src_path == dest_path or ".." in src_path.parts + dest_path.parts:
+            return {"success": False, "message": "源目录须为非根目录，且与目标目录不同"}
         moved = []
-        for it in items:
-            if only_ext and not it.name.lower().endswith(only_ext.lower()):
-                continue
-            if u115_oper.move(it, Path(dest_clean), it.name):
-                moved.append(it.name)
-        rem = sc.list_files(src_dir, recursion=False) or []
-        if not rem:
-            try:
-                u115_oper.delete(src_dir)
-            except Exception:
-                pass
-        return {"success": True, "moved": moved, "remaining": [r.name for r in rem]}
+        failed = []
+        try:
+            with _U115_LOCK:
+                src_dir = sc.get_item(FileItem(storage=storage_name, path=src_clean + "/")) or sc.get_item(
+                    FileItem(storage=storage_name, path=src_clean)
+                )
+                if not src_dir or src_dir.type != "dir":
+                    return {"success": False, "message": f"源目录不存在: {src_clean}"}
+                items = sc.list_files(src_dir, recursion=False)
+                if not isinstance(items, list):
+                    return {"success": False, "message": f"无法读取 115 源目录: {src_clean}"}
+                dest_dir = Cloud115Watcher.ensure_u115_folder(sc, dest_clean, storage_name=storage_name)
+                if not dest_dir or dest_dir.type != "dir":
+                    return {"success": False, "message": f"无法打开目标目录: {dest_clean}"}
+                for item in items:
+                    if only_ext and not item.name.lower().endswith(only_ext.lower()):
+                        continue
+                    if u115_oper.move(item, Path(dest_clean), item.name):
+                        moved.append(item.name)
+                    else:
+                        failed.append(item.name)
+                remaining = (
+                    sc.list_files(src_dir, recursion=False) if failed
+                    else self._delete_empty_115_folder(sc, u115_oper, src_dir)
+                )
+                if not isinstance(remaining, list):
+                    raise OSError(f"无法读取 115 源目录剩余项目: {src_clean}")
+        except Exception as exc:
+            return {"success": False, "moved": moved, "failed": failed, "remaining": None, "message": str(exc)}
+        return {"success": not failed, "moved": moved, "failed": failed, "remaining": [item.name for item in remaining]}
 
     def api_sync_emby_actors(self, number: str):
         if not self._scraper:

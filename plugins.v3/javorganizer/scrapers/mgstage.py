@@ -5,18 +5,18 @@ import re
 from typing import List, Optional
 
 from ..models import ActorInfo, JavMetadata
-from .base import HttpClient, clean_text
+from .base import HttpClient, amateur_catalog_numbers, clean_text
 
 
 def scrape(client: HttpClient, number: str) -> Optional[JavMetadata]:
-    url = f"https://www.mgstage.com/product/product_detail/{number.upper()}/"
-    soup = client.get_soup(url, cookies={"adc": "1"})
-    if not soup:
-        return None
-
-    h1 = soup.select_one("h1.tag")
-    title = clean_text(h1.get_text() if h1 else "")
-    if not title:
+    for candidate in amateur_catalog_numbers(number):
+        url = f"https://www.mgstage.com/product/product_detail/{candidate}/"
+        soup = client.get_soup(url, cookies={"adc": "1"})
+        h1 = soup.select_one("h1.tag") if soup else None
+        title = clean_text(h1.get_text()) if h1 else ""
+        if title:
+            break
+    else:
         return None
 
     cover_el = soup.select_one("a#EnlargeImage") or soup.select_one("div.detail_photo img.enlarge_image")

@@ -13,6 +13,31 @@ DEFAULT_UA = (
     "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 )
 
+_AMATEUR_VENDOR_PREFIXES = {
+    "ARA": "261", "DCV": "277", "GANA": "200", "HOI": "420", "JAC": "390", "LUXU": "259",
+    "MAAN": "300", "MIUM": "300", "NTK": "300", "ORE": "230", "OREC": "230", "POW": "420",
+    "SIMM": "345",
+}
+
+
+def amateur_catalog_numbers(number: str) -> list[str]:
+    """Return source lookup candidates without changing the original number stored by the plugin."""
+    original = number.strip().upper()
+    match = re.fullmatch(r"(\d{3,4})?([A-Z]{2,6})-(\d{2,5})", original)
+    if not match:
+        return [original]
+    vendor, series, serial = match.groups()
+    known_vendor = _AMATEUR_VENDOR_PREFIXES.get(series)
+    candidates = [original]
+    if not vendor and known_vendor:
+        candidates.append(f"{known_vendor}{original}")
+    if (vendor or known_vendor) and len(serial) > 3 and serial.startswith("0"):
+        short_serial = serial.lstrip("0").zfill(3)
+        candidates.append(f"{vendor or ''}{series}-{short_serial}")
+        if not vendor and known_vendor:
+            candidates.append(f"{known_vendor}{series}-{short_serial}")
+    return candidates
+
 
 class HttpClient:
     """Lightweight requests wrapper supporting MP proxy settings and cookies."""

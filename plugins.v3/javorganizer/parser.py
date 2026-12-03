@@ -14,8 +14,17 @@ VIDEO_EXTS = {
 
 # Patterns that strongly indicate non-JAV regular TV/movies
 NON_JAV_RE = re.compile(
-    r"(?:^|[.\s_\-\[])(S\d{1,2}E\d{1,4}|Season\s*\d+|EP\d{2,4}|WEB-DL|BluRay|BDRip|REMUX|HDR10|DV\.H265|"
+    r"(?:^|[.\s_\-\[])(S\d{1,2}E\d{1,4}|Season\s*\d+|EP\d{2,4}|WEB-DL|REMUX|HDR10|DV\.H265|"
     r"HDTV|1080i|720i|FIFA|World\.?Cup|Championship|Super\.?League)(?:[.\s_\-\]]|$)",
+    re.IGNORECASE,
+)
+BLURAY_RE = re.compile(r"(?<![A-Z0-9])(?:BLURAY|BDRIP)(?![A-Z0-9])", re.IGNORECASE)
+BLURAY_NUMBER_RE = re.compile(r"(?<![A-Z0-9])(?:\d{3,4})?([A-Z]{2,6})-\d{2,5}(?![A-Z0-9])", re.IGNORECASE)
+
+PART_RE = re.compile(r"(?<![A-Z])(?:CD|PART|DISC)[-_.\s]?(\d{1,2})(?!\d)", re.IGNORECASE)
+BARE_PART_RE = re.compile(
+    r"[-_.\s]+([1-9])(?=$|[-_.\s]+(?:4K|8K|UHD|FHD|HD|VR|C|U|UC|LTX|CHS|CHT|SUB|"
+    r"1080P|2160P|4320P|X264|X265|HEVC|H264|H265|BLURAY|BDRIP)(?![A-Z0-9]))",
     re.IGNORECASE,
 )
 
@@ -119,7 +128,7 @@ def detect_crack_model(text: str) -> str:
     return ""
 
 
-def _extract_features(text: str, category: str) -> Tuple[List[str], str, bool, bool, bool, bool, str, bool, bool, bool]:
+def _extract_features(text: str, category: str) -> Tuple[List[str], bool, bool, bool, bool, str, bool, bool, bool]:
     upper = text.upper()
     has_sub = False
     is_cracked = False
@@ -191,13 +200,23 @@ def _extract_features(text: str, category: str) -> Tuple[List[str], str, bool, b
         elif is_4k:
             tokens.append("4K")
 
-    # Part suffix (-CD1, -CD2, -part1)
-    part_suffix = ""
-    pm = re.search(r"[-_.\s]?(?:CD|PART|DISC)[-_.\s]?(\d{1,2})(?:[^0-9]|$)", upper)
-    if pm:
-        part_suffix = f"-CD{int(pm.group(1))}"
+    return tokens, has_sub, is_uncensored, is_cracked, is_ltx, crack_model, is_leak, is_4k, is_8k
 
-    return tokens, part_suffix, has_sub, is_uncensored, is_cracked, is_ltx, crack_model, is_leak, is_4k, is_8k
+
+def _extract_part_suffix(stem: str, context: str, number: str) -> str:
+    explicit = PART_RE.search(stem)
+    if explicit:
+        return f"-CD{int(explicit.group(1))}"
+
+    number_pattern = r"[-_\s]*".join(re.escape(part) for part in re.split(r"[-_]", number))
+    match = re.search(rf"(?<![A-Z0-9]){number_pattern}(?![A-Z0-9])", stem, re.IGNORECASE)
+    if match:
+        bare = BARE_PART_RE.match(stem, match.end())
+        if bare:
+            return f"-CD{bare.group(1)}"
+
+    explicit = PART_RE.search(context)
+    return f"-CD{int(explicit.group(1))}" if explicit else ""
 
 
 def extract_number(text: str) -> Optional[Tuple[str, str]]:
@@ -211,6 +230,15 @@ def extract_number(text: str) -> Optional[Tuple[str, str]]:
         return None
 
     cleaned = NOISE_RE.sub(" ", text)
+    if BLURAY_RE.search(cleaned):
+        match = FC2_RE.search(cleaned) or HEYZO_RE.search(cleaned) or T28_RE.search(cleaned)
+        if not match:
+            invalid_prefixes = FALSE_PREFIXES | {"MOVIE", "FILM", "SERIES", "SEASON"}
+            match = next((code for code in BLURAY_NUMBER_RE.finditer(cleaned)
+                          if code.group(1).upper() not in invalid_prefixes), None)
+        if not match:
+            return None
+        cleaned = match.group()
 
     # 0. Domestic / Chinese AV (Madou, Tianmei, 91CM, Xingkong, etc.)
     m = DOMESTIC_RE.search(cleaned)
@@ -294,7 +322,6 @@ def parse_file(file_path: str | Path, extra_context: str = "") -> Optional[Parse
     brand = lookup_domestic_brand(number) if category == "domestic" else ""
     (
         tokens,
-        part_suffix,
         has_sub,
         is_uncensored,
         is_cracked,
@@ -311,7 +338,7 @@ def parse_file(file_path: str | Path, extra_context: str = "") -> Optional[Parse
         category=category,
         brand=brand,
         suffix_tokens=tokens,
-        part_suffix=part_suffix,
+        part_suffix=_extract_part_suffix(stem, combined_ctx, number),
         has_chinese_sub=has_sub,
         is_uncensored=is_uncensored,
         is_cracked=is_cracked,

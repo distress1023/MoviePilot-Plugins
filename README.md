@@ -1,4 +1,4 @@
-# JavOrganizer - MoviePilot v3 成人电影刮削整理插件（v1.3.1）
+# JavOrganizer - MoviePilot v3 成人电影刮削整理插件（v1.3.2）
 
 > **MoviePilot v3 插件市场地址**：[`https://github.com/distress1023/MoviePilot-Plugins/`](https://github.com/distress1023/MoviePilot-Plugins/)  
 > 在 MoviePilot v3「设定 / 环境变量 `PLUGIN_MARKET`」或插件市场中添加上述仓库地址，即可直接在线搜索、安装与更新 **成人电影刮削整理（JavOrganizer）**。
@@ -45,6 +45,13 @@
 | **OneSTRM / Emby（可选）** | 如使用 302 `.strm` 播放，需提前部署 OneSTRM 与 Emby |
 
 ---
+
+## v1.3.2 更新日志
+
+- 115 转存、字幕分流和手动迁移只在目录清单读取成功且确认为空时删除原目录。手动迁移会返回已移动的文件和查询或移动失败情况。
+- 支持识别带 BluRay / BDRip 标签的合法番号，并保留文件名中紧跟番号的 `_1`、`_2_8K` 等分集标记。
+- 拦截 AI 拒答文案，继续使用已配置的翻译回退策略。重新刮削时识别缓存里的拒答文本。
+- AVBase / MGStage 增加部分素人厂牌前缀和前导零回退，保留原番号入库。方形和宽竖版海报会先居中裁切，再添加角标。
 
 ## v1.3.1 更新日志
 
