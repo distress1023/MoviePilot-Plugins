@@ -1,4 +1,4 @@
-"""MoviePilot v3 plugin: JavOrganizer (成人电影刮削整理)."""
+"""MoviePilot v3 plugin: MediaTidy."""
 from __future__ import annotations
 
 import json
@@ -53,10 +53,10 @@ _U115_DIR_CACHE: Tuple[float, List[str]] = (0.0, [])
 
 
 class JavOrganizer(_PluginBase):
-    plugin_name = "成人电影刮削整理"
-    plugin_desc = "qB 与 115 转存双入口自动化：番号识别、多源刮削、Gemini 中文翻译、封面裁切水印、4级字幕同步、115 分流上传、OneSTRM 与 Emby 联动。"
+    plugin_name = "MediaTidy"
+    plugin_desc = "qB 与 115 转存双入口自动化媒体整理：编号识别、多源聚合刮削、AI 中文翻译、封面裁切角标、4级字幕同步、115 分流上传、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.3.3"
+    plugin_version = "1.3.4"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -237,7 +237,7 @@ class JavOrganizer(_PluginBase):
                 "methods": ["GET"],
                 "auth": "bear",
                 "summary": "获取整理历史",
-                "description": "返回最近的成人电影刮削整理历史",
+                "description": "返回最近的媒体刮削整理历史",
             },
             {
                 "path": "/move_115",

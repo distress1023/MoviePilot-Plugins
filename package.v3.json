@@ -1,12 +1,13 @@
 {
   "JavOrganizer": {
-    "name": "成人电影刮削整理",
-    "description": "qB 与 115 转存双入口自动化：番号识别、多源刮削、Gemini 中文翻译、封面裁切水印、4级字幕同步、115 分流上传、OneSTRM 与 Emby 联动。",
-    "version": "1.3.3",
+    "name": "MediaTidy",
+    "description": "qB 与 115 转存双入口自动化媒体整理：编号识别、多源聚合刮削、AI 中文翻译、封面裁切角标、4级字幕同步、115 分流上传、OneSTRM 与 Emby 联动。",
+    "version": "1.3.4",
     "icon": "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png",
     "author": "distress1023",
     "level": 1,
     "history": {
+      "v1.3.4": "低调更名与主页规范化：插件显示名称统一调整为 MediaTidy（底层插件 ID 与配置路径保持兼容，现有安装无损升级）；参照简洁结构重构 README 主页，将一键订阅与更新日志置顶；后续版本严格遵循语义化版本号（主.次.修订）规范。",
       "v1.3.3": "115 字幕按番号与分集匹配并保留语言。同目录未命中元数据的条目可自动或手动重试，115 移动改名按文件 ID 核对与恢复。M-Team 支持页码断点与限流退避，新增 Jav321 封面兜底和命名预览。",
       "v1.3.2": "仅在成功核验目录为空后才清理 115 来源目录，手动迁移反馈失败详情。修复 BluRay / BDRip 番号和数字分集识别，拦截 AI 拒答文案，补充 AVBase / MGStage 素人番号回退，并在加角标前裁切方形和宽竖版海报。",
       "v1.3.1": "qB 自动清理仅处理路径核验通过的单文件种子，新安装默认关闭。115 重刮和重译先确认新附件上传再替换旧附件，失败条目可重试。修复批量重译的 115 和 Emby 存储类型。OpenAI 与 DeepSeek 官方选项分开，旧版兼容选项留空 Base URL 时请改选实际服务与模型。",
