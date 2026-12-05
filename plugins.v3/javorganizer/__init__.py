@@ -71,7 +71,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "MediaTidy"
     plugin_desc = "qB 与 115 转存双入口自动化媒体整理：编号识别、多源聚合刮削、AI 中文翻译、封面裁切角标、4级字幕同步、115 分流上传、ED2K 月度收集、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.4.0"
+    plugin_version = "1.4.1"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -172,6 +172,12 @@ class JavOrganizer(_PluginBase):
                 self._config = cfg
                 self.update_config(cfg)
                 threading.Thread(target=self.run_mteam_batch, daemon=True).start()
+            if bool(cfg.get("ed2k_run_once", False)):
+                cfg["ed2k_run_once"] = False
+                self._config = cfg
+                self.update_config(cfg)
+                if getattr(self, "_ed2k", None):
+                    threading.Thread(target=self.run_qb_ed2k, kwargs={"force": True}, daemon=True).start()
             if bool(cfg.get("manual_rescrape_run_once", False)):
                 manual_dirs = str(cfg.get("manual_rescrape_dir", "") or "").strip()
                 manual_num = str(cfg.get("manual_rescrape_number", "") or "").strip()
@@ -2495,6 +2501,35 @@ class JavOrganizer(_PluginBase):
             )
         return self.api_ed2k_export(month)
 
+    def _get_ed2k_summary(self) -> Dict[str, int]:
+        current = self._ed2k_month()
+        path = self._data_dir / "ed2k.db"
+        months = Ed2kLibrary.saved_report_months(self._data_dir / "ed2k")
+        month_count = 0
+        total_count = 0
+        pending_count = 0
+        if path.is_file():
+            try:
+                library = getattr(self, "_ed2k", None) or Ed2kLibrary(path, min_video_size_mb=self._min_video_size_mb())
+                months.update(library.report_months())
+                with sqlite3.connect(path) as conn:
+                    month_count = conn.execute(
+                        "SELECT COUNT(*) FROM monthly_links WHERE month = ?", (current,)
+                    ).fetchone()[0]
+                    total_count = (
+                        conn.execute("SELECT COUNT(*) FROM monthly_links").fetchone()[0]
+                        + conn.execute("SELECT COUNT(*) FROM links").fetchone()[0]
+                    )
+                    pending_count = conn.execute("SELECT COUNT(*) FROM organized_jobs").fetchone()[0]
+            except sqlite3.Error:
+                pass
+        return {
+            "month_count": int(month_count or 0),
+            "total_count": int(total_count or 0),
+            "pending_count": int(pending_count or 0),
+            "report_count": len(months),
+        }
+
     def _ed2k_page_card(self) -> dict:
         current = self._ed2k_month()
         path = self._data_dir / "ed2k.db"
@@ -2549,12 +2584,44 @@ class JavOrganizer(_PluginBase):
             "下载所选 Excel</button></form>"
         )
         return {
-            "component": "VCard",
-            "props": {"variant": "outlined", "class": "pa-4 mb-3"},
+            "component": "VRow",
+            "props": {"class": "mb-3"},
             "content": [
-                {"component": "div", "props": {"class": "text-subtitle-2 mb-2"}, "text": "ED2K 月度报表"},
-                button(current, f"下载月度 ED2K Excel（{current}）", "tonal"),
-                {"component": "div", "props": {"class": "mt-3"}, "html": selector},
+                {
+                    "component": "VCol",
+                    "props": {"cols": 12},
+                    "content": [
+                        {
+                            "component": "VCard",
+                            "props": {"variant": "outlined"},
+                            "content": [
+                                {
+                                    "component": "VCardTitle",
+                                    "props": {"class": "text-subtitle-1 font-weight-bold d-flex align-center ga-2 py-3 px-4"},
+                                    "content": [
+                                        {"component": "VIcon", "props": {"icon": "mdi-file-excel-outline", "color": "primary", "size": "small"}},
+                                        {"component": "span", "text": "ED2K 月度报表"},
+                                    ],
+                                },
+                                {"component": "VDivider"},
+                                {
+                                    "component": "VCardText",
+                                    "props": {"class": "py-3 px-4"},
+                                    "content": [
+                                        {
+                                            "component": "div",
+                                            "props": {"class": "d-flex flex-wrap align-center justify-space-between ga-3"},
+                                            "content": [
+                                                button(current, f"下载月度 ED2K Excel（{current}）", "tonal"),
+                                                {"component": "div", "html": selector},
+                                            ],
+                                        },
+                                    ],
+                                },
+                            ],
+                        }
+                    ],
+                }
             ],
         }
 
@@ -3534,6 +3601,7 @@ class JavOrganizer(_PluginBase):
             ("base_tab", "基础设置", "mdi-tune-variant"),
             ("qb_tab", "qB 入库", "mdi-folder-move-outline"),
             ("cloud115_tab", "115 网盘", "mdi-cloud-outline"),
+            ("ed2k_tab", "ED2K 导出", "mdi-link-variant"),
             ("scrape_ai_tab", "刮削与翻译", "mdi-translate"),
             ("artwork_sub_tab", "封面与字幕", "mdi-image-multiple-outline"),
             ("external_tab", "外部联动", "mdi-connection"),
@@ -3641,25 +3709,6 @@ class JavOrganizer(_PluginBase):
                     ],
                 ],
             },
-            *_section_header("整理后自动生成 ED2K", "整理成功后读取 qB 待整理目录中的对应视频；月度 Excel 可在「查看数据」下载。"),
-            _row(
-                _switch("qb_ed2k_enabled", "启用整理后 qB ED2K 收集", md=6),
-            ),
-            _row(
-                _button(
-                    "重试 ED2K 队列",
-                    """
-                    async () => {
-                        try {
-                            const res = await window.MoviePilotAPI.post('plugin/JavOrganizer/scan_ed2k', {});
-                            model.ed2k_message = (res.data || res).message || '';
-                        } catch (e) { model.ed2k_message = String(e.message || e); }
-                    }
-                    """,
-                    md=3,
-                ),
-                _field("VTextField", "ed2k_message", "操作结果", md=6, readonly=True),
-            ),
         ]
 
         cloud115_tab_panel = [
@@ -3706,6 +3755,65 @@ class JavOrganizer(_PluginBase):
                     persistentHint=True,
                 ),
             ),
+        ]
+
+        ed2k_current_month = self._ed2k_month()
+        ed2k_stats = self._get_ed2k_summary()
+        ed2k_expires = int(time.time()) + 600
+        ed2k_sig = self._ed2k_page_signature(ed2k_current_month, ed2k_expires)
+        ed2k_plugin_id = quote(self.__class__.__name__, safe="")
+        ed2k_dl_href = f"/api/v1/plugin/{ed2k_plugin_id}/ed2k_page_download.xlsx?month={ed2k_current_month}&expires={ed2k_expires}&signature={ed2k_sig}"
+
+        ed2k_tab_panel = [
+            *_section_header("ED2K 导出", "整理成功后自动匹配 qB 本地源文件计算 ED2K 链接，按月生成 Excel 报表，收集完成前自动暂缓延迟删种。"),
+            {
+                "component": "div",
+                "props": {"class": "d-flex flex-wrap ga-2 mb-4"},
+                "content": [
+                    {
+                        "component": "VChip",
+                        "props": {"size": "small", "variant": "tonal", "color": "primary", "prependIcon": "mdi-calendar-month"},
+                        "text": f"本月已收集 ({ed2k_current_month}): {ed2k_stats['month_count']} 条",
+                    },
+                    {
+                        "component": "VChip",
+                        "props": {"size": "small", "variant": "tonal", "color": "info", "prependIcon": "mdi-timer-sand"},
+                        "text": f"待处理队列: {ed2k_stats['pending_count']} 条",
+                    },
+                    {
+                        "component": "VChip",
+                        "props": {"size": "small", "variant": "tonal", "color": "success", "prependIcon": "mdi-file-excel-outline"},
+                        "text": f"历史月度报表: {ed2k_stats['report_count']} 份",
+                    },
+                ],
+            },
+            _row(
+                _switch("qb_ed2k_enabled", "启用整理后 qB ED2K 收集", md=6),
+                _switch("ed2k_run_once", "保存后立即处理/重试 ED2K 队列", md=6),
+            ),
+            {
+                "component": "div",
+                "props": {"class": "d-flex flex-wrap align-center ga-3 my-3"},
+                "content": [
+                    {
+                        "component": "VBtn",
+                        "props": {
+                            "href": ed2k_dl_href,
+                            "variant": "tonal",
+                            "color": "primary",
+                            "rel": "noreferrer",
+                            "prependIcon": "mdi-download",
+                            "class": "text-none",
+                        },
+                        "text": f"下载本月 ED2K Excel（{ed2k_current_month}）",
+                    },
+                ],
+            },
+            {
+                "component": "VAlert",
+                "props": {"type": "info", "variant": "tonal", "density": "compact", "class": "mt-2"},
+                "text": "开启并点击右下角「保存」后即生效；需确保 qB 下载目录与 MoviePilot 容器内挂载路径一致（仅网盘副本无本地源文件时无法计算 Hash）。往期历史月度报表可在插件「查看数据」页下拉选择下载。",
+            },
         ]
 
         scrape_ai_tab_panel = [
@@ -3939,6 +4047,7 @@ class JavOrganizer(_PluginBase):
             "base_tab": base_tab_panel,
             "qb_tab": qb_tab_panel,
             "cloud115_tab": cloud115_tab_panel,
+            "ed2k_tab": ed2k_tab_panel,
             "scrape_ai_tab": scrape_ai_tab_panel,
             "artwork_sub_tab": artwork_sub_tab_panel,
             "external_tab": external_tab_panel,
@@ -3949,10 +4058,11 @@ class JavOrganizer(_PluginBase):
         return [
             {
                 "component": "VForm",
+                "props": {"class": "w-100", "style": "width: 100%; min-width: 0;"},
                 "content": [
                     {
                         "component": "VRow",
-                        "props": {"align": "start"},
+                        "props": {"align": "stretch", "class": "ma-0"},
                         "content": [
                             {
                                 "component": "VCol",
@@ -3960,7 +4070,12 @@ class JavOrganizer(_PluginBase):
                                 "content": [
                                     {
                                         "component": "VCard",
-                                        "props": {"variant": "outlined", "rounded": "lg", "class": "pa-3"},
+                                        "props": {
+                                            "variant": "outlined",
+                                            "rounded": "lg",
+                                            "class": "pa-3",
+                                            "style": "height: 560px; display: flex; flex-direction: column; overflow-y: auto;",
+                                        },
                                         "content": [
                                             {"component": "div", "props": {"class": "text-caption text-medium-emphasis font-weight-medium px-3 pb-2"}, "text": "设置导航"},
                                             {
@@ -3997,15 +4112,30 @@ class JavOrganizer(_PluginBase):
                                 "content": [
                                     {
                                         "component": "VCard",
-                                        "props": {"variant": "outlined", "rounded": "lg", "class": "pa-5"},
+                                        "props": {
+                                            "variant": "outlined",
+                                            "rounded": "lg",
+                                            "class": "pa-5",
+                                            "style": "height: 560px; width: 100%; min-width: 0; overflow-y: auto; overflow-x: hidden;",
+                                        },
                                         "content": [
                                             {
                                                 "component": "VWindow",
-                                                "props": {"model": "_tabs"},
+                                                "props": {
+                                                    "model": "_tabs",
+                                                    "transition": False,
+                                                    "reverseTransition": False,
+                                                    "style": "width: 100%; min-width: 0;",
+                                                },
                                                 "content": [
                                                     {
                                                         "component": "VWindowItem",
-                                                        "props": {"value": val},
+                                                        "props": {
+                                                            "value": val,
+                                                            "transition": False,
+                                                            "reverseTransition": False,
+                                                            "style": "width: 100%; min-width: 0;",
+                                                        },
                                                         "content": tab_contents[val],
                                                     }
                                                     for val, _, _ in nav_tabs
@@ -4058,7 +4188,7 @@ class JavOrganizer(_PluginBase):
             "cloud115_clean_empty": True,
             "cloud115_clean_junk": True,
             "qb_ed2k_enabled": False,
-            "ed2k_message": "",
+            "ed2k_run_once": False,
             "cloud115_watch_dirs": "/云下载",
             "cloud115_exclude_dirs": "remux,4k特效remux,纪录片,种子文件",
             "cloud115_cookie": "",

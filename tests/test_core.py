@@ -996,7 +996,7 @@ class TestNfoAndTranslator(unittest.TestCase):
             plugin._batch_retranslate_status = {"running": False}
             plugin._init_history_db()
 
-            self.assertEqual(plugin.plugin_version, "1.4.0")
+            self.assertEqual(plugin.plugin_version, "1.4.1")
             self.assertEqual(
                 plugin.plugin_icon,
                 "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png",
@@ -1008,10 +1008,15 @@ class TestNfoAndTranslator(unittest.TestCase):
             form_json = repr(form)
             self.assertIn("cloud115_tab", form_json)
             self.assertIn("min_video_size_mb", form_json)
+            self.assertIn("ed2k_tab", form_json)
             self.assertIn("qb_ed2k_enabled", form_json)
+            self.assertIn("ed2k_run_once", form_json)
             self.assertIn("cloud115_clean_junk", form_json)
+            self.assertIn("height: 560px", form_json)
+            self.assertIn("'transition': False", form_json)
             self.assertEqual(defaults.get("min_video_size_mb"), 100)
             self.assertEqual(defaults.get("qb_ed2k_enabled"), False)
+            self.assertEqual(defaults.get("ed2k_run_once"), False)
             self.assertEqual(defaults.get("cloud115_clean_junk"), True)
             self.assertEqual(defaults.get("target_115_root"), "/MP下载/岛国动作片")
             self.assertIn("manual_rescrape_dir", defaults)
@@ -1653,9 +1658,11 @@ class TestV140Ed2kAndFixes(unittest.TestCase):
             plugin._history_db = Path(td) / "history.db"
             plugin._init_history_db()
 
+            import re as _re
             card = plugin._ed2k_page_card()
-            btn_href = card["content"][1]["props"]["href"]
-            qs = parse_qs(urlparse(btn_href).query)
+            m_href = _re.search(r"/api/v1/plugin/[^'\"]+/ed2k_page_download\.xlsx\?[^'\"]+", repr(card))
+            self.assertIsNotNone(m_href)
+            qs = parse_qs(urlparse(m_href.group(0)).query)
             month = qs["month"][0]
             expires = int(qs["expires"][0])
             sig = qs["signature"][0]
