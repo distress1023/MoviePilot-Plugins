@@ -1,4 +1,4 @@
-# MoviePilot-Plugins — MediaTidy (v1.3.4)
+# MoviePilot-Plugins — MediaTidy (v1.4.0)
 
 专为 **MoviePilot v3** 打造的个人自用自动化媒体整理插件，支持 qB 下载与 115 转存双入口识别、多源聚合刮削、AI 中文翻译、封面裁切角标、字幕同步、115 分流上传与 Emby / OneSTRM 联动。
 
@@ -33,7 +33,11 @@ https://github.com/distress1023/MoviePilot-Plugins/
 
 - 新增本地视频 eD2k 计算。支持当前目录批量、Excel 下载及指定 MoviePilot 通知渠道。
 
-### MediaTidy v1.3.4（当前版本）
+### MediaTidy v1.4.0（当前版本）
+- **整理后 qB ED2K 收集与月度 Excel 导出**：在「qB 入库」开启「启用整理后 qB ED2K 收集」后，整理成功自动队列核对 qB 已完成源文件并计算 `ed2k://|file|...|/` 链接，按整理月份保存并导出标准 `.xlsx`（内置零依赖 MD4 与 SpreadsheetML 生成）；在「查看数据 → ED2K 月度报表」可一键下载本月及历史报表，收集完成前自动保护对应种子不被延迟清理。
+- **滞留补救与封面/广告清理增强**：新增本地/qB 滞留影片每 15 分钟自动补救；完善 DMM 素人缩略图拦截、`verified HD` 封面校验与 `AVBase` 补抓兜底；在「115 网盘」新增「清理广告垃圾文件」，可安全清理广告垃圾、系统元数据（`@eaDir`/`.DS_Store`）与空残留目录（严格保护小于设定门槛的正常小视频与 `115网盘Plus`）。
+
+### MediaTidy v1.3.4
 - **低调更名 (`MediaTidy`)**：插件市场与已安装列表显示名称统一调整为中性英文 **`MediaTidy`**，精简描述文案；底层插件 ID 与配置路径保持兼容，现有用户可直接无损升级。
 - **主页结构与版本规范化**：参照简洁排版重构 `README.md` 与配置说明，将一键订阅入口与更新日志置顶；后续发布严格遵循语义化版本号规范。
 

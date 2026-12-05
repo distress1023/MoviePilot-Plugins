@@ -20,6 +20,36 @@ from javorganizer.router import build_target_paths, resolve_target_dir  # noqa: 
 from javorganizer.translator import DEFAULT_GEMINI_MODEL, Translator  # noqa: E402
 
 
+_ORIG_PLUGIN_BASE_INIT = None
+_ORIG_CHAIN_BASE_INIT = None
+
+
+def setUpModule():
+    global _ORIG_PLUGIN_BASE_INIT, _ORIG_CHAIN_BASE_INIT
+    try:
+        from app.application.chain.context import get_chain_runtime_context
+        from app.chain.base import ChainBase
+        from app.plugins import _PluginBase
+        try:
+            get_chain_runtime_context()
+        except RuntimeError:
+            _ORIG_PLUGIN_BASE_INIT = _PluginBase.__init__
+            _ORIG_CHAIN_BASE_INIT = ChainBase.__init__
+            _PluginBase.__init__ = lambda self, *a, **kw: None
+            ChainBase.__init__ = lambda self, *a, **kw: None
+    except Exception:
+        pass
+
+
+def tearDownModule():
+    if _ORIG_PLUGIN_BASE_INIT is not None:
+        from app.plugins import _PluginBase
+        _PluginBase.__init__ = _ORIG_PLUGIN_BASE_INIT
+    if _ORIG_CHAIN_BASE_INIT is not None:
+        from app.chain.base import ChainBase
+        ChainBase.__init__ = _ORIG_CHAIN_BASE_INIT
+
+
 class TestParser(unittest.TestCase):
     def test_standard_uc(self):
         p = parse_file("/pt/START-663/START-663-UC.mp4")
@@ -966,7 +996,7 @@ class TestNfoAndTranslator(unittest.TestCase):
             plugin._batch_retranslate_status = {"running": False}
             plugin._init_history_db()
 
-            self.assertEqual(plugin.plugin_version, "1.3.4")
+            self.assertEqual(plugin.plugin_version, "1.4.0")
             self.assertEqual(
                 plugin.plugin_icon,
                 "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png",
@@ -978,14 +1008,19 @@ class TestNfoAndTranslator(unittest.TestCase):
             form_json = repr(form)
             self.assertIn("cloud115_tab", form_json)
             self.assertIn("min_video_size_mb", form_json)
+            self.assertIn("qb_ed2k_enabled", form_json)
+            self.assertIn("cloud115_clean_junk", form_json)
             self.assertEqual(defaults.get("min_video_size_mb"), 100)
+            self.assertEqual(defaults.get("qb_ed2k_enabled"), False)
+            self.assertEqual(defaults.get("cloud115_clean_junk"), True)
             self.assertEqual(defaults.get("target_115_root"), "/MP下载/岛国动作片")
             self.assertIn("manual_rescrape_dir", defaults)
             self.assertIn("batch_retranslate_since", defaults)
 
             page = plugin.get_page()
-            self.assertEqual(len(page), 2)
+            self.assertEqual(len(page), 3)
             page_json = repr(page)
+            self.assertIn("ED2K 月度报表", page_json)
             self.assertIn("累计成功整理", page_json)
             self.assertIn("批量 AI 重译", page_json)
 
@@ -1520,6 +1555,178 @@ class TestV133Regressions(unittest.TestCase):
         self.assertEqual(result["nfo"], f"{folder}/ABC-100-CD2.nfo")
         self.assertFalse(plugin.api_preview_naming("ordinary.srt")["success"])
         plugin._scraper.scrape.assert_not_called()
+
+
+class TestV140Ed2kAndFixes(unittest.TestCase):
+    def test_ed2k_md4_hash_and_pure_fallback(self):
+        from javorganizer.ed2k import PART_SIZE, _PureMD4, ed2k_link
+
+        self.assertEqual(_PureMD4(b"").hexdigest(), "31d6cfe0d16ae931b73c59d7e0c089c0")
+        self.assertEqual(_PureMD4(b"abc").hexdigest(), "a448017aaf21d8525fc10ae87aa6729d")
+        self.assertEqual(
+            _PureMD4(b"abcdefghijklmnopqrstuvwxyz").hexdigest(),
+            "d79e1c308aa5bbcdeea8ed63df412da9",
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "ABC-123.mp4"
+            payload = b"hello-ed2k-video"
+            f.write_bytes(payload)
+            dig, link = ed2k_link(f, "ABC-123.mp4", len(payload))
+            self.assertEqual(dig, _PureMD4(payload).hexdigest().upper())
+            self.assertEqual(link, f"ed2k://|file|ABC-123.mp4|{len(payload)}|{dig}|/")
+
+            big = Path(td) / "BOUNDARY.mp4"
+            chunk = b"A" * PART_SIZE
+            big.write_bytes(chunk)
+            dig_b, link_b = ed2k_link(big, "BOUNDARY.mp4", PART_SIZE)
+            expected_comb = _PureMD4(_PureMD4(chunk).digest() + _PureMD4(b"").digest()).hexdigest().upper()
+            self.assertEqual(dig_b, expected_comb)
+            self.assertTrue(link_b.endswith(f"|{PART_SIZE}|{expected_comb}|/"))
+
+    def test_ed2k_library_collect_can_clean_and_xlsx_export(self):
+        import zipfile
+        from javorganizer.ed2k import Ed2kLibrary
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "watch"
+            root.mkdir()
+            vid = root / "SONE-222-C.mp4"
+            content = b"video-data-" * 1024
+            vid.write_bytes(content)
+
+            lib = Ed2kLibrary(Path(td) / "ed2k.db", min_video_size_mb=0)
+            lib.enqueue("2026-12", "SONE-222", source=str(vid.resolve()), downloader="qb1", torrent_hash="h1")
+
+            class _Torrent:
+                hash = "h1"
+                progress = 1.0
+                amount_left = 0
+                save_path = str(root)
+                content_path = str(vid)
+                name = vid.name
+
+            class _Entry:
+                def __init__(self, name, size):
+                    self.name = name
+                    self.size = size
+                    self.progress = 1.0
+
+            class _FakeQB:
+                @staticmethod
+                def get_completed_torrents():
+                    return [_Torrent()]
+
+                @staticmethod
+                def get_files(thash):
+                    return [_Entry(vid.name, len(content))]
+
+            qb = _FakeQB()
+            self.assertFalse(lib.can_clean("qb1", qb, _Torrent(), vid.resolve(), (root.resolve(),)))
+
+            added, errors = lib.collect_organized([("qb1", qb)], (root.resolve(),), force=True)
+            self.assertEqual(errors, [])
+            self.assertEqual(added, 1)
+            self.assertTrue(lib.can_clean("qb1", qb, _Torrent(), vid.resolve(), (root.resolve(),)))
+            self.assertEqual(lib.report_months(), ["2026-12"])
+
+            xlsx_bytes = lib.export_xlsx("2026-12")
+            self.assertTrue(xlsx_bytes.startswith(b"PK\x03\x04"))
+            saved_xlsx = Path(td) / "ed2k" / "javorganizer-ed2k-2026-12.xlsx"
+            self.assertTrue(saved_xlsx.is_file())
+            with zipfile.ZipFile(saved_xlsx, "r") as zf:
+                sheet_xml = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+            self.assertIn("番号", sheet_xml)
+            self.assertIn("ED2K", sheet_xml)
+            self.assertIn("SONE-222", sheet_xml)
+            self.assertIn("ed2k://|file|SONE-222-C.mp4|", sheet_xml)
+
+    def test_ed2k_page_card_and_hmac_download_signature(self):
+        import time
+        from urllib.parse import parse_qs, urlparse
+        from javorganizer import JavOrganizer
+
+        with tempfile.TemporaryDirectory() as td:
+            plugin = JavOrganizer()
+            plugin._config = {"qb_ed2k_enabled": True}
+            plugin._data_dir = Path(td)
+            plugin._history_db = Path(td) / "history.db"
+            plugin._init_history_db()
+
+            card = plugin._ed2k_page_card()
+            btn_href = card["content"][1]["props"]["href"]
+            qs = parse_qs(urlparse(btn_href).query)
+            month = qs["month"][0]
+            expires = int(qs["expires"][0])
+            sig = qs["signature"][0]
+
+            resp_ok = plugin.api_ed2k_page_download(month=month, expires=expires, signature=sig)
+            self.assertEqual(resp_ok.status_code, 200)
+            self.assertTrue(resp_ok.body.startswith(b"PK\x03\x04"))
+            self.assertEqual(plugin.api_ed2k_page_download(month=month, expires=expires, signature="0" * 64).status_code, 403)
+            self.assertEqual(plugin.api_ed2k_page_download(month=month, expires=int(time.time()) - 10, signature=sig).status_code, 403)
+
+    def test_qb_cleanup_waits_for_ed2k_when_enabled(self):
+        from javorganizer import JavOrganizer
+        from javorganizer.ed2k import Ed2kLibrary
+
+        with tempfile.TemporaryDirectory() as td:
+            watch = Path(td) / "downloads"
+            bundle = watch / "bundle"
+            bundle.mkdir(parents=True)
+            vid = bundle / "ABC-100.mp4"
+            payload = b"test-video-bytes"
+            vid.write_bytes(payload)
+
+            plugin = JavOrganizer()
+            plugin._enabled = True
+            plugin._config = {"qb_auto_delete_enabled": True}
+            plugin._watch_local_dirs = lambda: [str(watch)]
+            plugin._mteam_store = Mock()
+            plugin._mteam_store.list_due_cleanups.return_value = [{"id": 1, "number": "ABC-100", "source_path": str(vid.resolve())}]
+            torrent = SimpleNamespace(progress=1, save_path=str(watch), content_path=str(bundle), hash="h123")
+            entry = SimpleNamespace(name="bundle/ABC-100.mp4", size=len(payload), progress=1.0)
+            qb = Mock()
+            qb.get_torrents.return_value = ([torrent], None)
+            qb.get_completed_torrents.return_value = [torrent]
+            qb.get_files.return_value = [entry]
+            plugin._get_qb_instance = lambda: qb
+
+            lib = Ed2kLibrary(Path(td) / "ed2k.db", min_video_size_mb=0)
+            plugin._ed2k = lib
+
+            # Before ED2K collected, delete_torrents must NOT be called
+            self.assertEqual(plugin.run_qb_cleanup()["deleted"], 0)
+            qb.delete_torrents.assert_not_called()
+
+            # Collect ED2K then cleanup proceeds
+            lib.enqueue("2026-12", "ABC-100", source=str(vid.resolve()), downloader="qb", torrent_hash="h123")
+            added, errs = lib.collect_organized([("qb", qb)], (watch.resolve(),), force=True)
+            self.assertEqual((added, errs), (1, []))
+            self.assertEqual(plugin.run_qb_cleanup()["deleted"], 1)
+            qb.delete_torrents.assert_called_once_with(delete_file=True, ids=["h123"])
+
+    def test_engine_dmm_amateur_thumb_and_cleanable_subfolder_protects_small_videos(self):
+        from javorganizer.cloud115 import is_cleanable_watch_subfolder, is_disposable_cloud_entry, is_junk_ad_file
+        from javorganizer.scrapers.engine import _is_low_res_thumb
+
+        self.assertTrue(_is_low_res_thumb("https://pics.dmm.co.jp/digital/amateur/scute/scute1234jp.jpg"))
+        self.assertTrue(_is_low_res_thumb("https://pics.dmm.co.jp/digital/video/abc00123/abc00123js.jpg"))
+        self.assertTrue(is_junk_ad_file("1024最新地址.mht", 1024))
+        self.assertTrue(is_junk_ad_file("宣传推广2048.mp4", 10 * 1024 * 1024))
+        self.assertFalse(is_junk_ad_file("poster.jpg", 20000))
+        self.assertFalse(is_junk_ad_file("ABC-123.chs.srt", 4096))
+
+        small_real_video = [SimpleNamespace(name="ABC-123-trailer.mp4", type="file", size=40 * 1024 * 1024)]
+        self.assertFalse(is_cleanable_watch_subfolder("ABC-123", small_real_video, clean_junk=True))
+        leftover_jav = [
+            SimpleNamespace(name="@eaDir", type="dir", size=0),
+            SimpleNamespace(name="ABC-123.srt", type="file", size=1024),
+            SimpleNamespace(name="扫码回家.txt", type="file", size=500),
+        ]
+        self.assertTrue(is_disposable_cloud_entry(leftover_jav[0]))
+        self.assertTrue(is_cleanable_watch_subfolder("ABC-123", leftover_jav, clean_junk=True))
+        self.assertFalse(is_cleanable_watch_subfolder("115bot", [], clean_junk=True))
 
 
 if __name__ == "__main__":
