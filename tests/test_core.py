@@ -996,7 +996,7 @@ class TestNfoAndTranslator(unittest.TestCase):
             plugin._batch_retranslate_status = {"running": False}
             plugin._init_history_db()
 
-            self.assertEqual(plugin.plugin_version, "1.4.1")
+            self.assertEqual(plugin.plugin_version, "1.4.2")
             self.assertEqual(
                 plugin.plugin_icon,
                 "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png",
@@ -1012,7 +1012,10 @@ class TestNfoAndTranslator(unittest.TestCase):
             self.assertIn("qb_ed2k_enabled", form_json)
             self.assertIn("ed2k_run_once", form_json)
             self.assertIn("cloud115_clean_junk", form_json)
-            self.assertIn("height: 560px", form_json)
+            self.assertIn("height: 580px", form_json)
+            self.assertIn("插件与功能开关", form_json)
+            self.assertIn("目录与代理设置", form_json)
+            self.assertIn("'inset': True", form_json)
             self.assertIn("'transition': False", form_json)
             self.assertEqual(defaults.get("min_video_size_mb"), 100)
             self.assertEqual(defaults.get("qb_ed2k_enabled"), False)
