@@ -1,0 +1,12 @@
+
+.spin-icon[data-v-e96ae93d] {
+  animation: embyrating-spin-e96ae93d 1.2s linear infinite;
+}
+@keyframes embyrating-spin-e96ae93d {
+from {
+    transform: rotate(0deg);
+}
+to {
+    transform: rotate(360deg);
+}
+}

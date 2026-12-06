@@ -1,7 +1,7 @@
 {
   "name": "embyrating",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "Emby评分管理插件",
   "main": "src/main.js",

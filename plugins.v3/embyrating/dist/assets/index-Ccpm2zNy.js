@@ -1,6 +1,6 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
-import Page from './__federation_expose_Page-CnvIfYMZ.js';
-import Config from './__federation_expose_Config-DDaIGOPu.js';
+import Page from './__federation_expose_Page-Cz6Y33WA.js';
+import _sfc_main$1 from './__federation_expose_Config-CENrehRI.js';
 import { p as propsFactory, i as includes, a as isOn, e as eventName, g as genericComponent, b as getCurrentInstance, m as makeThemeProps, c as makeLayoutProps, d as provideTheme, f as createLayout, u as useRtl, h as provideDefaults, j as convertToUnit, k as destructComputed, l as isCssColor, n as isParsableColor, o as parseColor, q as getForeground, r as getCurrentInstanceName, S as SUPPORTS_INTERSECTION, s as clamp, t as consoleWarn, v as makeLayoutItemProps, w as useProxiedModel, x as useToggleScope, y as useLayoutItem, z as deepEqual, A as wrapInArray, B as findChildrenWithProvide, C as getUid, I as IconValue, D as useIcon, E as flattenFragments, F as useResizeObserver, G as IN_BROWSER, H as hasEvent, J as isObject, K as keyCodes, L as useLocale, M as EventProp, N as filterInputAttrs, O as matchesSelector, P as omit, Q as only, R as makeDisplayProps, T as useDisplay, U as useGoTo, V as focusableChildren, W as consoleError, X as defineComponent, Y as deprecate, Z as getPropertyFromItem, _ as focusChild, $ as defer, a0 as templateRef, a1 as isClickInsideElement, a2 as getNextElement, a3 as pick, a4 as callEvent, a5 as debounce, a6 as ensureValidVNode, a7 as checkPrintable, a8 as noop, a9 as useTheme, aa as pickWithRest, ab as keys, ac as getEventCoordinates, ad as HexToHSV, ae as HSVtoHex, af as HSLtoHSV, ag as HSVtoHSL, ah as RGBtoHSV, ai as HSVtoRGB, aj as has, ak as getDecimals, al as createRange, am as keyValues, an as SUPPORTS_EYE_DROPPER, ao as HSVtoCSS, ap as RGBtoCSS, aq as getContrast, ar as isComposingIgnoreKey, as as getObjectValueByPath, at as isEmpty, au as defineFunctionalComponent, av as breakpoints, aw as useDate, ax as getWeek, ay as humanReadableFileSize, az as provideLocale, aA as useLayout, aB as CircularBuffer, aC as VuetifyLayoutKey, aD as refElement, aE as VClassIcon, aF as VComponentIcon, aG as VLigatureIcon, aH as VSvgIcon, aI as mdi, aJ as aliases } from './date-Cq-mW6SF.js';
 
 true&&(function polyfill() {
@@ -69,7 +69,7 @@ const currentView = ref$Q(markRaw$1(Page));
 
 // 处理视图切换
 function handleSwitch() {
-  currentView.value = currentView.value === Page ? markRaw$1(Config) : markRaw$1(Page);
+  currentView.value = currentView.value === Page ? markRaw$1(_sfc_main$1) : markRaw$1(Page);
 }
 
 // 处理关闭

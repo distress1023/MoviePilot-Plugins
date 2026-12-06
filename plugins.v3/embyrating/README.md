@@ -1,40 +1,34 @@
-# Emby 评分管理（MoviePilot v3 适配版）
+# Emby 评分管理（MoviePilot v3 双评分库直连版）
 
-修改本地 Emby 媒体目录中的 NFO 评分文件，支持 **TMDB 原生评分** 与 **豆瓣评分** 一键切换、NFO 新建实时监控、目录别名记录与历史分页统计。
+通过 Emby API 直接读取已勾选媒体库的影片元数据并写回 `CommunityRating`（社区评分），在插件本地 SQLite 中独立维护 **TMDB 原分** 与 **豆瓣评分** 两套数据，支持随时无损切换并自动扫描补齐新增影片，**全程不触碰 `/strm` 目录、不生成 `.nfo`、不下载海报图片**。
 
-- 本插件由 [DzAvril/MoviePilot-Plugins (v1.6)](https://github.com/DzAvril/MoviePilot-Plugins/tree/main/plugins.v2/embyrating) 迁移并深度修复，独立适配 MoviePilot v3（`>=3.3.0,<4`），版本号与更新日志独立维护。
+- 本插件由 [DzAvril/MoviePilot-Plugins (v1.6)](https://github.com/DzAvril/MoviePilot-Plugins/tree/main/plugins.v2/embyrating) 迁移重构而来，独立适配 MoviePilot v3（`>=3.3.0,<4`），版本号与更新日志独立维护。
 
-## 核心功能
+## 核心特性
 
-- **双向评分切换**：在豆瓣评分与原始 TMDB 评分之间安全切换；写入豆瓣评分前自动在 NFO `<EmbyRating>` 节点中备份原始 `<tmdb>` 评分，切回 TMDB 时无损恢复（原片无评分时恢复并移除 `<rating>` 标签）。
-- **实时文件监控**：可选启用 NFO 文件监听（支持新建 `created` 与重命名迁入 `moved`），写入自身 NFO 时自动去重防环触发。
-- **自动补全刮削**：缺失电影 `.nfo` 或剧集 `tvshow.nfo` 时，调用 MoviePilot v3 原生 `ScrapingChain` 自动识别与刮削。
-- **媒体库刷新与汇总通知**：更新完成后通过 `MediaServerHelper` 精准刷新对应 Emby 服务器，并发送按电影/电视剧/评分源分类统计的汇总通知。
-- **专属历史与配置面板**：保留原生 Vue 3 Module Federation 配置页与历史记录数据页，支持分页加载、清空与 JSON 导出。
+- **零 `/strm` 写入、零刮削**：只调用 Emby API 更新 `CommunityRating` 字段，先读取完整 DTO 再局部更新并回读校验，绝不覆盖简介、演职员或其它字段，也不在本地产生任何多余图片或 `.nfo`。
+- **本地 TMDB / 豆瓣双评分库**：
+  - 初次扫到影片或新入库影片时，自动将当前 TMDB 评分备份至本地 SQLite (`emby_ratings.db`)。
+  - **切回 TMDB**：优先读取本地备份（缺分且有 TMDB ID 时自动通过 MoviePilot `MediaChain.tmdb_info` 补查），零豆瓣请求秒级还原，并自动把新入库影片收进双库。
+  - **切到豆瓣**：复用未过期的本地豆瓣评分，只针对新增或到期条目拉取豆瓣分数；逐条实时落盘，随时中断可断点续传。
+- **免 Cookie 豆瓣双通道（防风控）**：
+  - 优先通过 MoviePilot v3 内置 `DoubanApi().imdbid(...)` 用 Emby 的 `IMDb ID` 精准直查，其次回退 `movie_search` / `tv_search`（Frodo 移动端接口按片名+年份匹配）；豆瓣 Cookie 改为可选兜底，不再必须填写。
+  - 按电影与剧集主条目扫描（不展开到每一集），内置可调请求间隔与温和退避。
+- **冷门片保底机制**：查不到豆瓣评分的影片默认**保留原有 TMDB 分数不动**，不覆盖为空。
 
-## 使用说明
+## 使用方法
 
-1. 在 MoviePilot v3 插件市场添加第三方仓库后搜索 **Emby评分管理** 安装并启用。
-2. 在「媒体目录」中每行填写一个监控路径，支持以下 3 种格式：
-   - 仅路径：`/media/movies`
-   - 路径 + 服务器名：`/media/movies#Emby`
-   - 路径 + 服务器名 + 别名：`/media/movies#Emby#欧美电影`
-3. 选用豆瓣评分时，建议在 Cookie 设置中填写有效的豆瓣 Cookie，或通过 CookieCloud 同步 `douban.com` Cookie；若未命中网页搜索结果，将尝试回退 MoviePilot 内置 `DoubanChain`。
-4. 可配置标准 5 段 Cron 表达式（支持 `*/2`、`1-5`、`2,14` 等写法）交由 MoviePilot v3 原生 `get_service` 定时调度，也可通过「立即运行」或远程命令 `/embyrating_update`、`/embyrating_switch_tmdb`、`/embyrating_switch_douban` 手动触发。
+1. 在「配置」页从下拉框直接选择你的 Emby 服务器与要管理的媒体库（例如勾选 `外语影片`、`华语电影`、`外语剧集`、`华语剧集` 等，避开成人/音乐库）。
+2. 默认保持 `查无豆瓣评分时保留原 TMDB 分数` 开启，点击「保存配置」。
+3. 打开「查看数据」页，可在顶部一键点击 **切到豆瓣**、**切到 TMDB** 或 **增量同步新片**；下方「双评分库」页签可检索每部影片的 TMDB 与豆瓣对照分数及当前生效源。
 
 ## 更新日志
 
+### v1.1.0
+- **架构重构为 Emby API 直连双评分库**：彻底移除本地 NFO 刮削与图片下载逻辑，改为直接通过 Emby HTTP API 读取媒体库列表与影片信息、仅安全回写 `CommunityRating`。
+- **新增独立双库与断点续传存储（SQLite）**：`rating_store.py` 持久保存每部影片的 `tmdb_rating`、`douban_rating`、`active_source` 与历史记录；切回 TMDB 无需重爬，切换时自动补齐新增影片，豆瓣未命中时保留原分。
+- **新增免 Cookie 豆瓣通道（`douban_provider.py`）**：接入 MP v3 内置 `DoubanApi().imdbid` 与 Frodo `movie_search`/`tv_search`，并加入可配置请求限速。
+- **全新 Vue 3 前端**：配置页改为直接从 Emby 拉取媒体库多选；数据页新增实时任务进度条、一键切源/增量同步/停止按钮以及可筛选检索的「双评分库」视图。
+
 ### v1.0.0
-- **MoviePilot v3 全面适配**：
-  - 刮削逻辑从已移除的 `MediaChain.scrape_metadata` 迁移至 `ScrapingChain().scrape_metadata`，剧集缺失 `tvshow.nfo` 时正确定位剧集根目录并完成补刮。
-  - 媒体库刷新迁移至 `MediaServerHelper().get_services(...)`，并发适配 MP v3 `get_service()` 原生 CronTrigger 调度与 `MessageType` 通知枚举。
-  - 更新接口、目录导入与 Vue 前端工程（重编 Module Federation `remoteEntry.js`）以适配 MP v3 插件契约。
-- **Bug 修复（对比原 v2 1.6）**：
-  1. 修复 `_is_tv_show_directory` 中 `item[1:].isdigit()` 对 `Path` 对象下标切片触发 `TypeError` 的问题。
-  2. 修复原 NFO 无 TMDB 评分（备份为 `none`）切回 TMDB 时未写盘保存导致 `<rating>` 残留的 Bug，以及 XML 读/解析失败返回 `False` 误报 `0.0` 分的问题。
-  3. 修复关闭消息通知（`notify=False`）时历史记录完全不写入的问题，并统一加锁及原子写入防止并发写坏 JSON/NFO。
-  4. 修复电影/剧集 `MediaType.value` 为中文枚举值时汇总通知中电影与剧集数量始终为 0 的问题。
-  5. 修复 `_media_dirs` 启用 `#服务器名#别名` 3 段格式时服务器名解析出错及最长路径前缀冲突（如 `/media/tv` 与 `/media/tv2`），并同步返回前端 `alias` 字段。
-  6. 修复类属性 `senabled` 拼写错误及可变类变量共享状态问题，杜绝多实例串线与文件监控误处理插件自身写回事件。
-  7. 修复 `DoubanHelper` 未判空 CookieCloud 返回值、`ck` 解析 `IndexError`、`a_tag.string` 为 `None` 时 `AttributeError`、未编码查询参数与缺失年份优先级匹配的问题。
-  8. 修复前端 `Config.vue` 中 Cron 校验不认 `*/n`、逗号及区间写法，以及路径目录不填 `#` 时无法保存的误拦截 Bug。
+- MoviePilot v3 首次独立适配发布：迁移至 `ScrapingChain` 刮削与 `MediaServerHelper` 刷新、接入原生 `get_service` 定时调度、修复别名解析/电视剧目录检测/无评分 TMDB 恢复落盘/关闭通知丢历史/电影剧集统计归零/Cron 校验/豆瓣 Cookie 解析与并发安全等 Bug。
