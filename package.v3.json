@@ -34,5 +34,19 @@
       "v1.0.0": "首次发布。支持本地视频生成 eD2k、当前目录批量计算、Excel 下载和指定渠道通知。"
     },
     "plugin_readme": "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/plugins.v3/ed2kfilenotify/README.md"
+  },
+  "EmbyRating": {
+    "name": "Emby评分管理",
+    "description": "修改 Emby 本地 NFO 媒体评分，支持豆瓣评分与 TMDB 评分一键切换、目录别名、NFO 监控与历史记录（MoviePilot v3 适配版）。",
+    "labels": "Emby,评分,元数据",
+    "version": "1.0.0",
+    "icon": "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/emby_rating.png",
+    "author": "distress1023",
+    "level": 1,
+    "system_version": ">=3.3.0,<4",
+    "history": {
+      "v1.0.0": "MoviePilot v3 首次独立适配发布：迁移至 ScrapingChain 刮削与 MediaServerHelper 刷新、接入原生 get_service 定时调度、修复别名解析/电视剧目录检测/无评分 TMDB 恢复落盘/关闭通知丢历史/电影剧集统计归零/Cron 校验/豆瓣 Cookie 解析与并发安全等十余项 Bug。"
+    },
+    "plugin_readme": "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/plugins.v3/embyrating/README.md"
   }
 }
