@@ -1,13 +1,22 @@
-# MoviePilot-Plugins — MediaTidy (v1.4.3)
+# MoviePilot-Plugins
 
-专为 **MoviePilot v3** 打造的个人自用自动化媒体整理插件，支持 qB 下载与 115 转存双入口识别、多源聚合刮削、AI 中文翻译、封面裁切角标、字幕同步、115 分流上传与 Emby / OneSTRM 联动。
+个人自用的 **MoviePilot v3** 第三方插件仓库，所有插件均以独立目录、独立版本号及独立更新日志维护，添加一次仓库地址即可在插件市场中分别安装与无损升级。
 
-> 详细安装步骤、配置项说明与常见问题排查请查看仓库根目录的 [**安装与配置说明.md**](./安装与配置说明.md)。  
 > 本仓库已完成隐私与环境信息脱敏（无任何个人 Cookie、API Key、内网 IP 或账号密码），所有个人配置均在 MoviePilot 插件界面中填写并独立保存在本地数据库中。
 
 ---
 
-## 一、一键订阅到 MoviePilot v3 插件市场（推荐）
+## 一、插件导航总览
+
+| 插件名称 | 插件 ID | 当前版本 | 核心功能 | 源码目录 | 说明与更新日志 |
+| :--- | :--- | :---: | :--- | :--- | :--- |
+| **MediaTidy** | `JavOrganizer` | `v1.4.3` | qB 与 115 转存双入口媒体整理、刮削、AI 翻译、角标、字幕、ED2K 与 Emby 联动 | [`plugins.v3/javorganizer/`](./plugins.v3/javorganizer/) | [安装与配置说明](./安装与配置说明.md) · [更新日志](#三mediatidy-版本更新日志) |
+| **Emby评分管理** | `EmbyRating` | `v1.1.0` | Emby API 直连维护本地 TMDB / 豆瓣双评分库，支持自由切换评分源并增量补新片 | [`plugins.v3/embyrating/`](./plugins.v3/embyrating/) | [插件说明与更新日志](./plugins.v3/embyrating/README.md) |
+| **本地文件 eD2k 通知** | `Ed2kFileNotify` | `v1.0.0` | 为本地视频生成 eMule 兼容 `ed2k://` 链接，支持目录批量、Excel 下载与通知 | [`plugins.v3/ed2kfilenotify/`](./plugins.v3/ed2kfilenotify/) | [插件说明与更新日志](./plugins.v3/ed2kfilenotify/README.md) |
+
+---
+
+## 二、一键订阅到 MoviePilot v3 插件市场（推荐）
 
 在 **MoviePilot v3 → 插件 → 右上角设定 / 插件仓库（`PLUGIN_MARKET`）** 中添加本仓库地址：
 
@@ -18,20 +27,18 @@ https://github.com/distress1023/MoviePilot-Plugins/
 *(若原本已填有官方或其他第三方仓库地址，用英文逗号 `,` 分隔追加在末尾即可。)*
 
 添加后：
-1. 打开插件市场搜索要安装的插件。
-   - **MediaTidy**：qB 与 115 转存自动整理。
-   - [**本地文件 eD2k 通知**](./plugins.v3/ed2kfilenotify/README.md)：本地视频链接、批量 Excel 和消息通知。
+1. 打开插件市场搜索要安装的插件：
+   - **MediaTidy**（[`插件目录`](./plugins.v3/javorganizer/) · [`配置说明`](./安装与配置说明.md)）：qB 与 115 转存双入口自动整理。
+   - **Emby评分管理**（[`插件目录`](./plugins.v3/embyrating/) · [`说明与日志`](./plugins.v3/embyrating/README.md)）：Emby API 直连本地 TMDB / 豆瓣双评分库自由切换。
+   - **本地文件 eD2k 通知**（[`插件目录`](./plugins.v3/ed2kfilenotify/) · [`说明与日志`](./plugins.v3/ed2kfilenotify/README.md)）：本地视频 eD2k 链接计算、批量 Excel 与消息通知。
 2. 后续每次发布新版本时，直接在插件市场点击 **更新** 即可无损升级，原有配置会自动保留。
 
 ---
 
-## 二、版本更新日志
+## 三、MediaTidy 版本更新日志
 
-> 版本号统一遵循语义化规范（`主.次.修订`）：问题修复、体验微调与文档优化递增修订号（如 `v1.3.4` → `v1.3.5`），新增功能递增次版本号（如 `v1.4.0`），不兼容改动递增主版本号。
-
-### 本地文件 eD2k 通知 v1.0.0（2026-12-05）
-
-- 新增本地视频 eD2k 计算。支持当前目录批量、Excel 下载及指定 MoviePilot 通知渠道。
+> 仅记录 **MediaTidy (`JavOrganizer`)** 的版本历史；[**Emby评分管理**](./plugins.v3/embyrating/README.md) 与 [**本地文件 eD2k 通知**](./plugins.v3/ed2kfilenotify/README.md) 各自的版本号与更新日志请查看对应插件目录中的 `README.md`。  
+> 版本号统一遵循语义化规范（`主.次.修订`）：问题修复、体验微调与文档优化递增修订号，新增功能递增次版本号，不兼容改动递增主版本号。
 
 ### MediaTidy v1.4.3（当前版本）
 - **全站开关磁贴等宽等高**：将 `115 网盘`、`封面与字幕`、`手动工具` 中原本 3 列 (`md=4`) 的开关统一调整为 2 列 (`md=6`)，并为所有开关磁贴开启行内 `align="stretch"` + `d-flex` + `height: 100%; min-height: 60px;`，彻底消除因标题换行导致的磁贴高低不齐。
