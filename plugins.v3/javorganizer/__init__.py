@@ -71,7 +71,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "MediaTidy"
     plugin_desc = "qB 与 115 转存双入口自动化媒体整理：编号识别、多源聚合刮削、AI 中文翻译、封面裁切角标、4级字幕同步、115 分流上传、ED2K 月度收集、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.4.2"
+    plugin_version = "1.4.3"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -3533,14 +3533,20 @@ class JavOrganizer(_PluginBase):
         dir_options = self._fetch_u115_dir_options()
         qb_options = self._fetch_qb_downloader_options()
 
-        def _col(item: dict, md: int = 6, sm: Optional[int] = None) -> dict:
+        def _col(item: dict, md: int = 6, sm: Optional[int] = None, extra_class: Optional[str] = None) -> dict:
             props: Dict[str, Any] = {"cols": 12, "md": md}
             if sm is not None:
                 props["sm"] = sm
+            if extra_class:
+                props["class"] = extra_class
             return {"component": "VCol", "props": props, "content": [item]}
 
         def _row(*cols: dict) -> dict:
-            return {"component": "VRow", "props": {"dense": True, "class": "mb-1"}, "content": list(cols)}
+            return {
+                "component": "VRow",
+                "props": {"dense": True, "align": "stretch", "class": "mb-1"},
+                "content": list(cols),
+            }
 
         def _section_header(title: str, subtitle: str, icon: str = "mdi-cog-outline") -> List[dict]:
             return [
@@ -3640,7 +3646,9 @@ class JavOrganizer(_PluginBase):
                         "border: 1px solid rgba(167, 139, 250, 0.18); "
                         "background: rgba(148, 163, 184, 0.05); "
                         "padding: 10px 14px; "
-                        "min-height: 58px;"
+                        "width: 100%; "
+                        "height: 100%; "
+                        "min-height: 60px;"
                     ),
                 },
                 "content": [
@@ -3649,7 +3657,7 @@ class JavOrganizer(_PluginBase):
                         "props": {"class": "d-flex align-center ga-3", "style": "min-width: 0; flex: 1 1 auto;"},
                         "content": [
                             {"component": "VIcon", "props": {"icon": icon, "size": 20, "color": "#a78bfa", "class": "flex-shrink-0"}},
-                            {"component": "div", "props": {"style": "min-width: 0;"}, "content": label_nodes},
+                            {"component": "div", "props": {"style": "min-width: 0; padding-right: 8px;"}, "content": label_nodes},
                         ],
                     },
                     {
@@ -3661,11 +3669,12 @@ class JavOrganizer(_PluginBase):
                             "density": "compact",
                             "hideDetails": True,
                             "class": "flex-grow-0 flex-shrink-0 ms-2 ma-0",
+                            "style": "flex: 0 0 auto;",
                         },
                     },
                 ],
             }
-            return _col(tile, md=md, sm=6)
+            return _col(tile, md=md, sm=6, extra_class="d-flex")
 
         def _field(comp: str, model: str, label: str, md: int = 6, icon: str = "", **extra: Any) -> dict:
             props: Dict[str, Any] = {
@@ -3849,7 +3858,16 @@ class JavOrganizer(_PluginBase):
                 [
                     {
                         "component": "div",
-                        "props": {"class": "text-caption text-break mb-1", "style": "font-family: monospace;"},
+                        "props": {
+                            "class": "text-caption text-break mb-1",
+                            "style": (
+                                "font-family: monospace; "
+                                "padding: 6px 10px; "
+                                "border-radius: 8px; "
+                                "background: rgba(148, 163, 184, 0.06); "
+                                "border: 1px solid rgba(167, 139, 250, 0.14);"
+                            ),
+                        },
                         "text": preview["video"],
                     }
                     for sample in ("ABC-100.mp4", "ABC-101-LTX-C-4K.mp4", "ABC-102-C-CD2.mp4")
@@ -3866,9 +3884,11 @@ class JavOrganizer(_PluginBase):
                 "监控与清理开关",
                 [
                     _row(
-                        _switch_tile("cloud115_enabled", "启用 115 转存监控", "mdi-cloud-sync-outline", md=4),
-                        _switch_tile("cloud115_clean_empty", "移动后清理空目录", "mdi-folder-remove-outline", md=4),
-                        _switch_tile("cloud115_clean_junk", "清理广告垃圾文件", "mdi-broom", md=4),
+                        _switch_tile("cloud115_enabled", "启用 115 转存监控", "mdi-cloud-sync-outline", md=6),
+                        _switch_tile("cloud115_clean_empty", "移动后清理空目录", "mdi-folder-remove-outline", md=6),
+                    ),
+                    _row(
+                        _switch_tile("cloud115_clean_junk", "清理广告垃圾文件", "mdi-broom", md=6),
                     ),
                 ],
             ),
@@ -3880,19 +3900,21 @@ class JavOrganizer(_PluginBase):
                             "VSelect",
                             "cloud115_mode",
                             "115 整理方式",
-                            md=4,
+                            md=6,
                             icon="mdi-swap-horizontal",
                             items=[
                                 {"title": "云端秒移 (move)", "value": "move"},
                                 {"title": "云端复制 (copy)", "value": "copy"},
                             ],
                         ),
-                        _field("VTextField", "cloud115_interval", "监控间隔(分钟)", md=4, icon="mdi-timer-outline", type="number"),
+                        _field("VTextField", "cloud115_interval", "监控间隔(分钟)", md=6, icon="mdi-timer-outline", type="number"),
+                    ),
+                    _row(
                         _field(
                             "VTextField",
                             "min_video_size_mb",
                             "最小视频体积过滤(MB)",
-                            md=4,
+                            md=12,
                             icon="mdi-scale-balance",
                             type="number",
                             hint="小于此值的小视频(如广告)跳过并保留原目录，0不限",
@@ -4023,7 +4045,7 @@ class JavOrganizer(_PluginBase):
                             "VSelect",
                             "ai_provider",
                             "AI 翻译引擎",
-                            md=4,
+                            md=6,
                             icon="mdi-robot-outline",
                             items=[
                                 {"title": "Google Gemini (默认)", "value": "gemini"},
@@ -4038,16 +4060,18 @@ class JavOrganizer(_PluginBase):
                             "VCombobox",
                             "ai_model",
                             "AI 模型",
-                            md=4,
+                            md=6,
                             icon="mdi-chip",
                             autocomplete="off",
                             items=["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-4-argon", "deepseek-flash", "deepseek-chat"],
                         ),
+                    ),
+                    _row(
                         _field(
                             "VSelect",
                             "plot_translate_mode",
                             "简介翻译策略",
-                            md=4,
+                            md=12,
                             icon="mdi-text-box-outline",
                             items=[
                                 {"title": "跟随 AI 引擎精译（默认）", "value": "follow_ai"},
@@ -4057,7 +4081,18 @@ class JavOrganizer(_PluginBase):
                         ),
                     ),
                     _row(
-                        _field("VTextField", "ai_api_key", "AI API Key", md=6, icon="mdi-key-outline", type="password", autocomplete="new-password", placeholder="填写所选服务的 API Key"),
+                        _field(
+                            "VTextField",
+                            "ai_api_key",
+                            "AI API Key",
+                            md=6,
+                            icon="mdi-key-outline",
+                            type="password",
+                            autocomplete="new-password",
+                            placeholder="填写所选服务的 API Key",
+                            hint="用于连接所选 AI 翻译服务，将安全保存于插件配置",
+                            persistentHint=True,
+                        ),
                         _field(
                             "VTextField",
                             "ai_base_url",
@@ -4087,9 +4122,11 @@ class JavOrganizer(_PluginBase):
                 "海报角标、字体与实时预览",
                 [
                     _row(
-                        _switch_tile("watermark_enabled", "启用封面角标", "mdi-watermark", md=4),
-                        _switch_tile("watermark_thumb", "缩略图同步打标", "mdi-image-frame", md=4),
-                        _switch_tile("watermark_crack_model", "区分破解模型(LTX等)", "mdi-label-outline", md=4),
+                        _switch_tile("watermark_enabled", "启用封面角标", "mdi-watermark", md=6),
+                        _switch_tile("watermark_thumb", "缩略图同步打标", "mdi-image-frame", md=6),
+                    ),
+                    _row(
+                        _switch_tile("watermark_crack_model", "区分破解模型(LTX等)", "mdi-label-outline", md=6),
                     ),
                     _row(
                         _field("VSelect", "watermark_style", "水印风格", md=6, icon="mdi-palette-swatch-outline", items=[{"title": s["title"], "value": s["id"]} for s in WATERMARK_STYLES]),
@@ -4108,7 +4145,16 @@ class JavOrganizer(_PluginBase):
                         ),
                     ),
                     _row(
-                        _field("VSelect", "watermark_font", "角标字体", md=6, icon="mdi-format-font", items=[{"title": f["title"], "value": f["id"]} for f in WATERMARK_FONTS]),
+                        _field(
+                            "VSelect",
+                            "watermark_font",
+                            "角标字体",
+                            md=6,
+                            icon="mdi-format-font",
+                            items=[{"title": f["title"], "value": f["id"]} for f in WATERMARK_FONTS],
+                            hint="选择内置角标字体方案，默认使用思源黑体",
+                            persistentHint=True,
+                        ),
                         _field(
                             "VCombobox",
                             "watermark_custom_font",
@@ -4130,12 +4176,14 @@ class JavOrganizer(_PluginBase):
                 "4 级中文字幕自动同步",
                 [
                     _row(
-                        _switch_tile("sub_enabled", "同步下载中文字幕", "mdi-subtitles-outline", md=4),
-                        _switch_tile("sub_thunder", "迅雷 CID/番号字幕", "mdi-flash-outline", md=4),
-                        _switch_tile("sub_subtitlecat", "SubtitleCat 字幕", "mdi-closed-caption-outline", md=4),
+                        _switch_tile("sub_enabled", "同步下载中文字幕", "mdi-subtitles-outline", md=6),
+                        _switch_tile("sub_thunder", "迅雷 CID/番号字幕", "mdi-flash-outline", md=6),
                     ),
                     _row(
+                        _switch_tile("sub_subtitlecat", "SubtitleCat 字幕", "mdi-closed-caption-outline", md=6),
                         _switch_tile("sub_translate_foreign", "AI 翻译外语字幕", "mdi-translate", md=6),
+                    ),
+                    _row(
                         _switch_tile("sub_auto_badge", "字幕命中自动加「中字」标", "mdi-bookmark-check-outline", md=6),
                     ),
                     _row(
@@ -4169,6 +4217,8 @@ class JavOrganizer(_PluginBase):
                 [
                     _row(
                         _switch_tile("emby_refresh_enabled", "自动刷新 Emby 与女优头像", "mdi-television-play", md=6),
+                    ),
+                    _row(
                         _field("VTextField", "emby_refresh_delay", "刷新延迟(秒)", md=6, icon="mdi-timer-cog-outline", type="number"),
                     ),
                 ],
@@ -4190,10 +4240,12 @@ class JavOrganizer(_PluginBase):
                         _switch_tile("mteam_only_chinese", "仅限中字标签/标题", "mdi-ideogram-cjk-variant", md=6),
                     ),
                     _row(
-                        _field("VTextField", "mteam_keyword", "搜索关键词", md=3, icon="mdi-magnify", placeholder="LTX"),
-                        _field("VTextField", "mteam_min_seeders", "最少做种数", md=3, icon="mdi-account-multiple-outline", type="number"),
-                        _field("VTextField", "mteam_max_pages", "每次最多翻页", md=3, icon="mdi-book-open-page-variant-outline", type="number"),
-                        _field("VTextField", "mteam_interval", "轮询间隔(分钟)", md=3, icon="mdi-clock-outline", type="number"),
+                        _field("VTextField", "mteam_keyword", "搜索关键词", md=6, icon="mdi-magnify", placeholder="LTX"),
+                        _field("VTextField", "mteam_min_seeders", "最少做种数", md=6, icon="mdi-account-multiple-outline", type="number"),
+                    ),
+                    _row(
+                        _field("VTextField", "mteam_max_pages", "每次最多翻页", md=6, icon="mdi-book-open-page-variant-outline", type="number"),
+                        _field("VTextField", "mteam_interval", "轮询间隔(分钟)", md=6, icon="mdi-clock-outline", type="number"),
                     ),
                 ],
             ),
@@ -4201,13 +4253,17 @@ class JavOrganizer(_PluginBase):
                 "并发限流、空间保护与自动删种",
                 [
                     _row(
-                        _field("VTextField", "mteam_max_active", "qB 最大同时下载数", md=3, icon="mdi-tray-arrow-down", type="number"),
-                        _field("VTextField", "mteam_batch_limit", "单轮最多推送部数", md=3, icon="mdi-counter", type="number"),
-                        _field("VTextField", "mteam_max_size_gb", "单部体积上限(GB)", md=3, icon="mdi-file-chart-outline", type="number", hint="填 0 表示不限制体积", persistentHint=True),
-                        _field("VTextField", "mteam_min_free_gb", "/pt 最低剩余空间(GB)", md=3, icon="mdi-harddisk", type="number"),
+                        _field("VTextField", "mteam_max_active", "qB 最大同时下载数", md=6, icon="mdi-tray-arrow-down", type="number"),
+                        _field("VTextField", "mteam_batch_limit", "单轮最多推送部数", md=6, icon="mdi-counter", type="number"),
+                    ),
+                    _row(
+                        _field("VTextField", "mteam_max_size_gb", "单部体积上限(GB)", md=6, icon="mdi-file-chart-outline", type="number", hint="填 0 表示不限制体积", persistentHint=True),
+                        _field("VTextField", "mteam_min_free_gb", "/pt 最低剩余空间(GB)", md=6, icon="mdi-harddisk", type="number", hint="低于该阈值时暂停从 M-Team 推送新任务", persistentHint=True),
                     ),
                     _row(
                         _switch_tile("qb_auto_delete_enabled", "整理完成后自动清理单文件种子", "mdi-delete-clock-outline", md=6),
+                    ),
+                    _row(
                         _field("VTextField", "qb_auto_delete_delay", "延迟删种(分钟)", md=6, icon="mdi-timer-sand", type="number"),
                     ),
                 ],
@@ -4225,18 +4281,20 @@ class JavOrganizer(_PluginBase):
                             "VTextarea",
                             "manual_rescrape_dir",
                             "待重刮的 115 目录",
-                            md=8,
+                            md=12,
                             icon="mdi-folder-refresh-outline",
                             rows=2,
                             placeholder="/MP下载/岛国动作片/...",
                             hint="支持单个影片目录或父目录批量（一行一个）",
                             persistentHint=True,
                         ),
+                    ),
+                    _row(
                         _field(
                             "VTextField",
                             "manual_rescrape_number",
                             "强制指定番号（可选）",
-                            md=4,
+                            md=12,
                             icon="mdi-identifier",
                             placeholder="留空自动识别，如 ABF-399",
                             hint="仅单目录无法自动识别时填写",
@@ -4244,9 +4302,11 @@ class JavOrganizer(_PluginBase):
                         ),
                     ),
                     _row(
-                        _switch_tile("manual_rescrape_refresh_artwork", "重下封面并重绘角标", "mdi-image-edit-outline", md=4),
-                        _switch_tile("manual_rescrape_sync_emby", "同步刷新 Emby 与头像", "mdi-television-classic", md=4),
-                        _switch_tile("manual_rescrape_run_once", "保存后立即执行手动重刮", "mdi-play-outline", md=4),
+                        _switch_tile("manual_rescrape_refresh_artwork", "重下封面并重绘角标", "mdi-image-edit-outline", md=6),
+                        _switch_tile("manual_rescrape_sync_emby", "同步刷新 Emby 与头像", "mdi-television-classic", md=6),
+                    ),
+                    _row(
+                        _switch_tile("manual_rescrape_run_once", "保存后立即执行手动重刮", "mdi-play-outline", md=6),
                     ),
                 ],
             ),
@@ -4266,12 +4326,14 @@ class JavOrganizer(_PluginBase):
                         ),
                     ),
                     _row(
-                        _switch_tile("batch_retranslate_rescrape_missing", "缺简介时尝试补刮", "mdi-text-search-variant", md=4),
-                        _switch_tile("batch_retranslate_upload_115", "同步覆盖 115 NFO", "mdi-cloud-upload-outline", md=4),
-                        _switch_tile("batch_retranslate_sync_emby", "同步更新 Emby 元数据", "mdi-television-guide", md=4),
+                        _switch_tile("batch_retranslate_rescrape_missing", "缺简介时尝试补刮", "mdi-text-search-variant", md=6),
+                        _switch_tile("batch_retranslate_upload_115", "同步覆盖 115 NFO", "mdi-cloud-upload-outline", md=6),
                     ),
                     _row(
+                        _switch_tile("batch_retranslate_sync_emby", "同步更新 Emby 元数据", "mdi-television-guide", md=6),
                         _switch_tile("batch_retranslate_reset_checkpoint", "清空断点从头重译", "mdi-restart", md=6),
+                    ),
+                    _row(
                         _switch_tile("batch_retranslate_run_once", "保存后立即启动批量重译", "mdi-auto-fix", md=6),
                     ),
                 ],

@@ -996,7 +996,7 @@ class TestNfoAndTranslator(unittest.TestCase):
             plugin._batch_retranslate_status = {"running": False}
             plugin._init_history_db()
 
-            self.assertEqual(plugin.plugin_version, "1.4.2")
+            self.assertEqual(plugin.plugin_version, "1.4.3")
             self.assertEqual(
                 plugin.plugin_icon,
                 "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png",
@@ -1031,6 +1031,63 @@ class TestNfoAndTranslator(unittest.TestCase):
             self.assertIn("ED2K 月度报表", page_json)
             self.assertIn("累计成功整理", page_json)
             self.assertIn("批量 AI 重译", page_json)
+
+    def test_v143_all_switch_tiles_uniform_2col_equal_height(self):
+        from javorganizer import JavOrganizer
+
+        with tempfile.TemporaryDirectory() as td:
+            plugin = object.__new__(JavOrganizer)
+            plugin._config = {}
+            plugin._data_dir = Path(td)
+            plugin._history_db = Path(td) / "history.db"
+            plugin._batch_retranslate_status = {"running": False}
+            plugin._init_history_db()
+            plugin._fetch_u115_dir_options = lambda: ["/MP下载/岛国动作片", "/最近接收"]
+            plugin._fetch_qb_downloader_options = lambda: [{"title": "qB (默认)", "value": "qb"}]
+            form_items, _ = plugin.get_form()
+
+        def walk(node, parent_col=None, current_row=None):
+            if isinstance(node, list):
+                for child in node:
+                    yield from walk(child, parent_col, current_row)
+                return
+            if not isinstance(node, dict):
+                return
+            comp = node.get("component")
+            next_row = node if comp == "VRow" else current_row
+            next_col = node if comp == "VCol" else parent_col
+            if comp in ("VSwitch", "VTextField", "VSelect", "VCombobox", "VTextarea"):
+                yield comp, node, next_col, next_row
+            for key in ("content",):
+                if key in node:
+                    yield from walk(node[key], next_col, next_row)
+
+        def find_tile_div(col_node):
+            for child in col_node.get("content", []):
+                if isinstance(child, dict) and child.get("component") == "div":
+                    return child
+            return None
+
+        items = list(walk(form_items))
+        switches = [x for x in items if x[0] == "VSwitch"]
+        inputs = [x for x in items if x[0] != "VSwitch"]
+        self.assertGreaterEqual(len(switches), 15)
+        for _, switch_node, col_node, row_node in switches:
+            self.assertIsNotNone(col_node, f"VSwitch missing enclosing VCol: {switch_node}")
+            self.assertIsNotNone(row_node, f"VSwitch missing enclosing VRow: {switch_node}")
+            col_props = col_node.get("props", {})
+            row_props = row_node.get("props", {})
+            self.assertEqual(col_props.get("md"), 6, f"Switch VCol must be md=6: {col_props}")
+            self.assertIn("d-flex", col_props.get("class", ""), f"Switch VCol must include d-flex: {col_props}")
+            self.assertEqual(row_props.get("align"), "stretch", f"Switch VRow must stretch: {row_props}")
+            tile_div = find_tile_div(col_node)
+            self.assertIsNotNone(tile_div, "Switch VCol must wrap a tile div")
+            style = tile_div.get("props", {}).get("style", "")
+            self.assertIn("height: 100%", style, f"Switch tile must have height: 100%: {style}")
+            self.assertIn("width: 100%", style, f"Switch tile must have width: 100%: {style}")
+        for comp, node, col_node, _ in inputs:
+            col_props = (col_node or {}).get("props", {})
+            self.assertNotIn(col_props.get("md"), (3, 4), f"Narrow md=3/4 input found: {comp} {node.get('props', {}).get('model')}")
 
     def test_unified_suffix_folder_and_post_sub_upgrade(self):
         p_abf = parse_file("/云下载/ABF-403-LTX.mp4")
