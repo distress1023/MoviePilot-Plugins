@@ -52,14 +52,9 @@ def table(headers, rows, *, label):
 def state_of(row, today=None):
     if not row or (today and row.get('day') != today):return 'pending','今日待执行' if today else '尚未执行'
     if not row.get('logged_in'):
-        if row.get('dian_error') == 'NoCookieCloudSession':
-            return 'failed','未找到可用 Cookie'
         if any(item.get('status') in ('uid_mismatch', 'AccountMismatch') for item in row.get('attempts', [])):
             return 'failed','UID 不一致'
         return 'failed','登录未通过'
-    if row.get('site_id') == 'dian115':
-        if row.get('reward_confirmed'):return 'success','签到与所选任务已确认'
-        return 'unconfirmed','已登录 · 签到或转盘待完成'
     if row.get('checkin_status')=='failed':
         recognition=row.get('checkin_recognition') or {}
         if recognition and not row.get('checkin_captcha_submissions'):
@@ -108,7 +103,7 @@ def source_cards(sources):
         site_cookies = source.get('site_cookies') or {}
         if site_cookies:
             labels = []
-            for site_id, name in (('chiphell', 'Chiphell'), ('dian115', '颠影')):
+            for site_id, name in (('chiphell', 'Chiphell'),):
                 status = site_cookies.get(site_id) or {}
                 labels.append('{}：{}（{} 条）'.format(
                     name, ('找到登录 Cookie，待站点核验' if status.get('complete')
@@ -206,20 +201,18 @@ def form(plugin):
             node('VExpansionPanelTitle', text='检查时间与网络 · 进阶设置'),
             node('VExpansionPanelText', content=[node('VRow', content=[
                 col(field(site_id + '_cron', '定时检查周期（北京时间）',
-                          hint=spec['cron'] + ' 表示每天 ' + {'sehuatang':'09:43、21:43','chiphell':'09:37、21:37','dian115':'09:17、21:17'}[site_id] + ' 检查。修改时需使用 Cron 表达式。')),
+                          hint=spec['cron'] + ' 表示每天 ' + {'sehuatang':'09:43、21:43','chiphell':'09:37、21:37'}[site_id] + ' 检查。修改时需使用 Cron 表达式。')),
                 col(switch(site_id + '_proxy', '通过 MoviePilot 的代理访问',
                            '代理地址沿用 MP 系统设置。色花堂的验证码签到需要可用代理。' if site_id == 'sehuatang' else '开启后沿用 MP 系统代理；关闭时直接连接本站。')),
             ])]),
         ], value=site_id)], style='margin-top:12px;')
 
     defaults = {'enabled': False, 'enabled_sites': list(core.SITES), 'notify': False,
-                'mac_key': '', 'mac_password': '', 'sehuatang_checkin': False, 'dian115_wheel': False,
-                'dian115_signin_mode': 'normal',
+                'mac_key': '', 'mac_password': '', 'sehuatang_checkin': False,
                 'sehuatang_manual_id': '', 'sehuatang_manual_name': '',
                 'sehuatang_manual_uid': '', 'sehuatang_manual_cookie': '',
                 'chiphell_source_mode': 'mp', 'chiphell_manual_uid': '',
-                'chiphell_manual_cookie': '', 'dian115_source_mode': 'mp',
-                'dian115_manual_uid': '', 'dian115_manual_cookie': ''}
+                'chiphell_manual_cookie': ''}
     uids = getattr(plugin, '_uids', {})
     sehuatang_accounts = getattr(plugin, '_sehuatang_accounts', [])
     manual_status = plugin.get_data('manual_account_update_status_v1') or {}
@@ -343,22 +336,8 @@ def form(plugin):
         node('p', text='窗口内每天最多 5 轮，失败后随机等待 60–120 分钟；确认奖励到账后停止当天检查。页面没有独立的验证码签到开关。', style=MUTED),
         schedule('chiphell'),
     ])
-    dian = section('4 · 颠影 MADREEL', '按所选模式签到，并按站点当天已完成次数补足转盘，最多 20 次。', [
-        node('VChip', text='已绑定 UID ' + uids['dian115'] if uids.get('dian115') else '尚未绑定 UID',
-             variant='tonal', size='small', style='margin-bottom:16px;'),
-        site_credential_panel('dian115', '从浏览器请求头复制；手动模式必须包含 portal_token。选择 MP 来源时 Cookie 可留空。'),
-        note('默认从 MP CookieCloud 读取；UID 可留空，首次访问 /api/portal/me 登录成功后自动识别并绑定。缺少 Cookie 或登录态失效时会即时同步一次 CookieCloud 后重试。也可切换为手动 Cookie。'),
-        node('VSelect', model='dian115_signin_mode', label='签到模式',
-             items=[{'title':'普通签到','value':'normal'},{'title':'幸运签到','value':'lucky'}],
-             variant='outlined', density='comfortable', **{'hide-details':True},
-             style='margin-top:12px;margin-bottom:20px;'),
-        node('p', text='幸运签到使用站点现有的幸运奖励规则；不另行假设中奖概率或保底奖励。', style=MUTED),
-        switch('dian115_wheel', '每日转盘补足 20 次', '每次消耗 5 积分，每天最多提交 20 次、消耗 100 积分。已有次数计入当天上限；余额不足、价格改变或提交结果不明时停止。'),
-        node('p', text='09:17 执行，21:17 补查。转盘未满 20 次且不是积分不足等明确停止状态时，10 分钟后自动重试，当天最多补跑 20 轮；每轮都会先重新读取站点次数。关闭转盘只执行所选模式签到。', style=MUTED),
-        schedule('dian115'),
-    ])
     channel_options = plugin.notification_channel_options()
-    notifications = section('5 · 结果通知', '色花堂合并同批多账号签到结果；Chiphell 和颠影发送各自登录、签到与奖励结果。', [
+    notifications = section('4 · 结果通知', '色花堂合并同批多账号签到结果；Chiphell 发送登录与每日奖励核验结果。', [
         switch('notify', '推送执行结果', '通过 MoviePilot 统一通知发送结果。'),
         node('VSelect', model='notification_channels', label='通知渠道（可多选）',
              items=channel_options, multiple=True, chips=True,
@@ -367,12 +346,12 @@ def form(plugin):
                 'no-data-text':'未读取到已启用的 MoviePilot 通知渠道'}),
         note('留空：按 MoviePilot 默认规则发送到所有允许「站点」消息的渠道；选中：仅发送到这些名称对应的渠道。为兼容旧版 MP，选择按渠道类型和名称保存；渠道改名后需重新选择。'),
         note('接收平台及「站点」消息开关仍在「MP 设定 → 通知」中管理。插件不会读取或显示渠道 Token。'),
-        note('这里选择的通知渠道对色花堂、Chiphell、颠影全部生效。色花堂定时批量执行时，同批成功账号合并为一条消息。'),
+        note('这里选择的通知渠道对色花堂与 Chiphell 全部生效。色花堂定时批量执行时，同批成功账号合并为一条消息。'),
         node('p', text='色花堂每天成功后发送一条签到结果，包含签到奖励、签到前后余额和核验依据。失败进入重试时，可能另有待重试提醒。', style=MUTED),
     ])
     defaults['notification_channels'] = list(
         getattr(plugin, '_notification_channel_ids', []))
-    return [node('VContainer', content=[basic, sehuatang, chiphell, dian, notifications],
+    return [node('VContainer', content=[basic, sehuatang, chiphell, notifications],
                  fluid=True, style='padding:4px 2px;max-width:100%;')], defaults
 
 
@@ -533,9 +512,6 @@ def page(plugin):
                     badge('曾登录，最近未通过' if row['logged_in'] and row['latest_failed'] else '登录成功' if row['logged_in'] else '登录未通过','failed' if row['latest_failed'] else st),
                     badge(row['reward_status'],'success' if st=='success' else 'pending'),button('查看当天',base_params(view,section='runs',day=row['day'],page=1,status='all',record_id=''))])
             headers=['日期','总积分',spec['currency'],'登录','登录奖励','']
-            if item['id']=='dian115':
-                headers=['日期','积分余额','登录','签到与转盘','']
-                for rendered_row in rendered:rendered_row.pop(1)
             if item['id']=='sehuatang':
                 headers.insert(-1,'签到奖励')
                 for rendered_row,day_row in zip(rendered,display):
@@ -548,7 +524,7 @@ def page(plugin):
                     label='已确认 +'+str(confirmed[-1]['checkin_reward_amount']) if confirmed else '已签到，金额待核验' if signed else '签到失败' if events else '尚无签到记录'
                     rendered_row.insert(-1,badge(label,'success' if confirmed else 'unconfirmed' if signed else 'failed' if events else 'pending'))
             children += [table(headers,rendered,label='每日积分变化'),pager(view,p,last,total),
-                node('p',text=('变化按相邻有效观测日计算；签到和转盘完成状态以站点返回为准。本次积分变化可能包含其他操作，不等同于转盘净收益。' if item['id']=='dian115' else '变化按相邻有效观测日计算；缺测日期不记作 0。余额变化可能包含其他操作，登录 +1 单独以站点奖励记录核验。'),style=MUTED)]
+                node('p',text='变化按相邻有效观测日计算；缺测日期不记作 0。余额变化可能包含其他操作，登录 +1 单独以站点奖励记录核验。',style=MUTED)]
         else:
             def when(row):
                 try:return core.stamp(row.get('checked_at'))
@@ -566,33 +542,12 @@ def page(plugin):
             if selected:
                 normal=core.normalise(selected);st,label=state_of(selected)
                 details=[node('div',content=[node('h3',text='执行详情',style='font-size:16px;margin:0;'),button('收起',base_params(view,record_id=''))],style='display:flex;justify-content:space-between;align-items:center;'),
-                         node('div',text=normal.get('checked_at',''),style=MUTED),badge(label,st),node('p',text='奖励核验：'+(('签到与所选任务已确认' if item['id']=='dian115' else '已确认 +1，'+(normal.get('reward_time') or '')) if selected.get('reward_confirmed') else '尚未取得当天奖励的完整证据'),style='font-size:13px;line-height:1.7;'),
+                         node('div',text=normal.get('checked_at',''),style=MUTED),badge(label,st),node('p',text='奖励核验：'+(('已确认 +1，'+(normal.get('reward_time') or '')) if selected.get('reward_confirmed') else '尚未取得当天奖励的完整证据'),style='font-size:13px;line-height:1.7;'),
                          node('p',text='执行路径：'+plugin._details(selected),style='font-size:13px;line-height:1.8;overflow-wrap:anywhere;')]
                 if item['id'] == 'chiphell' and not selected.get('reward_confirmed'):
                     reason = core.SITES['chiphell']['adapter'].REWARD_REASONS.get(selected.get('reward_reason'))
                     if reason:
                         details.append(node('p', text=reason + '；站内最近奖励时间：' + (normal.get('reward_time') or '未取得'), style=MUTED))
-                if item['id'] == 'dian115':
-                    details += [node('p', text='签到：'+('今日已确认' if selected.get('signin_confirmed') else '未确认')+
-                        '；转盘：'+str(selected.get('wheel_used','未知'))+'/'+str(selected.get('wheel_limit',20))+
-                        '；本轮完成：'+str(selected.get('wheel_completed_this_run',0))+' 次', style='font-size:13px;line-height:1.8;'),
-                        node('p', text='本轮积分：'+str(selected.get('points_before','未知'))+' → '+str(selected.get('points','未知'))+
-                        '；转盘状态：'+{'complete':'今日次数已完成','ready':'待执行','insufficient_points':'积分不足，已停止','price_changed':'价格变化，已停止','submission_uncertain':'上次提交结果不明，已停止','attempt_limit':'已达本地提交上限','invalid_status':'站点次数未通过核验'}.get(selected.get('wheel_status'),'未确认')+
-                        ('；只读核验，未提交签到或抽奖' if selected.get('read_only') else ''), style=MUTED)]
-                    if selected.get('dian_error'):
-                        details.append(node('p', text='未完成原因：'+selected['dian_error'], style=MUTED))
-                    if selected.get('dian_retry_status'):
-                        retry_text = ('今日补跑：{}/{} 轮；状态：{}'.format(
-                            selected.get('dian_retry_attempt', 0),
-                            selected.get('dian_retry_limit', 20),
-                            {'waiting':'等待 10 分钟后重试', 'running':'正在补跑',
-                             'done':'已完成', 'blocked':'今日停止',
-                             'exhausted':'已达补跑上限'}.get(
-                                 selected.get('dian_retry_status'), '未确认')))
-                        if selected.get('dian_next_retry_at'):
-                            retry_text += '；下次：' + selected['dian_next_retry_at']
-                        details.append(node('p', text=retry_text,
-                                            style=MUTED+'line-height:1.8;'))
                 if selected.get('checkin_status'):
                     label='已确认签到金钱 +'+str(selected.get('checkin_reward_amount')) if selected.get('checkin_reward_confirmed') else '站点显示已签到，新增奖励待核验' if selected.get('checkin_confirmed') else '签到失败：'+str(selected.get('checkin_failure_reason') or selected.get('checkin_error_type','未取得完整证据'))
                     details += [node('p',text='签到：'+label,style='font-size:13px;line-height:1.8;'),node('p',text='签到前后金钱：'+str(selected.get('checkin_money_before','—'))+' → '+str(selected.get('checkin_money_after','—'))+'；累计签到 '+str(selected.get('checkin_days','—'))+' 天；验证码：'+', '.join(selected.get('checkin_captcha_types') or []),style=MUTED)]

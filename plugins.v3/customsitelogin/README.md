@@ -1,6 +1,10 @@
 # 自定义网站自动登录
 
-MoviePilot V3 插件：管理色花堂多账号、Chiphell 每日奖励和颠影签到/转盘。
+MoviePilot V3 插件：管理色花堂多账号签到与 Chiphell 每日奖励核验。
+
+## v1.8.4
+
+- 移除颠影（MADREEL / dian115）签到与转盘模块及相关配置项，专注保留色花堂与 Chiphell。
 
 ## v1.8.3
 

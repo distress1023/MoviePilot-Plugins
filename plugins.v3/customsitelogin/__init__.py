@@ -14,7 +14,7 @@ from app.sdk.services import NotificationHelper
 from app.log import logger
 from app.runtime.settings import get_runtime_setting
 from app.foundation.crypto import CryptoJsUtils, HashUtils
-from . import accounts, core, ui, checkin, retry, dian115, notification
+from . import accounts, core, ui, checkin, retry, notification
 from fastapi import Body
 
 _LOCKS = {key: threading.Lock() for key in core.SITES}
@@ -25,7 +25,7 @@ _STATE_LOCK = threading.RLock()
 class CustomSiteLogin(_PluginBase):
     plugin_name = '自定义网站自动登录'
     plugin_desc = '集中管理自定义网站登录、每日奖励与分站点日志，支持 CookieCloud 和手动账号 Cookie。'
-    plugin_version = '1.8.3'
+    plugin_version = '1.8.4'
     plugin_author = 'Sunytshine'
     author_url = 'https://github.com/Sunytshine'
     plugin_icon = 'mdi-web-check'
@@ -45,7 +45,7 @@ class CustomSiteLogin(_PluginBase):
             manual_uid = str(config.pop('sehuatang_manual_uid', '') or '').strip()
             manual_cookie = str(config.pop('sehuatang_manual_cookie', '') or '').strip()
             site_credentials = {}
-            for site_id in ('chiphell', 'dian115'):
+            for site_id in ('chiphell',):
                 site_credentials[site_id] = {
                     'uid': str(config.pop(site_id + '_manual_uid', '') or '').strip(),
                     'cookie': str(config.pop(site_id + '_manual_cookie', '') or '').strip(),
@@ -137,13 +137,9 @@ class CustomSiteLogin(_PluginBase):
             self._notification_channel_ids = notification.selected_ids(
                 config.get('notification_channels', []))
             self._checkin_enabled = bool(config.get('sehuatang_checkin', False))
-            self._dian_wheel = bool(config.get('dian115_wheel', False))
-            self._dian_signin_mode = config.get('dian115_signin_mode', 'normal')
-            if self._dian_signin_mode not in ('normal', 'lucky'):
-                raise ValueError('颠影签到模式必须为普通或幸运')
             self._source_modes = {
                 key: config.get(key + '_source_mode', 'mp')
-                for key in ('chiphell', 'dian115')
+                for key in ('chiphell',)
             }
             if any(value not in ('mp', 'manual') for value in self._source_modes.values()):
                 raise ValueError('登录来源必须为 MP CookieCloud 或手动 Cookie')
@@ -307,7 +303,7 @@ class CustomSiteLogin(_PluginBase):
                 core.SITES[site_id]['name'], '找到可用登录态' if candidates else '未找到可用登录态'))
             status = {'attempted': True, 'found': bool(candidates), 'kind': 'remote'}
             if not candidates:
-                status['reason'] = ('chiphell_cloud_missing_auth' if site_id == 'chiphell' else 'dian_missing_portal_token') if downloaded else 'cloud_download_empty'
+                status['reason'] = 'chiphell_cloud_missing_auth' if downloaded else 'cloud_download_empty'
             return candidates, status
         except Exception as exc:
             logger.warning('自定义网站自动登录 [{}]：MP CookieCloud 即时同步未完成 {}'.format(
@@ -534,7 +530,7 @@ class CustomSiteLogin(_PluginBase):
         self._write_private(data)
 
     def _apply_site_credential(self, site_id, uid, cookie, mode):
-        if site_id not in ('chiphell', 'dian115'):
+        if site_id not in ('chiphell',):
             raise ValueError('不支持的手动登录站点')
         if mode not in ('mp', 'manual'):
             raise ValueError('登录来源必须为 MP CookieCloud 或手动 Cookie')
@@ -568,7 +564,7 @@ class CustomSiteLogin(_PluginBase):
     def _bind_discovered_uid(self, site_id, uid):
         """Persist an identity proven by the authenticated site response."""
         uid = str(uid or '').strip()
-        if site_id not in ('chiphell', 'dian115') or not uid.isdigit() or uid == '0':
+        if site_id not in ('chiphell',) or not uid.isdigit() or uid == '0':
             raise ValueError('site did not return a valid UID')
         current = self._uids.get(site_id)
         if current:
@@ -918,8 +914,6 @@ class CustomSiteLogin(_PluginBase):
     def run_site(self, site_id: str, verify_only=False):
         if site_id not in core.SITES:
             return {'success': False, 'message': '未知站点'}
-        if site_id == 'dian115':
-            return self._run_dian115(verify_only=verify_only)
         with _STATE_LOCK:
             if not self._enabled or site_id not in self._sites:
                 return {'success': False, 'message': '插件或站点未启用'}
@@ -1037,173 +1031,8 @@ class CustomSiteLogin(_PluginBase):
         finally:
             lock.release()
 
-    def _run_dian115(self, verify_only=False):
-        with _STATE_LOCK:
-            if not self._enabled or 'dian115' not in self._sites:
-                return {'success': False, 'message': '颠影未启用'}
-            generation = self._generation
-        lock = _LOCKS['dian115']
-        if not lock.acquire(blocking=False):
-            return {'success': False, 'message': '颠影已有任务正在执行'}
-        cancelled = lambda: not self._enabled or self._generation != generation
-        try:
-            uid, specs = self._source_specs('dian115')
-            old = self.get_data('dian115_success_v1') or {}
-            complete = (core.done_today(old, self._now(), uid) and old.get('signin_confirmed')
-                        and (not self._dian_wheel or old.get('wheel_used', 0) >= 20))
-            if complete and not verify_only:
-                state = dian115.update_retry_state(
-                    self.get_data('dian115_retry_v1') or {}, old,
-                    self._now(), uid)
-                self.save_data('dian115_retry_v1', state)
-                self._notify_dian115(dict(old, read_only=False))
-                return {'success': True, 'data': {'site_id':'dian115', 'skipped':True,
-                                                'message':'今日签到与所选任务已完成'}}
-            candidates, errors = self._load_site_candidates('dian115', specs, self._now())
-            refresh_status = {'attempted': False, 'found': False}
-            proxy = get_runtime_setting('PROXY_HOST') if self._proxies['dian115'] else None
-            if self._proxies['dian115'] and not proxy:
-                raise ValueError('configured proxy missing')
-            result = None
-            attempts = []
-            seen = set()
 
-            def attempt(rows):
-                nonlocal result
-                for candidate in core.distinct_dian_candidates(rows, seen):
-                    if cancelled():
-                        raise InterruptedError('cancelled')
-                    result = dian115.run_worker(
-                        candidate, uid, proxy, should_stop=cancelled,
-                        read_only=verify_only, wheel=self._dian_wheel,
-                        signin_mode=self._dian_signin_mode)
-                    attempts.append({'source': candidate['label'],
-                                     'status': result.get('dian_error') or result.get('status', 'failed')})
-                    # Once logged in, the worker may already have submitted a task. Do not try another account.
-                    if result.get('logged_in'):
-                        break
 
-            attempt(candidates)
-            if (not (result and result.get('logged_in'))
-                    and self._source_modes.get('dian115') == 'mp' and not cancelled()):
-                fresh, refresh_status = self._refresh_cookiecloud_candidates('dian115', self._now())
-                before = len(attempts)
-                attempt(fresh)
-                if fresh and len(attempts) == before:
-                    refresh_status['reason'] = 'cloud_same_cookies'
-            if result is None:
-                result = dict(site_id='dian115', uid=uid, day=self._now().date().isoformat(),
-                    checked_at=self._now().isoformat(), logged_in=False, reward_confirmed=False,
-                    status='failed', dian_error='NoCookieCloudSession')
-            result.update(source_errors=errors, attempts=attempts,
-                          cookiecloud_refresh=refresh_status)
-            with _STATE_LOCK:
-                if cancelled():
-                    raise InterruptedError('cancelled')
-                if result.get('logged_in') and self._source_modes.get('dian115') == 'mp':
-                    self._bind_discovered_uid('dian115', result.get('uid'))
-                    uid = self._uids.get('dian115')
-                now = self._now()
-                state = dian115.update_retry_state(
-                    self.get_data('dian115_retry_v1') or {}, result, now, uid)
-                self.save_data('dian115_retry_v1', state)
-                result.update(dian_retry_attempt=state.get('attempts', 0),
-                              dian_retry_limit=dian115.RETRY_LIMIT,
-                              dian_retry_status=state.get('status'),
-                              dian_next_retry_at=state.get('next_retry_at'),
-                              dian_retry_reason=state.get('last_reason'))
-                self._record('dian115', result, now)
-                if not verify_only:
-                    self._notify_dian115(result)
-            logger.info('自定义网站自动登录 [颠影]：' + self._result_text(result) +
-                '；转盘=' + str(result.get('wheel_used','未知')) + '/20；积分=' + str(result.get('points','未知')))
-            return {'success':bool(result.get('reward_confirmed')), 'data':core.normalise(result)}
-        except Exception as exc:
-            with _STATE_LOCK:
-                if not cancelled() and not verify_only:
-                    now = self._now()
-                    uid = self._uids.get('dian115')
-                    failed = {
-                        'site_id': 'dian115', 'uid': uid,
-                        'day': now.date().isoformat(),
-                        'checked_at': now.isoformat(), 'logged_in': False,
-                        'reward_confirmed': False, 'status': 'failed',
-                        'dian_error': ('PageUnavailable' if isinstance(exc, TimeoutError)
-                                       else type(exc).__name__),
-                    }
-                    state = dian115.update_retry_state(
-                        self.get_data('dian115_retry_v1') or {}, failed,
-                        now, uid)
-                    self.save_data('dian115_retry_v1', state)
-                    failed.update(dian_retry_attempt=state.get('attempts', 0),
-                                  dian_retry_limit=dian115.RETRY_LIMIT,
-                                  dian_retry_status=state.get('status'),
-                                  dian_next_retry_at=state.get('next_retry_at'))
-                    self._record('dian115', failed, now)
-            logger.warning('颠影任务未完成：' + type(exc).__name__)
-            return {'success':False, 'message':'颠影任务未完成：' + type(exc).__name__}
-        finally:
-            lock.release()
-
-    def _notify_dian115(self, result):
-        """One verified daily summary via MP; keep submission separate from delivery."""
-        uid = self._uids.get('dian115')
-        if not (self._enabled and self._notify and result.get('logged_in')
-                and not result.get('read_only') and result.get('uid') == uid
-                and result.get('day') == self._now().date().isoformat()):
-            return
-        complete = bool(result.get('reward_confirmed'))
-        key = 'dian115_notified_v1'
-        old = self.get_data(key) or {}
-        fingerprint = [bool(result.get('signin_confirmed')), result.get('wheel_used'),
-                       complete, result.get('dian_error')]
-        if old.get('day') == result['day'] and old.get('uid') == uid:
-            if old.get('complete') or old.get('fingerprint') == fingerprint or not complete:
-                return
-        history = [r for r in (self.get_data('dian115_history_v1') or [])
-                   if r.get('uid') == uid and r.get('day') == result['day']
-                   and r.get('logged_in') and not r.get('read_only')]
-        reward = result.get('signin_reward_amount')
-        if not isinstance(reward, int):
-            reward = next((r['signin_reward_amount'] for r in history
-                           if type(r.get('signin_reward_amount')) is int), None)
-        sign = ('已确认' + (f'，本轮 +{reward} 积分' if isinstance(reward, int) else '，今日已完成')) if result.get('signin_confirmed') else '未确认'
-        body = ['签到：' + sign,
-                '检查时间：' + (core.display_time(result.get('checked_at')) or '未知')]
-        if result.get('wheel_enabled'):
-            body.append('今日抽奖：{}/{} 次；本轮完成 {} 次'.format(result.get('wheel_used', '未知'),
-                result.get('wheel_limit', 20), result.get('wheel_completed_this_run', 0)))
-            if type(result.get('wheel_used')) is int:
-                body.append('今日抽奖消耗：{} 积分'.format(result['wheel_used'] * 5))
-            if type(result.get('wheel_award_today')) is int:
-                body.append('今日抽奖奖励：{} 积分'.format(result['wheel_award_today']))
-        before, after = result.get('points_before'), result.get('points')
-        baseline = next((r['points_before'] for r in history if type(r.get('points_before')) is int), None)
-        if baseline is not None:
-            before = baseline
-        change = f'（净变化 {after-before:+d}）' if type(before) is int and type(after) is int else ''
-        body.extend(['积分余额：{} → {}{}'.format(before if before is not None else '未知',
-                     after if after is not None else '未知', change),
-                     'Cookie 来源：' + str(result.get('source_label') or '未知')])
-        if not complete:
-            body.append('未完成原因：' + str(result.get('dian_error') or result.get('wheel_status') or '等待核验'))
-            if result.get('dian_next_retry_at'):
-                body.append('下次重试：' + str(result['dian_next_retry_at']) + '（10 分钟后）')
-        try:
-            title = '【颠影】签到与抽奖' + ('完成' if complete else '待处理')
-            event_key = 'customsitelogin:dian115:{}:{}:{}'.format(
-                uid, result['day'], 'complete' if complete else 'pending')
-            if not self._send_checkin_chat(title, '\n'.join(body), event_key=event_key):
-                return
-            self.save_data(key, {'day': result['day'], 'uid': uid, 'complete': complete,
-                'fingerprint': fingerprint, 'status': 'confirmed',
-                'submitted_at': core.display_time(self._now().isoformat()), 'reward_confirmed': complete})
-            logger.info('颠影签到抽奖汇总：已提交所选 MP 通知渠道')
-        except Exception as exc:
-            logger.warning('颠影通知提交失败，任务结果已保留：' + type(exc).__name__)
-
-    def verify_dian115(self):
-        return self.run_site('dian115', verify_only=True)
 
     def _finish_chiphell_attempt(self,budget,result):
         state=retry.finish_chiphell(budget,self._now(),result)
@@ -1324,31 +1153,9 @@ class CustomSiteLogin(_PluginBase):
             results['chiphell'] = self.retry_chiphell()
         if self._checkin_enabled and 'sehuatang' in self._sites:
             results['sehuatang'] = self.retry_sehuatang()
-        if 'dian115' in self._sites:
-            results['dian115'] = self.retry_dian115()
         return {'success': all(row.get('success') for row in results.values()),
                 'data': results}
 
-    def retry_dian115(self):
-        """Run one due 颠影 retry; the scheduler calls this once per minute."""
-        if not (self.get_state() and 'dian115' in self._sites):
-            return {'success': True, 'data': {'skipped': True, 'reason': 'disabled'}}
-        now = self._now()
-        uid = self._uids.get('dian115')
-        state = self.get_data('dian115_retry_v1') or {}
-        if (state.get('day') != now.date().isoformat()
-                or state.get('uid') != str(uid or '')
-                or state.get('status') not in ('waiting', 'running')):
-            return {'success': True, 'data': {
-                'skipped': True, 'reason': 'no_pending_retry'}}
-        decision = dian115.retry_due(state, now, uid)
-        if decision != 'ready':
-            return {'success': True, 'data': {
-                'skipped': True, 'reason': decision,
-                'next_retry_at': state.get('next_retry_at')}}
-        reserved = dian115.reserve_retry(state, now, uid)
-        self.save_data('dian115_retry_v1', reserved)
-        return self._run_dian115()
 
     def verify_sehuatang(self):
         return self.run_site('sehuatang', verify_only=True)
@@ -1606,7 +1413,7 @@ class CustomSiteLogin(_PluginBase):
             catchup_changed = True
         if catchup_changed:
             self.save_data('startup_catchup_v1', catchup)
-        if ('chiphell' in scheduled_sites or 'dian115' in self._sites
+        if ('chiphell' in scheduled_sites
                 or (self._checkin_enabled and 'sehuatang' in self._sites)):
             jobs.append({
                 'id': 'site_retry_checks',
@@ -1642,7 +1449,6 @@ class CustomSiteLogin(_PluginBase):
         return [{'path':'/accounts/sehuatang','endpoint':self.sehuatang_accounts,'methods':['GET'],'auth':'apikey','summary':'列出已配置的色花堂账号，不返回 CookieCloud 凭据'},
                 {'path':'/login/sehuatang/{account_id}','endpoint':self.login_sehuatang_account,'methods':['POST'],'auth':'apikey','summary':'核验指定色花堂账号登录与每日登录奖励，不提交验证码签到'},
                 {'path':'/status/sehuatang/{account_id}','endpoint':self.sehuatang_account_status,'methods':['GET'],'auth':'apikey','summary':'读取指定色花堂账号的独立登录历史'},
-                {'path':'/verify/dian115','endpoint':self.verify_dian115,'methods':['POST'],'auth':'apikey','summary':'只读核验颠影账号、签到和转盘次数，不消耗积分'},
                 {'path':'/retry/chiphell','endpoint':self.retry_chiphell,'methods':['POST'],'auth':'apikey','summary':'按持久冷却与5次上限检查 Chiphell 登录及奖励'},
                 {'path':'/retry/sehuatang','endpoint':self.retry_sehuatang,'methods':['POST'],'auth':'apikey','summary':'按持久冷却与5次上限检查待重试任务'},
                 {'path': '/verify/sehuatang', 'endpoint': self.verify_sehuatang, 'methods':['POST'], 'auth':'apikey', 'summary':'只读核验色花堂签到，禁止请求或提交验证码'},
@@ -1661,10 +1467,6 @@ class CustomSiteLogin(_PluginBase):
 
     @staticmethod
     def _result_text(row):
-        if row and row.get('site_id') == 'dian115':
-            if row.get('reward_confirmed'):
-                return '签到与所选任务已确认'
-            return '已登录，签到或转盘待完成' if row.get('logged_in') else '登录未确认'
         if row.get('reward_confirmed'):
             return '登录奖励已确认 +1'
         if row.get('logged_in'):
@@ -1701,7 +1503,7 @@ class CustomSiteLogin(_PluginBase):
                         if not isinstance(data, dict) or not isinstance(data.get('cookie_data'), dict):
                             raise ValueError('invalid upload')
                         site_cookies = {}
-                        for site_id in ('chiphell', 'dian115'):
+                        for site_id in ('chiphell',):
                             domains = core.SITES[site_id]['domains']
                             cookies = core.snapshot_cookies(data, self._now(), domains)
                             site_cookies[site_id] = {
@@ -1788,12 +1590,6 @@ class CustomSiteLogin(_PluginBase):
                   'cloud_download_empty': 'MoviePilot 未返回可用的 CookieCloud 数据',
                   'cloud_not_configured': 'MoviePilot CookieCloud 配置不完整，请核对 Key、加密密码和远程地址（如使用远程）',
                   'cloud_same_cookies': '即时同步未取得不同的本站登录凭据',
-                  'dian_no_cookies': '快照里没有未过期的颠影 Cookie',
-                  'dian_missing_portal_token': '未找到可用于颠影登录接口的 portal_token',
-                  'NoCookieCloudSession': '没有可用的颠影 Cookie，未执行签到',
-                  'LoginOrBrowserChallenge': '颠影未返回有效登录态（Cookie 过期或页面未通过核验）',
-                  'PageUnavailable': '颠影页面不可用，请检查网络或代理',
-                  'AccountMismatch': '颠影返回的 UID 与绑定账号不同，未提交任务',
                   'reward_page_unverified': '已登录，但积分/流水页面未显示可核对的账号',
                   'ReadTimeout': '读取超时', 'ConnectTimeout': '连接超时', 'ConnectionError': '连接失败',
                   'UnicodeDecodeError': 'CookieCloud 解密失败，请核对本机 KEY 与加密密码',
@@ -1804,8 +1600,6 @@ class CustomSiteLogin(_PluginBase):
                 return '站点返回 HTTP ' + code[5:]
             return labels.get(code, {'failed': '未通过', 'confirmed': '任务已确认'}.get(code, '站点请求未完成'))
         parts = [x.get('source', '') + '：' + describe(x.get('status')) for x in row.get('attempts', [])]
-        if row.get('dian_error') and not row.get('attempts'):
-            parts.append(describe(row['dian_error']))
         if row.get('error_type'):
             parts.append('检查未完成：' + labels.get(row['error_type'], '检查异常'))
         parts.extend(x.get('source', '') + '：' + labels.get(x.get('reason'), '来源暂不可用') for x in row.get('source_errors', []))

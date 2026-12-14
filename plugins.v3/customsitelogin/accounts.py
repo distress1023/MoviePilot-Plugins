@@ -178,7 +178,6 @@ def parse_site_cookie(value, site_id='sehuatang'):
             raise ValueError('invalid manual cookie')
         domains = {
             'sehuatang': '.sehuatang.org', 'chiphell': '.chiphell.com',
-            'dian115': 'm.dian115.com',
         }
         if site_id not in domains:
             raise ValueError('unknown manual cookie site')
@@ -191,8 +190,7 @@ def parse_site_cookie(value, site_id='sehuatang'):
         from .chiphell import has_auth_cookie
         complete = has_auth_cookie(cookies)
     else:
-        complete = ('portal_token' in names if site_id == 'dian115' else
-                    any(name.endswith('_auth') and name[:-5] + '_saltkey' in names for name in names))
+        complete = any(name.endswith('_auth') and name[:-5] + '_saltkey' in names for name in names)
     if not complete:
         raise ValueError('manual cookie lacks a complete login session')
     return cookies

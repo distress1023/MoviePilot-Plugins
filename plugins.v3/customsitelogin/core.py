@@ -4,12 +4,9 @@ import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import requests
-from . import chiphell, sehuatang, dian115
+from . import chiphell, sehuatang
 TZ = ZoneInfo('Asia/Shanghai')
 SITES = {
-    'dian115': {'name': '颠影 MADREEL', 'adapter': dian115, 'domains': dian115.DOMAINS,
-                'balance_field': 'points', 'currency': '积分', 'cron': '17 9,21 * * *', 'proxy': True,
-                'legacy': None},
     'chiphell': {'name': 'Chiphell', 'adapter': chiphell, 'domains': ('chiphell.com', 'www.chiphell.com'),
                  'balance_field': 'evil', 'currency': '邪恶指数', 'cron': '37 9,21 * * *', 'proxy': False,
                  'legacy': 'ChiphellAutoLogin'},
@@ -57,19 +54,8 @@ def snapshot_cookies(data, now, domains):
 def cookies_complete(cookies, domains):
     if domains == SITES['chiphell']['domains']:
         return chiphell.has_auth_cookie(cookies)
-    if domains == dian115.DOMAINS:
-        return any(dian115.is_portal_token(c) for c in cookies)
     names = {c['name'] for c in cookies}
     return any(n.endswith('_auth') and n[:-5] + '_saltkey' in names for n in names)
-
-
-def distinct_dian_candidates(rows, seen):
-    """Do not run the browser again for the same MADREEL login token."""
-    for row in rows:
-        token = frozenset(c['value'] for c in row['cookies'] if dian115.is_portal_token(c))
-        if token and token not in seen:
-            seen.add(token)
-            yield row
 
 
 def load_candidates(specs, cookie_root, decrypt, now, domains):
@@ -93,9 +79,6 @@ def load_candidates(specs, cookie_root, decrypt, now, domains):
             if not cookies_complete(cookies, domains):
                 if domains == SITES['chiphell']['domains']:
                     errors.append({'source': label, 'reason': 'chiphell_auth_missing' if cookies else 'chiphell_no_cookies'})
-                    continue
-                if domains == dian115.DOMAINS:
-                    errors.append({'source': label, 'reason': 'dian_missing_portal_token' if cookies else 'dian_no_cookies'})
                     continue
                 raise ValueError('missing complete login cookies')
             candidates.append({'label': label, 'updated_at': when.isoformat(), 'cookies': cookies})
@@ -338,7 +321,7 @@ def daily_history(history, site_id, expected_uid):
                'total': total, 'balance': balance, 'total_change': total_change,
                'balance_change': balance_change, 'previous_observed_day': old.get('day') if is_number(balance) else None,
                'previous_total_observed_day': old_total.get('day') if is_number(total) else None,
-               'reward_status': ('已确认签到与转盘' if site_id == 'dian115' else '已确认 +1') if confirmed else '未确认',
+               'reward_status': '已确认 +1' if confirmed else '未确认',
                'reward_time': confirmed[-1].get('reward_time') if confirmed else None,
                'attempts_count': len(entries), 'checked_at': latest.get('checked_at'),
                'observed_at': observed.get('checked_at'), 'latest': latest}
