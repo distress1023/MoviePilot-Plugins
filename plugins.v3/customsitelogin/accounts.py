@@ -232,9 +232,11 @@ def cookiecloud_candidates(downloaded, domains, site_id, now):
 
 def public_account(account):
     """Return account metadata without CookieCloud credentials."""
+    src_type = account['sources'][0].get('type', 'manual') if account.get('sources') else 'manual'
     return {
         'id': account['id'], 'name': account['name'],
         'expected_uid': account['expected_uid'],
         'enabled': account['enabled'], 'legacy': account['legacy'],
         'source_count': len(account['sources']),
+        'source_type': src_type,
     }

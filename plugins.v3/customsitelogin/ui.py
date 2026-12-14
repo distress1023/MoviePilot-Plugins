@@ -209,6 +209,7 @@ def form(plugin):
 
     defaults = {'enabled': False, 'enabled_sites': list(core.SITES), 'notify': False,
                 'mac_key': '', 'mac_password': '', 'sehuatang_checkin': False,
+                'sehuatang_manual_source': 'mp',
                 'sehuatang_manual_id': '', 'sehuatang_manual_name': '',
                 'sehuatang_manual_uid': '', 'sehuatang_manual_cookie': '',
                 'chiphell_source_mode': 'mp', 'chiphell_manual_uid': '',
@@ -226,32 +227,37 @@ def form(plugin):
         if not account.get('enabled') or account.get('legacy'):
             continue
         prefix = 'sehuatang_edit_' + account['id'] + '_'
+        src_type = account.get('source_type') or 'manual'
+        src_badge = 'MP CookieCloud' if src_type == 'mp' else '手动 Cookie'
         defaults.update({prefix + 'name': '', prefix + 'uid': '', prefix + 'cookie': '',
-                         prefix + 'delete': False, prefix + 'delete_confirm': ''})
+                         prefix + 'source': src_type, prefix + 'delete': False})
         account_panels.append(node('VExpansionPanel', content=[
             node('VExpansionPanelTitle', content=[
                 node('VChip', text='已绑定账号：' + account['name'] +
-                     '（UID ' + account['expected_uid'] + '）', variant='tonal', size='small'),
+                     '（UID ' + account['expected_uid'] + ' · ' + src_badge + '）', variant='tonal', size='small'),
                 node('span', text='编辑', style='margin-left:10px;color:rgb(var(--v-theme-primary));font-size:13px;font-weight:600;'),
             ], **{'hide-actions':True}, style='min-height:52px;'),
             node('VExpansionPanelText', content=[
-                note('只填写需要修改的项目，留空会保留现有值。出于安全考虑，原 Cookie 永不回显。'),
+                note('只填写需要修改的项目，留空会保留现有值。Cookie 永不回显。'),
+                node('VSelect', model=prefix + 'source', label='凭据来源',
+                     items=[{'title':'从 MoviePilot CookieCloud 读取','value':'mp'},
+                            {'title':'手动输入 Cookie','value':'manual'}],
+                     variant='outlined', density='comfortable', **{'hide-details':True},
+                     style='margin-bottom:16px;'),
                 node('VRow', content=[
                     col(field(prefix + 'name', '新的显示名称（可留空）', autocomplete='off',
                               hint='当前：' + account['name'])),
                     col(field(prefix + 'uid', '新的数字 UID（可留空）', autocomplete='off',
                               hint='当前：' + account['expected_uid'])),
                 ]),
-                col(field(prefix + 'cookie', '新的完整 Cookie（可留空）', type='password',
+                col(field(prefix + 'cookie', '新的完整 Cookie（MP 来源可留空）', type='password',
                           autocomplete='new-password',
-                          hint='Cookie 留空即继续使用已保存的值；填写后会覆盖旧 Cookie。')),
-                node('p', text='修改后点击插件设置页底部的“保存”。保存成功会自动执行一次登录核验；开启验证码签到时继续尝试签到。',
+                          hint='选择手动模式时填写会覆盖旧 Cookie，留空保持原值；选择 MP 来源无需填写。')),
+                node('p', text='修改后点击设置页底部的“保存”即可生效并自动执行一次核验。',
                      style=MUTED),
                 node('VDivider', style='margin:18px 0;'),
-                node('VCheckbox', model=prefix + 'delete', label='删除这个账号',
+                node('VCheckbox', model=prefix + 'delete', label='删除这个账号（勾选后点保存立即移除，历史记录保留）',
                      color='error', **{'hide-details':True}),
-                field(prefix + 'delete_confirm', '输入账号标识以确认删除：' + account['id'],
-                      autocomplete='off', hint='勾选删除后，必须准确填写上面的账号标识再保存。Cookie 会移除，历史记录暂时保留。'),
             ]),
         ]))
     account_editor = node(
@@ -301,28 +307,33 @@ def form(plugin):
     ])
     sehuatang = section('2 · 色花堂', '登录检查和验证码签到是两个步骤，奖励会分别核验。', [
         account_editor,
-        note('色花堂只使用手动 UID/Cookie，不读取 MP CookieCloud。多账号通过 /accounts、/login、/status API 分别核验。'),
+        manual_feedback,
+        note('色花堂支持 MP CookieCloud（默认推荐，只需填数字 UID 即可）和手动多账号 Cookie。保存后输入框会自动清空，上方出现「已绑定账号」标签即表示已保存成功。'),
         node('VExpansionPanels', content=[node('VExpansionPanel', content=[
-            node('VExpansionPanelTitle', text='手动添加或更新色花堂账号'),
+            node('VExpansionPanelTitle', text='添加或更新色花堂账号（支持 MP CookieCloud / 手动 Cookie）'),
             node('VExpansionPanelText', content=[
+                node('VSelect', model='sehuatang_manual_source', label='凭据来源',
+                     items=[{'title':'从 MoviePilot CookieCloud 读取（推荐，无需填 Cookie）','value':'mp'},
+                            {'title':'手动输入 Cookie（适合额外多账号）','value':'manual'}],
+                     variant='outlined', density='comfortable', **{'hide-details':True},
+                     style='margin-bottom:16px;'),
                 node('VRow', content=[
-                    col(field('sehuatang_manual_id', '账号标识', autocomplete='off',
-                              hint='例如 main、account_2；用于 API 路径，保存后不能包含中文或空格。')),
-                    col(field('sehuatang_manual_name', '显示名称', autocomplete='off',
+                    col(field('sehuatang_manual_uid', '数字 UID（必填）', autocomplete='off',
+                              hint='填写个人资料链接 uid= 后面的数字。')),
+                    col(field('sehuatang_manual_name', '显示名称（可留空）', autocomplete='off',
                               hint='例如 主账号；仅用于界面和日志标签。')),
                 ]),
                 node('VRow', content=[
-                    col(field('sehuatang_manual_uid', '数字 UID', autocomplete='off',
-                              hint='填写个人资料链接 uid= 后面的数字。')),
-                    col(field('sehuatang_manual_cookie', '完整 Cookie', type='password',
+                    col(field('sehuatang_manual_id', '账号标识（可留空自动生成）', autocomplete='off',
+                              hint='留空自动生成 mp 或 acc1；如填英文小写标识（如 main）可用于更新已有账号。')),
+                    col(field('sehuatang_manual_cookie', '完整 Cookie（MP 来源可留空）', type='password',
                               autocomplete='new-password',
-                              hint='从已登录浏览器复制 Cookie 请求头，例如 xxx_saltkey=...; xxx_auth=...')),
+                              hint='仅选择手动模式时必填，需包含 xxx_saltkey=...; xxx_auth=...')),
                 ]),
-                note('四项填写后保存即写入 /config/plugins/CustomSiteLogin/sources.json；Cookie 字段不会保存在普通插件配置，也不会回显。相同账号标识会安全更新。'),
-                manual_feedback,
+                note('保存后凭据写入 /config/plugins/CustomSiteLogin/sources.json，输入框自动清空不回显。'),
             ]),
         ], value='manual-account')], style='margin-bottom:16px;'),
-        note('① 登录检查：使用手动 Cookie 访问网站，核对账号与每日登录奖励。保存后会自动执行一次；开启下方签到开关时继续完成验证码签到。'),
+        note('① 登录检查：使用已选来源的 Cookie 访问网站，核对账号与每日登录奖励。保存后会自动执行一次；开启下方签到开关时继续完成验证码签到。'),
         switch('sehuatang_checkin', '开启验证码签到', '开启后，在登录检查通过时继续进入签到页，识别验证码、提交签到并核对金钱到账。关闭时仅检查登录与每日登录奖励。'),
         node('p', text='当天已签到就跳过提交。失败后随机等待 60–120 分钟，每天最多 5 轮；最终以账号一致、签到状态和奖励证据判断结果。', style=MUTED),
         note('余额示例：上次 116 → 登录后 117（每日登录 +1）→ 签到后 119（签到 +2）。通知中的签到前后余额为 117 → 119，实际奖励以站点为准。'),

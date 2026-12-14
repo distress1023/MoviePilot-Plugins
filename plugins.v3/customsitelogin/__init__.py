@@ -25,7 +25,7 @@ _STATE_LOCK = threading.RLock()
 class CustomSiteLogin(_PluginBase):
     plugin_name = '自定义网站自动登录'
     plugin_desc = '集中管理自定义网站登录、每日奖励与分站点日志，支持 CookieCloud 和手动账号 Cookie。'
-    plugin_version = '1.8.4'
+    plugin_version = '1.8.5'
     plugin_author = 'Sunytshine'
     author_url = 'https://github.com/Sunytshine'
     plugin_icon = 'mdi-web-check'
@@ -40,6 +40,7 @@ class CustomSiteLogin(_PluginBase):
             config = dict(config or {})
             mac_key = str(config.pop('mac_key', '') or '').strip()
             mac_password = config.pop('mac_password', '') or ''
+            manual_source = str(config.pop('sehuatang_manual_source', 'mp') or 'mp').strip().lower()
             manual_id = str(config.pop('sehuatang_manual_id', '') or '').strip()
             manual_name = str(config.pop('sehuatang_manual_name', '') or '').strip()
             manual_uid = str(config.pop('sehuatang_manual_uid', '') or '').strip()
@@ -55,7 +56,7 @@ class CustomSiteLogin(_PluginBase):
             for key in list(config):
                 matched = re.fullmatch(
                     r'sehuatang_edit_([a-z][a-z0-9_-]{0,31})_'
-                    r'(name|uid|cookie|delete|delete_confirm)', key)
+                    r'(name|uid|cookie|source|delete|delete_confirm)', key)
                 if not matched:
                     continue
                 account_edit_fields_present = True
@@ -73,11 +74,14 @@ class CustomSiteLogin(_PluginBase):
                     self.save_data('source_update_status_v1', {'success': False, 'message': str(exc), 'at': core.display_time(self._now().isoformat())})
             if manual_id or manual_name or manual_uid or manual_cookie:
                 try:
-                    self._apply_manual_account(manual_id, manual_name, manual_uid, manual_cookie)
+                    saved_id, saved_mode = self._apply_manual_account(
+                        manual_id, manual_name, manual_uid, manual_cookie, manual_source)
+                    mode_label = 'MP CookieCloud' if saved_mode == 'mp' else '手动 Cookie'
                     self.save_data('manual_account_update_status_v1', {
-                        'success': True, 'message': '色花堂手动账号已安全写入私密配置',
+                        'success': True,
+                        'message': f'色花堂账号 {saved_id}（{mode_label}）已安全写入私密配置',
                         'at': core.display_time(self._now().isoformat())})
-                    self._pending_save_runs.append(('sehuatang_account', manual_id.lower()))
+                    self._pending_save_runs.append(('sehuatang_account', saved_id))
                 except ValueError as exc:
                     self.save_data('manual_account_update_status_v1', {
                         'success': False, 'message': str(exc),
@@ -87,8 +91,6 @@ class CustomSiteLogin(_PluginBase):
                     continue
                 try:
                     if edit.get('delete'):
-                        if edit.get('delete_confirm') != account_id:
-                            raise ValueError('删除账号前必须准确填写账号标识：' + account_id)
                         self._delete_manual_account(account_id)
                         self.save_data('manual_account_update_status_v1', {
                             'success': True,
@@ -97,7 +99,7 @@ class CustomSiteLogin(_PluginBase):
                             'at': core.display_time(self._now().isoformat())})
                         continue
                     self._update_manual_account(
-                        account_id, edit.get('name'), edit.get('uid'), edit.get('cookie'))
+                        account_id, edit.get('name'), edit.get('uid'), edit.get('cookie'), edit.get('source'))
                     self.save_data('manual_account_update_status_v1', {
                         'success': True, 'message': '色花堂账号已更新；未填写的字段保持原值',
                         'at': core.display_time(self._now().isoformat())})
@@ -487,15 +489,18 @@ class CustomSiteLogin(_PluginBase):
             if temporary and temporary.exists():
                 temporary.unlink()
 
-    def _apply_manual_account(self, account_id, name, uid, cookie):
-        account_id = str(account_id or '').strip().lower()
+    def _apply_manual_account(self, account_id, name, uid, cookie, source_mode='mp'):
+        raw_id = str(account_id or '').strip()
+        name = str(name or '').strip()
         uid = str(uid or '').strip()
         cookie = str(cookie or '').strip()
-        if not accounts.ACCOUNT_ID.fullmatch(account_id):
-            raise ValueError('账号标识只能使用小写字母、数字、下划线或短横线，并以字母开头')
+        source_mode = str(source_mode or 'mp').strip().lower()
+        if source_mode not in ('mp', 'manual'):
+            source_mode = 'manual' if cookie else 'mp'
         if not uid.isdigit() or uid == '0':
             raise ValueError('请填写正确的色花堂数字 UID')
-        accounts.parse_manual_cookie(cookie)
+        if source_mode == 'manual':
+            accounts.parse_manual_cookie(cookie)
         try:
             private = self._private_path()
             data = json.loads(private.read_text()) if private.exists() else {}
@@ -507,13 +512,32 @@ class CustomSiteLogin(_PluginBase):
         configured = site.get('accounts')
         if not isinstance(configured, list):
             configured = []
+        existing_ids = {
+            str(item.get('id') or '').strip().lower()
+            for item in configured if isinstance(item, dict)
+        }
+        candidate_id = raw_id.lower()
+        if candidate_id and accounts.ACCOUNT_ID.fullmatch(candidate_id):
+            account_id = candidate_id
+        else:
+            if raw_id and not name:
+                name = raw_id
+            if source_mode == 'mp' and 'mp' not in existing_ids:
+                account_id = 'mp'
+            else:
+                idx = 1
+                while f'acc{idx}' in existing_ids:
+                    idx += 1
+                account_id = f'acc{idx}'
+        display_name = name or ('MP默认账号' if source_mode == 'mp' else account_id)
+        if source_mode == 'mp':
+            source_entry = {'type': 'mp', 'label': display_name + ' · MP CookieCloud'}
+        else:
+            source_entry = {'type': 'manual', 'label': display_name + ' 手动 Cookie', 'cookie': cookie}
         entry = {
-            'id': account_id, 'name': name or account_id,
+            'id': account_id, 'name': display_name,
             'expected_uid': uid, 'enabled': True,
-            'sources': [{
-                'type': 'manual', 'label': (name or account_id) + ' 手动 Cookie',
-                'cookie': cookie,
-            }],
+            'sources': [source_entry],
         }
         replaced = False
         updated = []
@@ -528,6 +552,7 @@ class CustomSiteLogin(_PluginBase):
         site['accounts'] = updated
         accounts.load_sehuatang_accounts(data)
         self._write_private(data)
+        return account_id, source_mode
 
     def _apply_site_credential(self, site_id, uid, cookie, mode):
         if site_id not in ('chiphell',):
@@ -581,8 +606,8 @@ class CustomSiteLogin(_PluginBase):
         logger.info(core.SITES[site_id]['name'] + '：已从登录成功的站点响应自动绑定 UID ' + uid)
         return True
 
-    def _update_manual_account(self, account_id, name='', uid='', cookie=''):
-        """Update one saved Sehuatang account without ever reading its Cookie into the UI."""
+    def _update_manual_account(self, account_id, name='', uid='', cookie='', source_mode=''):
+        """Update one saved Sehuatang account (MP CookieCloud or manual Cookie)."""
         account_id = str(account_id or '').strip().lower()
         if not accounts.ACCOUNT_ID.fullmatch(account_id):
             raise ValueError('账号标识格式错误')
@@ -594,22 +619,32 @@ class CustomSiteLogin(_PluginBase):
         current = next((item for item in catalog if item['id'] == account_id), None)
         if current is None:
             raise ValueError('要编辑的色花堂账号不存在')
-        if current.get('legacy') or len(current.get('sources') or []) != 1 \
-                or current['sources'][0].get('type') != 'manual':
-            raise ValueError('该账号不是手动 Cookie 账号，请重新添加')
+        if current.get('legacy') or len(current.get('sources') or []) != 1:
+            raise ValueError('该账号类型不支持直接编辑，请重新添加')
+        cur_src = current['sources'][0]
+        cur_type = cur_src.get('type')
+        if cur_type not in ('manual', 'mp'):
+            raise ValueError('该账号类型不支持直接编辑，请重新添加')
         new_name = str(name or '').strip() or current['name']
         new_uid = str(uid or '').strip() or current['expected_uid']
-        new_cookie = str(cookie or '').strip() or current['sources'][0]['cookie']
+        raw_cookie = str(cookie or '').strip()
+        target_mode = str(source_mode or '').strip().lower() or cur_type
+        if target_mode not in ('mp', 'manual'):
+            target_mode = cur_type
         if not new_uid.isdigit() or new_uid == '0':
             raise ValueError('请填写正确的色花堂数字 UID')
-        accounts.parse_manual_cookie(new_cookie)
+        if target_mode == 'mp':
+            source_entry = {'type': 'mp', 'label': new_name + ' · MP CookieCloud'}
+        else:
+            new_cookie = raw_cookie or cur_src.get('cookie', '')
+            if not new_cookie:
+                raise ValueError('切换为手动 Cookie 模式时必须填写完整 Cookie')
+            accounts.parse_manual_cookie(new_cookie)
+            source_entry = {'type': 'manual', 'label': new_name + ' 手动 Cookie', 'cookie': new_cookie}
         replacement = {
             'id': account_id, 'name': new_name, 'expected_uid': new_uid,
             'enabled': current['enabled'],
-            'sources': [{
-                'type': 'manual', 'label': new_name + ' 手动 Cookie',
-                'cookie': new_cookie,
-            }],
+            'sources': [source_entry],
         }
         site = data['sites']['sehuatang']
         configured = site.get('accounts') or []
@@ -702,8 +737,8 @@ class CustomSiteLogin(_PluginBase):
         if not account['enabled']:
             raise ValueError('Sehuatang account disabled')
         if account.get('legacy') or any(
-                source.get('type') != 'manual' for source in account['sources']):
-            raise ValueError('Sehuatang accounts require manual Cookie')
+                source.get('type') not in ('manual', 'mp') for source in account['sources']):
+            raise ValueError('Sehuatang accounts require MP CookieCloud or manual Cookie')
         specs = accounts.resolve_sources(
             account,
             mp_key=get_runtime_setting('COOKIECLOUD_KEY') or '',
