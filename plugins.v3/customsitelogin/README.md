@@ -2,6 +2,11 @@
 
 MoviePilot V3 插件：管理色花堂多账号签到与 Chiphell 每日奖励核验。
 
+## v1.8.6
+
+- 色花堂同时兼容 `sehuatang.org` 与 `sehuatang.net` 域名（含 CookieCloud 读取、登录核验与验证码签到）。
+- 修复保存其他站点设置时误触发已绑定色花堂账号来源校验的问题。
+
 ## v1.8.5
 
 - 色花堂恢复支持 MoviePilot CookieCloud 自动读取（默认推荐，仅需填写数字 UID），同时保留手动多账号 Cookie。

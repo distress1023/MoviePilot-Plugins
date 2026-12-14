@@ -58,7 +58,7 @@ def execute(payload):
         if now().date().isoformat()!=start_day:raise RuntimeError('Beijing day changed')
     def safe_page(page):
         check_deadline();u=urlsplit(page.url)
-        if u.scheme!='https' or u.hostname not in ('sehuatang.org','www.sehuatang.org'):raise ValueError('foreign origin')
+        if u.scheme!='https' or u.hostname not in ('sehuatang.org','www.sehuatang.org','sehuatang.net','www.sehuatang.net'):raise ValueError('foreign origin')
     def snapshot(page):
         safe_page(page);result=checkin.parse_snapshot(page.content(),uid)
         if not result['authenticated']:raise ValueError('account not verified')
@@ -84,7 +84,7 @@ def execute(payload):
         context.route('**/*',route)
         def response_observed(response):
             u=urlsplit(response.url);q=parse_qs(u.query)
-            if u.hostname not in ('sehuatang.org','www.sehuatang.org'):return
+            if u.hostname not in ('sehuatang.org','www.sehuatang.org','sehuatang.net','www.sehuatang.net'):return
             if not (q.get('mod')==['captcha'] or q.get('ac')==['sign_v2']):return
             if response.status!=200:
                 server_failure['reason']='验证码或签到接口 HTTP '+str(response.status)
@@ -99,7 +99,7 @@ def execute(payload):
         context.on('response',response_observed)
         cookies=[]
         for c in candidate['cookies']:
-            if (c.get('domain') or '').lstrip('.').lower() not in ('sehuatang.org','www.sehuatang.org'):continue
+            if (c.get('domain') or '').lstrip('.').lower() not in ('sehuatang.org','www.sehuatang.org','sehuatang.net','www.sehuatang.net'):continue
             cookie={k:c[k] for k in ('name','value','domain')};cookie.update(path=c.get('path') or '/',secure=bool(c.get('secure')),httpOnly=bool(c.get('httpOnly')))
             cookies.append(cookie)
         context.add_cookies(cookies);page=context.new_page();page.set_default_timeout(5000)

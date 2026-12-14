@@ -25,7 +25,7 @@ _STATE_LOCK = threading.RLock()
 class CustomSiteLogin(_PluginBase):
     plugin_name = '自定义网站自动登录'
     plugin_desc = '集中管理自定义网站登录、每日奖励与分站点日志，支持 CookieCloud 和手动账号 Cookie。'
-    plugin_version = '1.8.5'
+    plugin_version = '1.8.6'
     plugin_author = 'Sunytshine'
     author_url = 'https://github.com/Sunytshine'
     plugin_icon = 'mdi-web-check'

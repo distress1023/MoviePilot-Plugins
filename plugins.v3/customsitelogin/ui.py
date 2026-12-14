@@ -230,7 +230,7 @@ def form(plugin):
         src_type = account.get('source_type') or 'manual'
         src_badge = 'MP CookieCloud' if src_type == 'mp' else '手动 Cookie'
         defaults.update({prefix + 'name': '', prefix + 'uid': '', prefix + 'cookie': '',
-                         prefix + 'source': src_type, prefix + 'delete': False})
+                         prefix + 'source': '', prefix + 'delete': False})
         account_panels.append(node('VExpansionPanel', content=[
             node('VExpansionPanelTitle', content=[
                 node('VChip', text='已绑定账号：' + account['name'] +
@@ -239,8 +239,9 @@ def form(plugin):
             ], **{'hide-actions':True}, style='min-height:52px;'),
             node('VExpansionPanelText', content=[
                 note('只填写需要修改的项目，留空会保留现有值。Cookie 永不回显。'),
-                node('VSelect', model=prefix + 'source', label='凭据来源',
-                     items=[{'title':'从 MoviePilot CookieCloud 读取','value':'mp'},
+                node('VSelect', model=prefix + 'source', label='切换凭据来源（不改请保持默认）',
+                     items=[{'title':'保持当前来源不变（' + src_badge + '）','value':''},
+                            {'title':'从 MoviePilot CookieCloud 读取','value':'mp'},
                             {'title':'手动输入 Cookie','value':'manual'}],
                      variant='outlined', density='comfortable', **{'hide-details':True},
                      style='margin-bottom:16px;'),

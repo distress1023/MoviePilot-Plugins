@@ -10,8 +10,10 @@ PATHS = ('forum.php', 'home.php?mod=spacecp&ac=credit&op=base',
          'home.php?mod=spacecp&ac=credit&op=log&suboperation=creditrulelog')
 
 def origin_for_cookies(cookies):
-    for host in ('sehuatang.org', 'www.sehuatang.org'):
-        domains = {host, '.' + host, '.sehuatang.org'}
+    for host, root_dom in (
+            ('sehuatang.org', '.sehuatang.org'), ('www.sehuatang.org', '.sehuatang.org'),
+            ('sehuatang.net', '.sehuatang.net'), ('www.sehuatang.net', '.sehuatang.net')):
+        domains = {host, '.' + host, root_dom}
         names = {cookie['name'] for cookie in cookies if cookie['domain'].lower() in domains}
         if any(name.endswith('_auth') and name[:-5] + '_saltkey' in names for name in names):
             return 'https://' + host + '/'
@@ -47,7 +49,7 @@ def parse_page(body):
     for link in links:
         parsed = urlsplit(link.get('href'))
         query = parse_qs(parsed.query)
-        if parsed.hostname not in (None, 'sehuatang.org', 'www.sehuatang.org'):
+        if parsed.hostname not in (None, 'sehuatang.org', 'www.sehuatang.org', 'sehuatang.net', 'www.sehuatang.net'):
             continue
         if uid and query.get('mod') == ['space'] and query.get('uid') == [uid]:
             own_link = True

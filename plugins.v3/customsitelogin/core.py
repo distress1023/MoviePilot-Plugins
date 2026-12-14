@@ -10,7 +10,7 @@ SITES = {
     'chiphell': {'name': 'Chiphell', 'adapter': chiphell, 'domains': ('chiphell.com', 'www.chiphell.com'),
                  'balance_field': 'evil', 'currency': '邪恶指数', 'cron': '37 9,21 * * *', 'proxy': False,
                  'legacy': 'ChiphellAutoLogin'},
-    'sehuatang': {'name': '色花堂', 'adapter': sehuatang, 'domains': ('sehuatang.org', 'www.sehuatang.org'),
+    'sehuatang': {'name': '色花堂', 'adapter': sehuatang, 'domains': ('sehuatang.org', 'www.sehuatang.org', 'sehuatang.net', 'www.sehuatang.net'),
                   'balance_field': 'money', 'currency': '金钱', 'cron': '43 9,21 * * *', 'proxy': True,
                   'legacy': 'SehuatangAutoLogin'},
 }

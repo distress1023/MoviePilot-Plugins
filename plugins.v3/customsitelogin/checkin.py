@@ -21,7 +21,7 @@ def parse_snapshot(content, expected_uid):
     own=False
     for link in doc.xpath('//*[@id="um"]//a[@href]'):
         url=urlsplit(link.get('href'));q=parse_qs(url.query)
-        if url.hostname in (None,'sehuatang.org','www.sehuatang.org') and q.get('mod')==['space'] and q.get('uid')==[uid]:own=True
+        if url.hostname in (None,'sehuatang.org','www.sehuatang.org','sehuatang.net','www.sehuatang.net') and q.get('mod')==['space'] and q.get('uid')==[uid]:own=True
     authenticated=bool(uid==str(expected_uid) and own and doc.xpath('//a[contains(@href,"action=logout")]'))
     for node in doc.xpath('//script|//style|//template|//*[@hidden]|//*[contains(@style,"display:none") or contains(@style,"display: none")]'):
         if node.getparent() is not None:node.drop_tree()
@@ -76,7 +76,7 @@ def can_submit(snapshot,checkpoint,day,uid,*,now=None,permit=None):
 
 def allowed_request(url,method,*,read_only=False,authorised=False,counts=None):
     u=urlsplit(url);q=parse_qs(u.query)
-    if u.scheme!='https' or u.hostname not in ('sehuatang.org','www.sehuatang.org'):return False
+    if u.scheme!='https' or u.hostname not in ('sehuatang.org','www.sehuatang.org','sehuatang.net','www.sehuatang.net'):return False
     protected=q.get('mod')==['captcha'] or (u.path=='/plugin.php' and q.get('ac')==['sign_v2'])
     if protected and (read_only or not authorised):return False
     counts=counts or {}
