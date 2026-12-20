@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from typing import Any, Dict, Optional
 
 import requests
@@ -12,31 +13,6 @@ DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 )
-
-_AMATEUR_VENDOR_PREFIXES = {
-    "ARA": "261", "DCV": "277", "GANA": "200", "HOI": "420", "JAC": "390", "LUXU": "259",
-    "MAAN": "300", "MIUM": "300", "NTK": "300", "ORE": "230", "OREC": "230", "POW": "420",
-    "SIMM": "345",
-}
-
-
-def amateur_catalog_numbers(number: str) -> list[str]:
-    """Return source lookup candidates without changing the original number stored by the plugin."""
-    original = number.strip().upper()
-    match = re.fullmatch(r"(\d{3,4})?([A-Z]{2,6})-(\d{2,5})", original)
-    if not match:
-        return [original]
-    vendor, series, serial = match.groups()
-    known_vendor = _AMATEUR_VENDOR_PREFIXES.get(series)
-    candidates = [original]
-    if not vendor and known_vendor:
-        candidates.append(f"{known_vendor}{original}")
-    if (vendor or known_vendor) and len(serial) > 3 and serial.startswith("0"):
-        short_serial = serial.lstrip("0").zfill(3)
-        candidates.append(f"{vendor or ''}{series}-{short_serial}")
-        if not vendor and known_vendor:
-            candidates.append(f"{known_vendor}{series}-{short_serial}")
-    return candidates
 
 
 class HttpClient:
@@ -49,16 +25,32 @@ class HttpClient:
         use_mp_proxy: bool = True,
     ):
         self.timeout = timeout
-        self.session = requests.Session()
-        self.session.headers.update(
-            {
-                "User-Agent": DEFAULT_UA,
-                "Accept-Language": "zh-CN,zh;q=0.9,ja;q=0.8,en;q=0.7",
-            }
-        )
-        proxies = self._resolve_proxies(proxy, use_mp_proxy)
-        if proxies:
-            self.session.proxies.update(proxies)
+        self._proxies = self._resolve_proxies(proxy, use_mp_proxy)
+        self._local = threading.local()
+        self._session_override: Optional[requests.Session] = None
+
+    @property
+    def session(self) -> requests.Session:
+        """Return per-thread requests.Session (or explicit override if assigned)."""
+        if self._session_override is not None:
+            return self._session_override
+        sess = getattr(self._local, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            sess.headers.update(
+                {
+                    "User-Agent": DEFAULT_UA,
+                    "Accept-Language": "zh-CN,zh;q=0.9,ja;q=0.8,en;q=0.7",
+                }
+            )
+            if self._proxies:
+                sess.proxies.update(self._proxies)
+            self._local.session = sess
+        return sess
+
+    @session.setter
+    def session(self, value: Optional[requests.Session]) -> None:
+        self._session_override = value
 
     @staticmethod
     def _resolve_proxies(proxy: Optional[str], use_mp_proxy: bool) -> Optional[Dict[str, str]]:

@@ -13,10 +13,11 @@ from .parser import extract_number, is_video_file, parse_file
 from .subtitles import SUB_EXTS
 
 LIFE_HISTORY_URL = "https://life.115.com/api/1.0/web/1.0/life/life_list"
-PREFERRED_115_STORAGES = ("115网盘Plus", "u115")
 MIN_VIDEO_SIZE_BYTES = 50 * 1024 * 1024
+SKIPPED_NO_META_RETRY_SEC = 86400
 
 SYSTEM_JUNK_DIRS = {"@eadir", ".@__thumb", "#recycle", "__macosx"}
+JUNK_AD_DIRS = {"2048", "宣传文件", "广告", "推广", "广告文件", "最新地址", "网址", "福利"}
 SYSTEM_JUNK_FILES = {".ds_store", "thumbs.db", "desktop.ini"}
 PROTECTED_WATCH_DIRS = {"115bot", "download", "downloads", "temp", "tmp"}
 
@@ -32,10 +33,30 @@ _ARTWORK_PROTECTED_NAMES = {
 _ARTWORK_PROTECTED_SUFFIXES = (
     "-poster.jpg", "-fanart.jpg", "-thumb.jpg", "-landscape.jpg", "-clearart.png", "-disc.png",
 )
+_MANUAL_CLEANABLE_META_EXTS = {".nfo", ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".strm"}
+
+_JUNK_TRAD_TRANS = str.maketrans(
+    "區報網獲遊戲傳廣發佈樂門賭場訊載碼論壇資視頻檔點擊進開機請關閉連結寶館廳灣臺體愛後無號譽證服務歸來國陸畫",
+    "区报网获游戏传广发布乐门赌场讯载码论坛资视频档点击进开机请关闭连结宝馆厅湾台体爱后无号誉证服务归来国陆画",
+)
+
+
+def _normalize_junk_name(name: str) -> str:
+    """Strip all whitespace (incl. fullwidth spaces) and normalize Traditional Chinese."""
+    cleaned = re.sub(r"\s+", "", str(name or "").strip()).translate(_JUNK_TRAD_TRANS)
+    return cleaned.lower()
+
+
+_JUNK_DOMAIN_RE = re.compile(
+    r"(?:[a-z0-9-]+\.)+(?:com|net|org|cc|la|xyz|vip|me|tv|top|club|icu|buzz|info|pw|app|site|online)(?![a-z0-9])",
+    re.IGNORECASE,
+)
 JUNK_NAME_RE = re.compile(
-    r"(?:1024|社区|最新地址|免翻墙|发布器|bt合集|合集发布|98t|98堂|草榴|核基地|2048|"
-    r"宣传|推广|扫码|网址|地址发布|回家|防走失|av解说|美女荷官|澳门|葡京|威尼斯|"
-    r"彩票|棋牌|直播app|下载app|www\.[a-z0-9-]+\.[a-z]{2,})",
+    r"(?:1024|社区|最新地址|最新位址|位址获取|免翻墙|发布器|bt合集|合集发布|98t|98堂|草榴|核基地|2048|"
+    r"宣传|推广|扫码|网址|地址发布|回家|防走失|收藏不迷路|不迷路|av解说|美女荷官|澳门|葡京|威尼斯|"
+    r"彩票|棋牌|直播app|下载app|美少女直播|全网h直播|聚合全网|信誉保证|服务全球|最新情报|"
+    r"成人游戏|成人色情|18禁游戏|18禁成人|三国志h|斗罗大陆|小舞归来|纯精殿|宣传文件|免费看|在线观看|同城约炮|裸聊|"
+    r"www\.[a-z0-9-]+\.[a-z]{2,})",
     re.IGNORECASE,
 )
 
@@ -45,7 +66,9 @@ def is_junk_ad_file(name: str, size: Optional[int] = None) -> bool:
     raw = str(name or "").strip()
     if not raw:
         return False
-    low = PurePosixPath(raw).name.lower()
+    base = PurePosixPath(raw).name
+    low = base.lower()
+    norm = _normalize_junk_name(base)
     ext = Path(low).suffix
     if ext in SUB_EXTS:
         return False
@@ -53,11 +76,12 @@ def is_junk_ad_file(name: str, size: Optional[int] = None) -> bool:
         return False
     if ext in JUNK_EXTS:
         return True
-    if ext in JUNK_TEXT_EXTS and JUNK_NAME_RE.search(low):
+    if ext in JUNK_TEXT_EXTS and (JUNK_NAME_RE.search(norm) or _JUNK_DOMAIN_RE.search(norm)):
         return True
     if is_video_file(low):
-        if size is not None and 0 < int(size) < MIN_VIDEO_SIZE_BYTES and JUNK_NAME_RE.search(low):
-            return True
+        if size is not None and 0 < int(size) < MIN_VIDEO_SIZE_BYTES:
+            if JUNK_NAME_RE.search(norm) or _JUNK_DOMAIN_RE.search(norm) or extract_number(raw) is None:
+                return True
         return False
     return False
 
@@ -70,7 +94,7 @@ def is_disposable_cloud_entry(item: Any, allow_subtitles: bool = False) -> bool:
     if not low:
         return False
     if itype == "dir":
-        return low in SYSTEM_JUNK_DIRS
+        return low in SYSTEM_JUNK_DIRS or _normalize_junk_name(name) in JUNK_AD_DIRS
     if itype == "file":
         if low in SYSTEM_JUNK_FILES or is_junk_ad_file(name, getattr(item, "size", None)):
             return True
@@ -83,7 +107,7 @@ def is_cleanable_watch_subfolder(dir_name: str, sub_entries: List[Any], clean_ju
     """
     Return True when a 115 watch subfolder should be auto-removed:
     - completely empty, OR only Synology/macOS/Windows metadata (@eaDir/.DS_Store),
-    - OR (when clean_junk=True) only ad junk and/or leftover subtitles of a JAV release.
+    - OR (when clean_junk=True) only ad junk, ad subdirs (2048/宣传文件), and/or leftover subtitles.
     """
     dname = str(dir_name or "").strip()
     if not dname or dname.startswith(".") or dname.lower() in PROTECTED_WATCH_DIRS:
@@ -93,8 +117,9 @@ def is_cleanable_watch_subfolder(dir_name: str, sub_entries: List[Any], clean_ju
         etype = str(getattr(entry, "type", "") or "").lower()
         ename = str(getattr(entry, "name", "") or "").strip()
         elow = PurePosixPath(ename).name.lower() if ename else ""
+        enorm = _normalize_junk_name(ename)
         if etype == "dir":
-            if elow not in SYSTEM_JUNK_DIRS:
+            if elow not in SYSTEM_JUNK_DIRS and not (clean_junk and enorm in JUNK_AD_DIRS):
                 return False
         elif etype == "file":
             if is_video_file(ename) and not is_junk_ad_file(ename, getattr(entry, "size", None)):
@@ -128,50 +153,99 @@ def is_cleanable_watch_subfolder(dir_name: str, sub_entries: List[Any], clean_ju
         or is_junk_ad_file(str(getattr(f, "name", "") or ""), getattr(f, "size", None))
         for f in file_entries
     )
-NO_METADATA_RETRY_SECONDS = 1800
-_SUBTITLE_TAGS = re.compile(
-    r"[._-](zh[-_](?:cn|tw|hans|hant)|chs|cht|chi|zho|zh|en[-_](?:us|gb)|eng|en|ja|jpn|jp|ko|kor|"
-    r"fr|fra|es|spa|ru|rus|und|forced|sdh|cc|中字|简体|繁体|双语)$", re.IGNORECASE,
-)
-_CHINESE_SUBTITLE_TAGS = {"chs", "cht", "chi", "zho", "zh", "zh-cn", "zh-tw", "zh-hans", "zh-hant", "中字", "简体", "繁体", "双语"}
 
 
-def split_cloud_subtitle(name: str) -> Tuple[str, str, bool]:
-    subtitle = PurePosixPath(name)
-    stem = subtitle.stem
-    tags = []
-    while match := _SUBTITLE_TAGS.search(stem):
-        tags.append(match[1].lower().replace("_", "-"))
-        stem = stem[:match.start()]
-    suffix = "".join(f".{tag}" for tag in reversed(tags)) + subtitle.suffix.lower()
-    return stem, suffix, any(tag in _CHINESE_SUBTITLE_TAGS for tag in tags)
+def is_cleanable_manual_source_dir(dir_name: str, sub_entries: List[Any]) -> bool:
+    """
+    Return True when a source folder after manual organization can be safely deleted:
+    - no real subdirs (only optional system dirs like @eaDir)
+    - no remaining real video files (ad promo clips <50MB ignored)
+    - only disposable system/ad/subtitle files or old artwork/NFO/STRM metadata remain.
+    """
+    dname = str(dir_name or "").strip()
+    if not dname or dname.startswith(".") or dname.lower() in PROTECTED_WATCH_DIRS:
+        return False
+
+    for entry in sub_entries:
+        etype = str(getattr(entry, "type", "") or "").lower()
+        ename = str(getattr(entry, "name", "") or "").strip()
+        elow = PurePosixPath(ename).name.lower() if ename else ""
+        if etype == "dir":
+            if elow not in SYSTEM_JUNK_DIRS:
+                return False
+        elif etype == "file":
+            if is_video_file(ename) and not is_junk_ad_file(ename, getattr(entry, "size", None)):
+                return False
+            ext = Path(elow).suffix
+            if not is_disposable_cloud_entry(entry, allow_subtitles=True) and ext not in _MANUAL_CLEANABLE_META_EXTS:
+                return False
+    return True
 
 
-def match_cloud_subtitles(entries: List[Any]) -> Dict[str, List[Any]]:
-    """Index subtitles by the one sibling video they can be matched to unambiguously."""
-    videos_by_stem: Dict[str, List[Any]] = {}
-    videos_by_part: Dict[Tuple[str, str], List[Any]] = {}
-    for entry in entries:
-        if entry.type != "file" or not is_video_file(entry.name):
-            continue
-        videos_by_stem.setdefault(PurePosixPath(entry.name).stem.casefold(), []).append(entry)
-        parsed = parse_file(entry.name)
-        if parsed:
-            videos_by_part.setdefault((parsed.number, parsed.part_suffix), []).append(entry)
+_FOLDER_ITEM_CACHE: Dict[Tuple[str, str], Tuple[float, Any]] = {}
+_FOLDER_CACHE_TTL = 300.0
 
-    matched: Dict[str, List[Any]] = {}
-    for entry in entries:
-        if entry.type != "file" or PurePosixPath(entry.name).suffix.lower() not in SUB_EXTS:
-            continue
-        stem, _, _ = split_cloud_subtitle(entry.name)
-        matches = videos_by_stem.get(stem.casefold(), [])
-        if not matches:
-            parsed = parse_file(f"{stem}.mp4")
-            if parsed:
-                matches = videos_by_part.get((parsed.number, parsed.part_suffix), [])
-        if len(matches) == 1:
-            matched.setdefault(matches[0].path, []).append(entry)
-    return matched
+
+def _cache_get_folder(storage_name: str, path_str: str) -> Optional[Any]:
+    entry = _FOLDER_ITEM_CACHE.get((storage_name, path_str))
+    if not entry:
+        return None
+    ts, item = entry
+    if (time.time() - ts) > _FOLDER_CACHE_TTL:
+        _FOLDER_ITEM_CACHE.pop((storage_name, path_str), None)
+        return None
+    return item
+
+
+def _cache_set_folder(storage_name: str, path_str: str, item: Any) -> None:
+    if not item:
+        return
+    if len(_FOLDER_ITEM_CACHE) >= 2000:
+        _FOLDER_ITEM_CACHE.clear()
+    _FOLDER_ITEM_CACHE[(storage_name, path_str)] = (time.time(), item)
+
+
+class _StorageChainOperAdapter:
+    """Adapter delegating move/copy/rename/delete/upload to MoviePilot StorageChain."""
+
+    def __init__(self, storagechain: Any):
+        self._sc = storagechain
+
+    def move(self, item: Any, dest_dir: Path, new_name: str) -> bool:
+        try:
+            return bool(self._sc.move_file(item, dest_dir, new_name))
+        except Exception as e:
+            logger.debug(f"[JavOrganizer] StorageChain move_file 失败: {e}")
+            return False
+
+    def copy(self, item: Any, dest_dir: Path, new_name: str) -> bool:
+        try:
+            if hasattr(self._sc, "copy_file"):
+                return bool(self._sc.copy_file(item, dest_dir, new_name))
+        except Exception as e:
+            logger.debug(f"[JavOrganizer] StorageChain copy_file 失败: {e}")
+        return False
+
+    def rename(self, item: Any, new_name: str) -> bool:
+        try:
+            return bool(self._sc.rename_file(item, new_name))
+        except Exception as e:
+            logger.debug(f"[JavOrganizer] StorageChain rename_file 失败: {e}")
+            return False
+
+    def delete(self, item: Any) -> bool:
+        try:
+            return bool(self._sc.delete_file(item))
+        except Exception as e:
+            logger.debug(f"[JavOrganizer] StorageChain delete_file 失败: {e}")
+            return False
+
+    def upload(self, target_dir: Any, local_path: Path, new_name: Optional[str] = None) -> Any:
+        try:
+            return self._sc.upload_file(target_dir, local_path, new_name)
+        except Exception as e:
+            logger.debug(f"[JavOrganizer] StorageChain upload_file 失败: {e}")
+            return None
 
 
 class Cloud115Watcher:
@@ -181,6 +255,7 @@ class Cloud115Watcher:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.last_cleanable_dirs: List[Tuple[Any, List[Any]]] = []
+        self.last_cookie_error: str = ""
         self._init_db()
 
     def _init_db(self) -> None:
@@ -206,53 +281,21 @@ class Cloud115Watcher:
             )
             conn.commit()
 
-    def is_processed(self, file_key: str) -> bool:
+    def is_processed(self, file_key: str, retry_skipped_after_sec: int = SKIPPED_NO_META_RETRY_SEC) -> bool:
         with sqlite3.connect(self.db_path) as conn:
             row = conn.execute(
-                "SELECT 1 FROM cloud115_processed WHERE file_key = ?", (file_key,)
+                "SELECT status, created_at FROM cloud115_processed WHERE file_key = ?", (file_key,)
             ).fetchone()
-        return row is not None
-
-    def _processed_row(self, file_key: str) -> Optional[Tuple[str, str, str, int]]:
-        with sqlite3.connect(self.db_path) as conn:
-            row = conn.execute(
-                "SELECT src_path, dest_path, status, created_at FROM cloud115_processed WHERE file_key = ?",
-                (file_key,),
-            ).fetchone()
-        return (str(row[0] or ""), str(row[1] or ""), str(row[2] or ""), int(row[3])) if row else None
-
-    def get_processed_record(self, file_key: str) -> Optional[Tuple[str, str, str]]:
-        row = self._processed_row(file_key)
-        return (row[0], row[1], row[2]) if row else None
-
-    def should_skip_processed(
-        self, file_key: str, current_path: str, mode: str = "move", retry_no_meta: bool = False
-    ) -> bool:
-        rec = self._processed_row(file_key)
-        if not rec:
+        if not row:
             return False
-        _, prev_dest, prev_status, tried_at = rec
-        if prev_status == "skipped_no_meta":
-            return not retry_no_meta and time.time() - tried_at < NO_METADATA_RETRY_SECONDS
-        norm = lambda p: "/" + str(p or "").strip().strip("/")
+        status, created_at = row[0], row[1]
         if (
-            (mode or "move").lower() == "move"
-            and prev_status == "done"
-            and prev_dest
-            and norm(prev_dest) != norm(current_path)
+            status == "skipped_no_meta"
+            and retry_skipped_after_sec > 0
+            and (int(time.time()) - int(created_at or 0)) >= retry_skipped_after_sec
         ):
             return False
         return True
-
-    def pending_moves(self, storage: str) -> List[Tuple[str, str, str]]:
-        prefix = f"{storage}:"
-        with sqlite3.connect(self.db_path) as conn:
-            rows = conn.execute(
-                "SELECT file_key, src_path, dest_path FROM cloud115_processed "
-                "WHERE status = 'move_pending' AND substr(file_key, 1, ?) = ? ORDER BY created_at",
-                (len(prefix), prefix),
-            ).fetchall()
-        return [(key[len(prefix):], source, dest) for key, source, dest in rows if dest]
 
     def mark_processed(self, file_key: str, src_path: str, dest_path: str, status: str) -> None:
         with sqlite3.connect(self.db_path) as conn:
@@ -287,6 +330,7 @@ class Cloud115Watcher:
 
     def poll_life_events(self, cookie_str: str) -> List[Dict[str, Any]]:
         """Poll 115 Life Events API when cookie is configured. Returns raw event items."""
+        self.last_cookie_error = ""
         if not cookie_str or not cookie_str.strip():
             return []
         cookies = self._parse_cookie(cookie_str)
@@ -304,10 +348,17 @@ class Cloud115Watcher:
                 headers={"User-Agent": "Mozilla/5.0", "Referer": "https://115.com/"},
                 timeout=12,
             )
+            if r.status_code in (401, 403):
+                self.last_cookie_error = f"115 生活事件接口返回 HTTP {r.status_code}"
+                return []
             if r.status_code != 200:
                 return []
             data = r.json()
             if not isinstance(data, dict) or not data.get("state"):
+                ec = data.get("errno") or data.get("errNo") or data.get("errcode") if isinstance(data, dict) else None
+                emsg = str((data.get("error") or data.get("error_msg") or "") if isinstance(data, dict) else "")
+                if ec in (99, 990001) or "登录" in emsg:
+                    self.last_cookie_error = f"115 Cookie 已失效或登录超时 (err={ec} {emsg})".strip()
                 return []
             items = (data.get("data") or {}).get("list") or []
             new_events: List[Dict[str, Any]] = []
@@ -326,57 +377,40 @@ class Cloud115Watcher:
         except Exception:
             return []
 
-    @classmethod
-    def _select_plugin_storage_oper(cls, storage_name: str) -> Optional[Any]:
-        """Resolve a plugin-backed storage operator (e.g. P115Disk '115网盘Plus') via event."""
-        try:
-            from app.core.event import eventmanager  # type: ignore
-            from app.schemas.event import StorageOperSelectionEventData  # type: ignore
-            from app.schemas.types import ChainEventType  # type: ignore
-
-            event_data = StorageOperSelectionEventData(storage=storage_name)
-            event = eventmanager.send_event(ChainEventType.StorageOperSelection, event_data)
-            if event and event.event_data and getattr(event.event_data, "storage_oper", None):
-                return event.event_data.storage_oper
-        except Exception:
-            pass
-        return None
-
-    @classmethod
-    def resolve_storage_name(cls, storagechain: Any = None, preferred: str = "") -> str:
-        """Prefer plugin storage '115网盘Plus' (P115Disk) when active, falling back to 'u115'."""
-        pref = (preferred or "").strip()
-        if pref:
-            if pref == "u115":
-                return "u115"
-            if cls._select_plugin_storage_oper(pref) is not None:
-                return pref
-        if cls._select_plugin_storage_oper("115网盘Plus") is not None:
-            return "115网盘Plus"
-        return "u115"
-
     @staticmethod
-    def ensure_u115_folder(storagechain: Any, folder_path: str, storage_name: Optional[str] = None) -> Optional[Any]:
-        """Recursively resolve or create a directory on 115 ('115网盘Plus' or 'u115') via StorageChain."""
+    def ensure_u115_folder(storagechain: Any, folder_path: str, storage_name: str = "u115") -> Optional[Any]:
+        """Recursively resolve or create a directory on 115 via StorageChain (starting from deepest cached parent)."""
         from app.schemas import FileItem  # type: ignore
 
-        storage = storage_name or Cloud115Watcher.resolve_storage_name(storagechain)
         clean = "/" + folder_path.strip().strip("/")
-        existing = storagechain.get_item(FileItem(storage=storage, path=clean + "/"))
-        if existing:
-            return existing
-        existing = storagechain.get_item(FileItem(storage=storage, path=clean))
-        if existing:
-            return existing
+        if clean == "/":
+            return FileItem(storage=storage_name, path="/", fileid="0", type="dir")
+        cached_target = _cache_get_folder(storage_name, clean)
+        if cached_target:
+            return cached_target
 
         parts = [p for p in clean.split("/") if p]
         cur_path = "/"
-        cur_item = FileItem(storage=storage, path="/", fileid="0", type="dir")
-        for part in parts:
+        cur_item = FileItem(storage=storage_name, path="/", fileid="0", type="dir")
+        start_idx = 0
+        for i in range(len(parts) - 1, 0, -1):
+            anc_path = "/" + "/".join(parts[:i])
+            anc_item = _cache_get_folder(storage_name, anc_path)
+            if anc_item:
+                cur_item = anc_item
+                cur_path = anc_path
+                start_idx = i
+                break
+
+        for part in parts[start_idx:]:
             next_path = f"{cur_path.rstrip('/')}/{part}"
-            found = storagechain.get_item(FileItem(storage=storage, path=next_path + "/")) or storagechain.get_item(
-                FileItem(storage=storage, path=next_path)
-            )
+            found = _cache_get_folder(storage_name, next_path)
+            if not found:
+                found = storagechain.get_item(FileItem(storage=storage_name, path=next_path + "/")) or storagechain.get_item(
+                    FileItem(storage=storage_name, path=next_path)
+                )
+                if found:
+                    _cache_set_folder(storage_name, next_path, found)
             if found:
                 cur_item = found
                 cur_path = next_path
@@ -385,34 +419,85 @@ class Cloud115Watcher:
                     return None
                 created = storagechain.create_folder(cur_item, part)
                 if not created:
+                    # Re-fetch parent in case cached FileItem was stale, or check if folder already exists
+                    _FOLDER_ITEM_CACHE.pop((storage_name, cur_path), None)
+                    fresh_parent = (
+                        FileItem(storage=storage_name, path="/", fileid="0", type="dir")
+                        if cur_path == "/"
+                        else (
+                            storagechain.get_item(FileItem(storage=storage_name, path=cur_path.rstrip("/") + "/"))
+                            or storagechain.get_item(FileItem(storage=storage_name, path=cur_path))
+                        )
+                    )
+                    if fresh_parent:
+                        cur_item = fresh_parent
+                        created = storagechain.create_folder(cur_item, part)
+                    if not created:
+                        created = storagechain.get_item(FileItem(storage=storage_name, path=next_path + "/")) or storagechain.get_item(
+                            FileItem(storage=storage_name, path=next_path)
+                        )
+                    if not created:
+                        try:
+                            for ch in (storagechain.list_files(cur_item, recursion=False) or []):
+                                if getattr(ch, "type", "") == "dir" and getattr(ch, "name", "") == part:
+                                    created = ch
+                                    break
+                        except Exception:
+                            pass
+                if not created:
+                    logger.warning(
+                        f"[JavOrganizer] 115 创建目录失败: parent={cur_path} (fileid={getattr(cur_item, 'fileid', '')}), part={part}, storage={storage_name}"
+                    )
                     return None
+                _cache_set_folder(storage_name, next_path, created)
                 cur_item = created
                 cur_path = next_path
         return cur_item
 
     @staticmethod
-    def get_u115_oper(storagechain: Any, storage_name: Optional[str] = None) -> Optional[Any]:
-        """Get underlying 115 storage operator ('115网盘Plus' P115Api or 'u115' U115Pan)."""
-        storage = storage_name or Cloud115Watcher.resolve_storage_name(storagechain)
-        if storage != "u115":
-            return Cloud115Watcher._select_plugin_storage_oper(storage)
+    def get_u115_oper(storagechain: Any, storage_name: str = "u115") -> Optional[Any]:
+        """Get underlying 115 storage instance from StorageChain, with StorageChain adapter fallback."""
+        candidates: List[str] = []
+        if storage_name:
+            candidates.append(storage_name)
         try:
-            oper = storagechain.run_module("storage_oper", storage="u115")
-            if oper:
-                return oper
-        except Exception:
-            pass
-        try:
-            from app.modules.filemanager.storages.u115 import U115Pan  # type: ignore
             from app.helper.storage import StorageHelper  # type: ignore
-
-            conf = StorageHelper().get_storage("u115")
-            if conf:
-                pan = U115Pan()
-                pan.init_storage()
-                return pan
+            for s in StorageHelper().get_storages() or []:
+                stype = str(getattr(s, "type", "") or "").strip()
+                sname = str(getattr(s, "name", "") or "").strip()
+                if "115" in stype or "115" in sname:
+                    if stype and stype not in candidates:
+                        candidates.append(stype)
+                    if sname and sname not in candidates:
+                        candidates.append(sname)
         except Exception:
             pass
+        if "u115" not in candidates:
+            candidates.append("u115")
+
+        for sname in candidates:
+            try:
+                oper = storagechain.run_module("storage_oper", storage=sname)
+                if oper:
+                    return oper
+            except Exception:
+                pass
+
+        if "u115" in candidates:
+            try:
+                from app.modules.filemanager.storages.u115 import U115Pan  # type: ignore
+                from app.helper.storage import StorageHelper  # type: ignore
+
+                conf = StorageHelper().get_storage("u115")
+                if conf:
+                    pan = U115Pan()
+                    pan.init_storage()
+                    return pan
+            except Exception:
+                pass
+
+        if storagechain is not None and storage_name and storage_name != "local":
+            return _StorageChainOperAdapter(storagechain)
         return None
 
     def scan_watch_dirs(
@@ -420,80 +505,69 @@ class Cloud115Watcher:
         storagechain: Any,
         watch_dirs: List[str],
         exclude_dirs: List[str],
-        storage_name: Optional[str] = None,
-        mode: str = "move",
-        max_depth: int = 3,
-        min_video_size_mb: int = 100,
-        retry_no_meta: bool = False,
+        min_video_size_mb: int = 50,
+        storage_name: str = "u115",
     ) -> List[Tuple[Any, List[Any], Optional[Any]]]:
         """
-        Scan custom 115 watch directories (top-level + up to max_depth nested sub-levels) for unprocessed JAV videos.
-        Videos smaller than min_video_size_mb are skipped and left untouched in their source directory.
+        Scan custom 115 watch directories (top-level + 1 sub-level) for unprocessed JAV videos.
         Returns list of (video_fileitem, sibling_sub_items, parent_dir_item_if_sub).
         """
         from app.schemas import FileItem  # type: ignore
 
-        storage = storage_name or self.resolve_storage_name(storagechain)
         exclude_set = {e.strip().lower() for e in exclude_dirs if e.strip()}
-        min_size_bytes = max(0, int(min_video_size_mb or 0)) * 1024 * 1024
+        min_bytes = max(0, int(min_video_size_mb or 0)) * 1024 * 1024
         candidates: List[Tuple[Any, List[Any], Optional[Any]]] = []
         self.last_cleanable_dirs = []
 
         def _should_skip_video(item: Any) -> bool:
             sz = getattr(item, "size", None)
-            sz_int: Optional[int] = None
-            if isinstance(sz, (int, float)) and sz is not None:
-                sz_int = int(sz)
-            elif sz is not None:
-                try:
-                    sz_int = int(sz)
-                except (TypeError, ValueError):
-                    sz_int = None
+            sz_int = int(sz) if isinstance(sz, (int, float)) and sz is not None else None
             if is_junk_ad_file(getattr(item, "name", ""), sz_int):
                 return True
-            if min_size_bytes > 0 and sz_int is not None and sz_int < min_size_bytes:
+            if min_bytes > 0 and sz_int is not None and 0 < sz_int < min_bytes:
                 return True
             return False
-
-        def _walk(dir_item: Any, depth: int, parent_dir_for_item: Optional[Any], extra_ctx: str) -> bool:
-            entries = storagechain.list_files(dir_item, recursion=False) or []
-            subtitles = match_cloud_subtitles(entries)
-            found_any = False
-
-            for entry in entries:
-                if entry.type == "file":
-                    if not is_video_file(entry.name) or _should_skip_video(entry):
-                        continue
-                    fkey = f"{storage}:{entry.fileid or entry.path}"
-                    if self.should_skip_processed(fkey, entry.path, mode=mode, retry_no_meta=retry_no_meta):
-                        continue
-                    if parse_file(entry.path, extra_context=extra_ctx):
-                        candidates.append((entry, subtitles.get(entry.path, []), parent_dir_for_item))
-                        found_any = True
-                elif entry.type == "dir" and depth < max_depth:
-                    dname = (entry.name or "").strip().lower()
-                    if dname in exclude_set or dname.startswith(".") or dname in SYSTEM_JUNK_DIRS:
-                        continue
-                    time.sleep(0.5)
-                    if _walk(entry, depth + 1, entry, entry.name or ""):
-                        found_any = True
-
-            if (
-                parent_dir_for_item is not None
-                and not found_any
-                and is_cleanable_watch_subfolder(getattr(dir_item, "name", ""), entries, clean_junk=True)
-            ):
-                self.last_cleanable_dirs.append((dir_item, entries))
-            return found_any
 
         for raw_dir in watch_dirs:
             wdir = "/" + raw_dir.strip().strip("/")
             if wdir == "/":
                 continue
-            root_item = storagechain.get_item(FileItem(storage=storage, path=wdir + "/")) or storagechain.get_item(
-                FileItem(storage=storage, path=wdir)
+            root_item = storagechain.get_item(FileItem(storage=storage_name, path=wdir + "/")) or storagechain.get_item(
+                FileItem(storage=storage_name, path=wdir)
             )
             if not root_item:
                 continue
-            _walk(root_item, 0, None, "")
+            entries = storagechain.list_files(root_item, recursion=False) or []
+
+            top_subs = [e for e in entries if e.type == "file" and Path(e.name).suffix.lower() in SUB_EXTS]
+
+            for entry in entries:
+                if entry.type == "file":
+                    if not is_video_file(entry.name) or _should_skip_video(entry):
+                        continue
+                    fkey = f"{storage_name}:{entry.fileid or entry.path}"
+                    if self.is_processed(fkey):
+                        continue
+                    if parse_file(entry.path):
+                        candidates.append((entry, top_subs, None))
+                elif entry.type == "dir":
+                    dname = (entry.name or "").strip().lower()
+                    if dname in exclude_set or dname.startswith("."):
+                        continue
+                    # Only inspect subfolder if folder name looks like a JAV ID or has no obvious non-AV marker
+                    time.sleep(0.5)
+                    sub_entries = storagechain.list_files(entry, recursion=False) or []
+                    sub_subs = [s for s in sub_entries if s.type == "file" and Path(s.name).suffix.lower() in SUB_EXTS]
+                    found_in_sub = False
+                    for sf in sub_entries:
+                        if sf.type != "file" or not is_video_file(sf.name) or _should_skip_video(sf):
+                            continue
+                        fkey = f"{storage_name}:{sf.fileid or sf.path}"
+                        if self.is_processed(fkey):
+                            continue
+                        if parse_file(sf.path, extra_context=entry.name):
+                            candidates.append((sf, sub_subs, entry))
+                            found_in_sub = True
+                    if not found_in_sub and is_cleanable_watch_subfolder(entry.name, sub_entries, clean_junk=True):
+                        self.last_cleanable_dirs.append((entry, sub_entries))
         return candidates

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import base64
 import os
+import re
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -193,20 +195,21 @@ def download_image(url: str, proxy: Optional[str] = None, use_mp_proxy: bool = T
 
 def crop_poster_from_cover(cover: Image.Image) -> Image.Image:
     """
-    Keep the right side of landscape jackets and center-crop wide portrait artwork.
+    Crop a standard 2:3 vertical poster from a landscape, square, or slightly-tall JAV cover:
+    - Classic DVD double-panel jacket (1.35 <= w/h < 1.62): right-side focus for front cover.
+    - 16:9 single-scene / amateur MGS covers (w/h >= 1.62) & square/wide vertical: center crop.
     """
     w, h = cover.size
-    if h >= w * 1.4:
+    if h >= w * 1.40:
         return cover.copy()
-    if h >= w:
-        target_w = max(1, round(h * 2 / 3))
-        left = (w - target_w) // 2
-        return cover.crop((left, 0, left + target_w, h))
 
-    target_w = max(int(h * 0.675), min(w, int(w * 0.4725)))
-    target_w = min(target_w, w)
-    left = max(0, w - target_w)
-    return cover.crop((left, 0, w, h))
+    target_w = min(w, max(1, int(h * 0.675)))
+    ratio = w / max(h, 1)
+    if 1.35 <= ratio < 1.62:
+        left = max(0, w - target_w)
+    else:
+        left = max(0, (w - target_w) // 2)
+    return cover.crop((left, 0, min(w, left + target_w), h))
 
 
 def _draw_centered_text(draw: ImageDraw.ImageDraw, box: Tuple[int, int, int, int], text: str, font, fill) -> None:
@@ -458,6 +461,68 @@ def render_style_preview_b64(
     return _PREVIEW_CACHE[key]
 
 
+def _upgrade_dmm_sample_url(url: str) -> str:
+    """Upgrade pics.dmm.co.jp sample thumbnail URL (-N.jpg) to full-size URL (jp-N.jpg)."""
+    u = str(url or "").strip()
+    if "pics.dmm.co.jp" not in u.lower():
+        return u
+    return re.sub(r"(?<!jp)-(\d+)\.jpg(\?.*)?$", lambda m: f"jp-{m.group(1)}.jpg{m.group(2) or ''}", u, flags=re.IGNORECASE)
+
+
+def download_extrafanart_files(
+    out_dir: Path,
+    sample_urls: Optional[List[str]],
+    max_count: int = 6,
+    cover_url: str = "",
+    proxy: Optional[str] = None,
+    use_mp_proxy: bool = True,
+    max_workers: int = 6,
+) -> List[Path]:
+    """Download up to max_count sample extrafanart images concurrently and save as fanart1..N.jpg."""
+    if not sample_urls:
+        return []
+    max_cnt = max(1, min(12, int(max_count or 6)))
+    seen_urls = {str(cover_url or "").strip()}
+    candidates: List[str] = []
+    for s_url in sample_urls:
+        u = str(s_url or "").strip()
+        if not u or u in seen_urls:
+            continue
+        seen_urls.add(u)
+        candidates.append(u)
+        if len(candidates) >= max_cnt + 4:
+            break
+    if not candidates:
+        return []
+
+    def _fetch(u: str):
+        upgraded = _upgrade_dmm_sample_url(u)
+        if upgraded != u:
+            img = download_image(upgraded, proxy=proxy, use_mp_proxy=use_mp_proxy)
+            if img is not None and img.width >= 200 and img.height >= 120:
+                return img
+        return download_image(u, proxy=proxy, use_mp_proxy=use_mp_proxy)
+
+    workers = max(1, min(int(max_workers or 6), len(candidates)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        imgs = list(pool.map(_fetch, candidates))
+
+    ef_dir = out_dir / "extrafanart"
+    saved_paths: List[Path] = []
+    ef_idx = 0
+    for ef_img in imgs:
+        if ef_idx >= max_cnt:
+            break
+        if ef_img is None or ef_img.width < 200 or ef_img.height < 120:
+            continue
+        ef_idx += 1
+        ef_dir.mkdir(parents=True, exist_ok=True)
+        ef_path = ef_dir / f"fanart{ef_idx}.jpg"
+        ef_img.save(ef_path, format="JPEG", quality=92)
+        saved_paths.append(ef_path)
+    return saved_paths
+
+
 def generate_artwork_files(
     out_dir: Path,
     stem: str,
@@ -472,6 +537,9 @@ def generate_artwork_files(
     watermark_custom_font: str = "",
     proxy: Optional[str] = None,
     use_mp_proxy: bool = True,
+    sample_urls: Optional[List[str]] = None,
+    download_extrafanart: bool = False,
+    extrafanart_max: int = 6,
 ) -> Dict[str, Path]:
     """Download cover/poster, crop poster if needed, apply watermarks, and save JPEG files."""
     out_dir = Path(out_dir)
@@ -505,14 +573,16 @@ def generate_artwork_files(
         thumb_img.save(thumb_path, format="JPEG", quality=95)
         saved["thumb"] = thumb_path
 
-    if poster_img is not None and poster_img.height < poster_img.width * 1.4:
-        poster_img = crop_poster_from_cover(poster_img)
-    if cover_img is not None and (poster_img is None or poster_img.width < 240 or poster_img.height < 360):
-        cover_poster = crop_poster_from_cover(cover_img)
-        if poster_img is None or cover_poster.height > poster_img.height:
-            poster_img = cover_poster
+    if poster_img is not None and cover_img is not None:
+        if poster_img.height < 350 or poster_img.width < 240 or cover_img.height >= poster_img.height * 1.25:
+            poster_img = None
+
+    if poster_img is None and cover_img is not None:
+        poster_img = crop_poster_from_cover(cover_img)
 
     if poster_img is not None:
+        if poster_img.height < poster_img.width * 1.40:
+            poster_img = crop_poster_from_cover(poster_img)
         if poster_img.width < 360:
             new_w = 400
             new_h = max(1, int(poster_img.height * (new_w / poster_img.width)))
@@ -529,5 +599,19 @@ def generate_artwork_files(
         poster_path = out_dir / f"{stem}-poster.jpg"
         poster_img.save(poster_path, format="JPEG", quality=95)
         saved["poster"] = poster_path
+
+    if download_extrafanart and sample_urls:
+        for ef_idx, ef_path in enumerate(
+            download_extrafanart_files(
+                out_dir=out_dir,
+                sample_urls=sample_urls,
+                max_count=extrafanart_max,
+                cover_url=cover_url,
+                proxy=proxy,
+                use_mp_proxy=use_mp_proxy,
+            ),
+            1,
+        ):
+            saved[f"extrafanart_{ef_idx}"] = ef_path
 
     return saved

@@ -6,6 +6,8 @@ import re
 import urllib.parse
 from typing import Any, Dict, List, Optional
 
+from bs4 import BeautifulSoup
+
 from ..models import ActorInfo, JavMetadata
 from .base import HttpClient, clean_text
 
@@ -134,53 +136,6 @@ def _scrape_fanza_graphql(client: HttpClient, number: str) -> Optional[JavMetada
     return None
 
 
-def fetch_xcity_plot(client: HttpClient, number: str) -> str:
-    """Fallback Japanese synopsis fetch from xcity.jp (especially strong for Prestige titles)."""
-    target_norm = re.sub(r"[^A-Z0-9]", "", (number or "").upper())
-    if not target_norm:
-        return ""
-    id_pat = re.compile(rf"(?:1|118|H\d+)?{re.escape(target_norm)}")
-    queries = list(dict.fromkeys([number.upper().strip(), number.upper().replace("-", "").strip()]))
-    for q in queries:
-        if not q:
-            continue
-        url = f"https://xcity.jp/avod/list/?q={urllib.parse.quote(q)}"
-        soup = client.get_soup(url)
-        if not soup:
-            continue
-        hrefs: List[str] = []
-        seen_href = set()
-        for a in soup.select("a[href*='/avod/detail/']"):
-            href = (a.get("href") or "").split("#", 1)[0].strip()
-            if href and href not in seen_href:
-                seen_href.add(href)
-                hrefs.append(href)
-                if len(hrefs) >= 5:
-                    break
-        for href in hrefs:
-            durl = f"https://xcity.jp{href}" if href.startswith("/") else href
-            dsoup = client.get_soup(durl)
-            if not dsoup:
-                continue
-            hinban_el = dsoup.select_one("#hinban")
-            hinban_txt = clean_text(hinban_el.get_text()) if hinban_el else ""
-            if not hinban_txt:
-                for li in dsoup.select("li"):
-                    lt = clean_text(li.get_text())
-                    if "メーカー品番" in lt:
-                        hinban_txt = lt.split("メーカー品番", 1)[-1]
-                        break
-            hinban_norm = re.sub(r"[^A-Z0-9]", "", hinban_txt.upper())
-            if hinban_norm != target_norm and not id_pat.fullmatch(hinban_norm):
-                continue
-            lead = dsoup.select_one("#avodDetails p.lead") or dsoup.select_one("p.lead")
-            if lead:
-                txt = clean_text(lead.get_text(" ", strip=True))
-                if len(txt) > 20:
-                    return txt
-    return ""
-
-
 def fetch_jav321_plot(client: HttpClient, number: str) -> str:
     """Fallback synopsis fetch from jav321.com when primary sources lack plot."""
     for cid in _cid_candidates(number)[:6]:
@@ -199,30 +154,75 @@ def fetch_jav321_plot(client: HttpClient, number: str) -> str:
 
 
 def fetch_jav321_cover(client: HttpClient, number: str) -> str:
-    """Look for a matching official cover on a Jav321 detail page."""
-    candidates = _cid_candidates(number)
-    for cid in candidates[:6]:
-        soup = client.get_soup(f"https://www.jav321.com/video/{cid}")
-        if not soup:
-            continue
-        for img in soup.select("div.panel.panel-info img.img-responsive", limit=8):
-            raw = str(img.get("src") or "").strip()
-            if raw.startswith("//"):
-                raw = f"https:{raw}"
+    """Fallback cover fetch from jav321.com when primary sources lack valid non-placeholder cover."""
+    candidates_urls: List[str] = []
+    try:
+        resp = client.session.post(
+            "https://www.jav321.com/search",
+            data={"sn": number.upper()},
+            timeout=client.timeout,
+            allow_redirects=True,
+        )
+        if resp and getattr(resp, "status_code", 0) == 200 and isinstance(getattr(resp, "text", None), str):
+            soup = BeautifulSoup(resp.text, "lxml")
+            for img in soup.select("div.panel.panel-info img.img-responsive, img.img-responsive"):
+                src = (img.get("src") or "").strip()
+                if src.startswith("//"):
+                    src = "https:" + src
+                if src.startswith("http") and src not in candidates_urls:
+                    candidates_urls.append(src)
+    except Exception:
+        pass
+
+    if not candidates_urls:
+        for cid in _cid_candidates(number)[:4]:
             try:
-                url = urllib.parse.urlsplit(raw)
-                port = url.port
-            except ValueError:
+                soup = client.get_soup(f"https://www.jav321.com/video/{cid}")
+            except Exception:
+                soup = None
+            if not soup:
                 continue
-            if (url.scheme != "https" or port not in (None, 443) or url.username or url.password
-                    or url.hostname not in {"pics.dmm.co.jp", "pics.dmm.com", "awsimgsrc.dmm.co.jp"}):
-                continue
-            file_name = url.path.rsplit("/", 1)[-1].lower()
-            if not any(file_name == f"{key}pl.jpg" for key in candidates):
-                continue
-            response = client.get(raw, allow_redirects=False)
-            if not is_placeholder_image_response(response):
-                return raw
+            for img in soup.select("div.panel.panel-info img.img-responsive, img.img-responsive"):
+                src = (img.get("src") or "").strip()
+                if src.startswith("//"):
+                    src = "https:" + src
+                if src.startswith("http") and src not in candidates_urls:
+                    candidates_urls.append(src)
+            if candidates_urls:
+                break
+
+    for src in candidates_urls:
+        low = src.lower()
+        if "now_printing" in low or "noimage" in low or re.search(r"(?:p[st]|_s|js)\.jpg(?:\?|$)", low):
+            continue
+        r = client.get(src)
+        if r and not is_placeholder_image_response(r):
+            return src
+    return ""
+
+
+def fetch_xcity_plot(client: HttpClient, number: str) -> str:
+    """Fallback synopsis fetch from xcity.jp for Prestige (ABW/ABF) and titles lacking DMM plots."""
+    q = urllib.parse.quote(number.upper())
+    soup = client.get_soup(f"https://xcity.jp/avod/result/?q={q}&style=simple")
+    if not soup:
+        return ""
+    norm_num = number.upper().replace("-", "")
+    for a in soup.select('a[href*="/avod/detail/"]')[:3]:
+        href = a.get("href") or ""
+        if not href:
+            continue
+        detail_url = f"https://xcity.jp{href}" if href.startswith("/") else href
+        ds = client.get_soup(detail_url)
+        if not ds:
+            continue
+        page_txt = clean_text(ds.get_text(" ", strip=True)).upper().replace("-", "")
+        if norm_num not in page_txt:
+            continue
+        lead = ds.select_one("p.lead")
+        plot = clean_text(lead.get_text(" ", strip=True) if lead else "")
+        if len(plot) > 15:
+            return plot
     return ""
 
 

@@ -10,7 +10,7 @@
 
 | 插件名称 | 插件 ID | 当前版本 | 核心功能 | 源码目录 | 说明与更新日志 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| **MediaTidy** | `JavOrganizer` | `v1.4.3` | qB 与 115 转存双入口媒体整理、刮削、AI 翻译、角标、字幕、ED2K 与 Emby 联动 | [`plugins.v3/javorganizer/`](./plugins.v3/javorganizer/) | [安装与配置说明](./安装与配置说明.md) · [更新日志](#三mediatidy-版本更新日志) |
+| **MediaTidy** | `JavOrganizer` | `v1.5.0` | qB 与 115 转存双入口媒体整理、刮削、AI 翻译、角标、字幕、ED2K 与 Emby 联动 | [`plugins.v3/javorganizer/`](./plugins.v3/javorganizer/) | [安装与配置说明](./安装与配置说明.md) · [更新日志](#三mediatidy-版本更新日志) |
 | **Emby评分管理** | `EmbyRating` | `v1.1.0` | Emby API 直连维护本地 TMDB / 豆瓣双评分库，支持自由切换评分源并增量补新片 | [`plugins.v3/embyrating/`](./plugins.v3/embyrating/) | [插件说明与更新日志](./plugins.v3/embyrating/README.md) |
 | **本地文件 eD2k 通知** | `Ed2kFileNotify` | `v1.0.0` | 为本地视频生成 eMule 兼容 `ed2k://` 链接，支持目录批量、Excel 下载与通知 | [`plugins.v3/ed2kfilenotify/`](./plugins.v3/ed2kfilenotify/) | [插件说明与更新日志](./plugins.v3/ed2kfilenotify/README.md) |
 | **自定义网站自动登录** | `CustomSiteLogin` | `v1.8.6` | CookieCloud 与手动 Cookie 登录管理，支持色花堂多账号签到与 Chiphell 每日奖励核验 | [`plugins.v3/customsitelogin/`](./plugins.v3/customsitelogin/) | [插件说明与更新日志](./plugins.v3/customsitelogin/README.md) |
@@ -41,7 +41,14 @@ https://github.com/distress1023/MoviePilot-Plugins/
 > 仅记录 **MediaTidy (`JavOrganizer`)** 的版本历史；[**Emby评分管理**](./plugins.v3/embyrating/README.md) 与 [**本地文件 eD2k 通知**](./plugins.v3/ed2kfilenotify/README.md) 各自的版本号与更新日志请查看对应插件目录中的 `README.md`。  
 > 版本号统一遵循语义化规范（`主.次.修订`）：问题修复、体验微调与文档优化递增修订号，新增功能递增次版本号，不兼容改动递增主版本号。
 
-### MediaTidy v1.4.3（当前版本）
+### MediaTidy v1.5.0（当前版本）
+- **115 防风控熔断与多存储修复**：遇 115 风控自动停手预约恢复、失败封面/NFO 自动入队支持一键补传、目录 5 分钟缓存减压、修复非默认 115 存储插件下重复重刮，并新增 24h 跳过冷却重试与 Cookie 失效主动提醒。
+- **11 大刮削源与高清剧照补齐**：新增 `Jav321`、`JavMenu`、`JavGG` 三大免区域锁兜底源及可视化开关；修复 `16:9` 素人封面裁切偏右问题；支持 DMM 剧照自动升级高清图、6 线程并发下载与 `/backfill_artwork` 一键补图。
+- **离线翻译词典包与 Sakura 本地引擎**：新增流式 SQLite 离线词典包（`dict_pack.db`，7.2 万+女优/片商/厂牌/分类毫秒级中文化，支持跳过词典标题）；原生适配本地 `Sakura / GalTransl` 引擎（局域网直连免代理、动态 JAV 术语表、标题+简介单次合并请求），并补全日文原标题回刮与 DMM 圆圈屏蔽词清理。
+- **115 批量离线与双线程流水线**：新增独立「115 批量离线」导航页（支持 `.txt/.zip` 直传、双重去重、自动补后缀、离线后清广告、仅离线囤片）；手动整理支持双线程 1-item 预取流水线、随时中止/断点续跑、去重清理与 Emby 多版本合并命名；字幕引擎增强外语字幕分批翻译与音轨校轴。
+- **完整保留专属能力**：继续保留「ED2K 导出」独立导航页、月度 Excel 报表、延迟删种保护以及 10 标签页紫光玻璃等高界面。
+
+### MediaTidy v1.4.3
 - **全站开关磁贴等宽等高**：将 `115 网盘`、`封面与字幕`、`手动工具` 中原本 3 列 (`md=4`) 的开关统一调整为 2 列 (`md=6`)，并为所有开关磁贴开启行内 `align="stretch"` + `d-flex` + `height: 100%; min-height: 60px;`，彻底消除因标题换行导致的磁贴高低不齐。
 - **表单栅格与混排治理**：拆分 `外部联动` 与 `馒头与清理` 中开关与输入框的混排行，将 `馒头与清理` 过窄的 4 列 (`md=3`) 输入调整为宽松 2 列 (`md=6`)，并将 `手动工具` 中多行文本框与单行输入框拆分为独立整行 (`md=12`)。
 - **视觉细节统一**：为并排的输入字段补齐底部提示对齐（`ai_api_key`、`watermark_font`、`mteam_min_free_gb`），并为 `qB 入库` 的命名预览项添加圆角卡片样式。

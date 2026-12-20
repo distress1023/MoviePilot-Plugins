@@ -1,6 +1,7 @@
 """Shared CookieCloud selection, fixed-site HTTP checks and Beijing-time records."""
 import json
 import re
+import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import requests
@@ -174,8 +175,30 @@ def check_chiphell_profile(candidates, expected_uid, *, session_factory=requests
     return {'status': 'failed', 'attempts': attempts}
 
 
+def _chiphell_daily_trigger(session, origin, check_running, attempts=2):
+    """Ask the site's page-load heartbeat to run Discuz X5's daylogin credit rule."""
+    status = 'not_attempted'
+    for attempt in range(attempts):
+        check_running()
+        try:
+            response = session.get(
+                f'{origin}{chiphell.DAILY_TRIGGER_PATH}&rand={int(time.time())}',
+                timeout=(8, 20), allow_redirects=False)
+            check_running()
+            if response.status_code == 200 and len(response.content) <= 2 * 1024 * 1024:
+                return {'ok': True, 'status': 'ok'}
+            status = 'HTTP_' + str(response.status_code) if response.status_code != 200 else 'ResponseTooLarge'
+        except _Cancelled:
+            raise
+        except Exception as exc:
+            status = type(exc).__name__
+        if attempt + 1 < attempts:
+            time.sleep(2)
+    return {'ok': False, 'status': status}
+
+
 def run_check(site_id, candidates, expected_uid, now, previous=None, session_factory=requests.Session,
-              should_stop=None, clock=None, proxies=None):
+              should_stop=None, clock=None, proxies=None, browser_fetch=None):
     adapter = SITES[site_id]["adapter"]
     paths = adapter.PATHS
     attempts, partial = [], None
@@ -200,33 +223,66 @@ def run_check(site_id, candidates, expected_uid, now, previous=None, session_fac
             return None
         return value - old[field] if isinstance(value, int) and isinstance(old.get(field), int) else None
 
+    browser_error = None
     for index, candidate in enumerate(candidates):
         origin = adapter.ORIGIN
         if site_id == 'sehuatang':
             origin = adapter.origin_for_cookies(candidate['cookies'])
         verified = {}
+        trigger = None
         candidate_uid = pinned_uid
         try:
             check_running()
+            raw_pages = None
+            if site_id == 'chiphell' and browser_fetch is not None:
+                proxy_url = ((proxies or {}).get('https') or (proxies or {}).get('http')) if isinstance(proxies, dict) else proxies
+                loaded = browser_fetch(candidate, proxy_url, should_stop=should_stop)
+                check_running()
+                if not isinstance(loaded, dict):
+                    loaded = {}
+                trigger = loaded.get('trigger') or {'ok': False, 'status': loaded.get('status') or 'BrowserError'}
+                if not loaded.get('ok'):
+                    browser_error = loaded.get('status') or 'BrowserError'
+                    attempts.append({'source': candidate['label'], 'status': browser_error})
+                    raise _ResponseRejected()
+                raw_pages = loaded.get('pages') or []
             with session_factory() as session:
                 _site_session(session, origin, candidate['cookies'], proxies)
-                pages = []
-                for path in paths:
-                    check_running()
-                    response = session.get(origin + path, timeout=(8, 20), allow_redirects=False)
-                    check_running()
-                    if response.status_code != 200 or len(response.content) > 2 * 1024 * 1024:
-                        if site_id=='sehuatang':
-                            failure={'source':candidate['label'],'status':'HTTP_'+str(response.status_code) if response.status_code!=200 else 'ResponseTooLarge'}
-                            kind=adapter.response_error(response.status_code,response.content)
-                            if kind:failure['response_error']=kind
-                            attempts.append(failure)
-                            raise _ResponseRejected()
+                if site_id == 'chiphell' and raw_pages is None:
+                    trigger = _chiphell_daily_trigger(session, origin, check_running)
+                    time.sleep(0.5)
+                bodies = []
+                if raw_pages is not None:
+                    bodies = list(raw_pages)
+                else:
+                    for path in paths:
+                        check_running()
                         if site_id == 'chiphell':
-                            attempts.append({'source': candidate['label'], 'status': 'HTTP_' + str(response.status_code) if response.status_code != 200 else 'ResponseTooLarge'})
+                            time.sleep(0.5)
+                        response = session.get(origin + path, timeout=(8, 20), allow_redirects=False)
+                        check_running()
+                        if response.status_code != 200 or len(response.content) > 2 * 1024 * 1024:
+                            if site_id=='sehuatang':
+                                failure={'source':candidate['label'],'status':'HTTP_'+str(response.status_code) if response.status_code!=200 else 'ResponseTooLarge'}
+                                kind=adapter.response_error(response.status_code,response.content)
+                                if kind:failure['response_error']=kind
+                                attempts.append(failure)
+                                raise _ResponseRejected()
+                            if site_id == 'chiphell':
+                                attempts.append({'source': candidate['label'], 'status': 'HTTP_' + str(response.status_code) if response.status_code != 200 else 'ResponseTooLarge'})
+                                raise _ResponseRejected()
+                            raise ValueError('invalid HTTP response')
+                        bodies.append(response.content)
+                pages = []
+                for body in bodies:
+                    check_running()
+                    try:
+                        parsed = adapter.parse_page(body if isinstance(body, bytes) else str(body).encode('utf-8'))
+                    except Exception as exc:
+                        if site_id == 'chiphell':
+                            attempts.append({'source': candidate['label'], 'status': type(exc).__name__})
                             raise _ResponseRejected()
-                        raise ValueError('invalid HTTP response')
-                    parsed = adapter.parse_page(response.content)
+                        raise
                     parsed_uid = str(parsed.get('uid') or '')
                     if not parsed['logged_in'] or not parsed_uid.isdigit() or parsed_uid == '0':
                         raise _AccountRejected()
@@ -246,6 +302,10 @@ def run_check(site_id, candidates, expected_uid, now, previous=None, session_fac
                 result.update(verified, **evidence)
                 result['reward_check_complete'] = True
                 if site_id == 'chiphell':
+                    if trigger is not None:
+                        result['daily_trigger'] = trigger
+                        if not result['reward_confirmed'] and not trigger.get('ok'):
+                            result['reward_reason'] = 'daily_trigger_failed'
                     result['_candidate_index'] = index
                 field = SITES[site_id]['balance_field']
                 result['balance_change'] = balance_change(result.get(field), actual_uid=candidate_uid)
@@ -278,9 +338,15 @@ def run_check(site_id, candidates, expected_uid, now, previous=None, session_fac
             partial.get(SITES[site_id]['balance_field']), actual_uid=partial.get('uid')),
             total_change=balance_change(partial.get('total'), 'total', partial.get('uid')))
         if site_id == 'chiphell':
-            result['reward_reason'] = 'reward_pages_unavailable'
+            if trigger is not None:
+                result['daily_trigger'] = trigger
+            result['reward_reason'] = ('daily_trigger_failed' if trigger is not None and not trigger.get('ok')
+                                       else 'reward_pages_unavailable')
         if site_id == 'sehuatang':
             result['money_change'] = result['balance_change']
+    elif site_id == 'chiphell' and browser_error:
+        if browser_error not in ('edgeone_blocked', 'edgeone_challenge') and not browser_error.startswith('HTTP_'):
+            result['error_type'] = browser_error
     return result
 
 

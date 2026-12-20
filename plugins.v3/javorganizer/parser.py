@@ -14,25 +14,19 @@ VIDEO_EXTS = {
 
 # Patterns that strongly indicate non-JAV regular TV/movies
 NON_JAV_RE = re.compile(
-    r"(?:^|[.\s_\-\[])(S\d{1,2}E\d{1,4}|Season\s*\d+|EP\d{2,4}|WEB-DL|REMUX|HDR10|DV\.H265|"
+    r"(?:^|[.\s_\-\[])(S\d{1,2}E\d{1,4}|Season\s*\d+|EP\d{2,4}|WEB-DL|HDR10|DV\.H265|"
     r"HDTV|1080i|720i|FIFA|World\.?Cup|Championship|Super\.?League)(?:[.\s_\-\]]|$)",
     re.IGNORECASE,
 )
-BLURAY_RE = re.compile(r"(?<![A-Z0-9])(?:BLURAY|BDRIP)(?![A-Z0-9])", re.IGNORECASE)
-BLURAY_NUMBER_RE = re.compile(r"(?<![A-Z0-9])(?:\d{3,4})?([A-Z]{2,6})-\d{2,5}(?![A-Z0-9])", re.IGNORECASE)
 
-PART_RE = re.compile(r"(?<![A-Z])(?:CD|PART|DISC)[-_.\s]?(\d{1,2})(?!\d)", re.IGNORECASE)
-BARE_PART_RE = re.compile(
-    r"[-_.\s]+([1-9])(?=$|[-_.\s]+(?:4K|8K|UHD|FHD|HD|VR|C|U|UC|LTX|CHS|CHT|SUB|"
-    r"1080P|2160P|4320P|X264|X265|HEVC|H264|H265|BLURAY|BDRIP)(?![A-Z0-9]))",
-    re.IGNORECASE,
-)
+BLURAY_RE = re.compile(r"(?:^|[.\s_\-\[])(BluRay|BDRip|REMUX)(?:[.\s_\-\]]|$)", re.IGNORECASE)
 
 # Common noise words & domain prefixes to strip before parsing
 NOISE_RE = re.compile(
     r"(?:[a-z0-9.-]+\.(?:com|net|org|la|me|tv|cc|io|xyz|club|info)[@\-_\s]*|"
     r"hhd800\.com@|javdb\.com@|www\.98t\.la@|98t\.la@|sis001@|18p2p@|\[Thz\.la\]|\[98t\.la\]|\[44x\.me\]|"
-    r"1080p|2160p|720p|480p|x264|x265|h\.?264|h\.?265|hevc|aac|flac|restored_wm|restored|wm|uncensored_leaked)",
+    r"zigou(?=[a-z]{2,6}-\d{2,5})|(?<![A-Z0-9])REMUX(?![A-Z0-9])|"
+    r"1080p|2160p|720p|480p|x264|x265|h\.?264|h\.?265|hevc|aac|flac|BluRay|BDRip|restored_wm|restored|(?<![A-Z0-9])wm(?![A-Z0-9])|uncensored_leaked)",
     re.IGNORECASE,
 )
 
@@ -51,7 +45,8 @@ STANDARD_RE = re.compile(
     r"(?:^|[^A-Z0-9])([A-Z]{2,6})[-_\s]?(\d{2,5})(?=[^0-9]|$)",
     re.IGNORECASE,
 )
-T28_RE = re.compile(r"(?:^|[^A-Z0-9])(T28|S2M|T38)[-_]?(\d{3,4})(?:[^0-9]|$)", re.IGNORECASE)
+T28_RE = re.compile(r"(?:^|[^A-Z0-9])(T28|S2M|T38|3DSVR)[-_]?(\d{3,4})(?:[^0-9]|$)", re.IGNORECASE)
+DMM_CID_RE = re.compile(r"(?:^|[^A-Z0-9])(?:\d{1,2})?([a-z]{2,6})00(\d{3,4})(?:hhb|hmb|e)?(?=$|[^A-Z0-9])", re.IGNORECASE)
 
 FALSE_PREFIXES = {
     "H264", "H265", "X264", "X265", "MPEG", "HEVC", "XVID", "DIVX", "FLAC", "AC3",
@@ -64,8 +59,11 @@ FALSE_PREFIXES = {
 UNCENSORED_BRANDS = ("1PONDO", "CARIB", "HEYZO", "10MUSUME", "PACO", "TOKYOHOT", "TOKYO-HOT", "KIN8", "MESUBUTA")
 
 DOMESTIC_PREFIX_BRANDS = {
-    # 麻豆传媒
-    **{k: "麻豆传媒" for k in ("MD", "MDX", "MDXS", "MKY", "MSD", "MCY", "MDSR", "MHG", "MDHG", "MDWP", "MDAG", "MDCM", "MPG", "MMZ", "MDCN", "MDL", "MSM", "MTVQ")},
+    # 麻豆传媒 / 红斯 / 爱神 / 蜜桃等
+    **{k: "麻豆传媒" for k in ("MD", "MDX", "MDXS", "MKY", "MSD", "MCY", "MDSR", "MHG", "MDHG", "MDWP", "MDAG", "MDCM", "MPG", "MMZ", "MDCN", "MDL", "MSM", "MTVQ", "BLX", "EMX", "SZL")},
+    # 红斯传媒 / 艾熙等
+    "RS": "红斯传媒",
+    "HPP": "麻豆传媒",
     # 天美传媒
     **{k: "天美传媒" for k in ("TM", "TMW", "TMG", "TMY", "TMQ", "TMBC", "TMP", "TMTC", "TMXL")},
     # 91制片厂
@@ -79,9 +77,11 @@ DOMESTIC_PREFIX_BRANDS = {
     # 精东影业
     **{k: "精东影业" for k in ("JD", "JDXYX", "JDSY", "JDYA", "JDYG", "JDTY", "JDKR", "JDMY", "JDSYN")},
     # 皇家华人
-    **{k: "皇家华人" for k in ("RAS", "HJ", "RASS")},
-    # 糖心Vlog / 爱豆 / 大象 / 葫芦 / 香蕉 / 兔子 / 扣扣 / 杏吧
+    **{k: "皇家华人" for k in ("RAS", "HJ", "RASS", "RATW")},
+    # 糖心Vlog / 爱豆 / 大象 / 葫芦 / 香蕉 / 兔子 / 扣扣 / 杏吧 / 乐播 / 千禧
     "TX": "糖心Vlog",
+    "LY": "乐播传媒",
+    "QX": "千禧传媒",
     **{k: "爱豆传媒" for k in ("ID", "IDG", "ID5")},
     **{k: "大象传媒" for k in ("DA", "DX", "DY")},
     "HLW": "葫芦影业",
@@ -93,7 +93,7 @@ DOMESTIC_PREFIX_BRANDS = {
 
 _DOMESTIC_PREFIX_ALT = "|".join(sorted(DOMESTIC_PREFIX_BRANDS.keys(), key=len, reverse=True))
 DOMESTIC_RE = re.compile(
-    rf"(?:^|[^A-Z0-9])({_DOMESTIC_PREFIX_ALT})[-_\s]?(\d{{2,5}}(?:-\d{{1,2}})?)(?:[^0-9A-Z]|$)",
+    rf"(?:^|[^A-Z0-9])({_DOMESTIC_PREFIX_ALT})[-_\s]?(\d{{2,5}}(?:[-_\s]?(?:EP|AV)\d{{1,3}}|-\d{{1,2}})?|\d{{1,2}}-EP\d{{1,3}})(?:[^0-9A-Z]|$)",
     re.IGNORECASE,
 )
 
@@ -113,12 +113,12 @@ def detect_crack_model(text: str) -> str:
         return ""
     upper = text.upper()
     patterns = (
-        ("LTX", r"(?:^|[-_.\s\[\(【])LTX(?:[-_.\s\]\)】]|模型|破解|$)"),
-        ("TECO", r"(?:^|[-_.\s\[\(【])TECO(?:GAN)?(?:[-_.\s\]\)】]|模型|破解|$)"),
-        ("TGP", r"(?:^|[-_.\s\[\(【])(?:TGP|TG[-_]?PLUS)(?:[-_.\s\]\)】]|模型|破解|$)"),
-        ("LADEN", r"(?:^|[-_.\s\[\(【])LADE[N]?(?:[-_.\s\]\)】]|模型|破解|$)"),
-        ("DCP", r"(?:^|[-_.\s\[\(【])(?:DEEPCREAM|DCP)(?:[-_.\s\]\)】]|模型|破解|$)"),
-        ("JP", r"(?:^|[-_.\s\[\(【])JAVPLAYER(?:[-_.\s\]\)】]|模型|破解|$)"),
+        ("LTX", r"(?:^|[-_.\s\[\(【·•/])LTX(?:[-_.\s\]\)】·•/]|模型|破解|$)"),
+        ("TECO", r"(?:^|[-_.\s\[\(【·•/])TECO(?:GAN)?(?:[-_.\s\]\)】·•/]|模型|破解|$)"),
+        ("TGP", r"(?:^|[-_.\s\[\(【·•/])(?:TGP|TG[-_]?PLUS)(?:[-_.\s\]\)】·•/]|模型|破解|$)"),
+        ("LADEN", r"(?:^|[-_.\s\[\(【·•/])LADE[N]?(?:[-_.\s\]\)】·•/]|模型|破解|$)"),
+        ("DCP", r"(?:^|[-_.\s\[\(【·•/])(?:DEEPCREAM|DCP)(?:[-_.\s\]\)】·•/]|模型|破解|$)"),
+        ("JP", r"(?:^|[-_.\s\[\(【·•/])JAVPLAYER(?:[-_.\s\]\)】·•/]|模型|破解|$)"),
     )
     for name, pat in patterns:
         if re.search(pat, upper):
@@ -128,7 +128,9 @@ def detect_crack_model(text: str) -> str:
     return ""
 
 
-def _extract_features(text: str, category: str) -> Tuple[List[str], bool, bool, bool, bool, str, bool, bool, bool]:
+def _extract_features(
+    text: str, category: str, number: str = "", stem: str = ""
+) -> Tuple[List[str], str, bool, bool, bool, bool, str, bool, bool, bool]:
     upper = text.upper()
     has_sub = False
     is_cracked = False
@@ -200,23 +202,26 @@ def _extract_features(text: str, category: str) -> Tuple[List[str], bool, bool, 
         elif is_4k:
             tokens.append("4K")
 
-    return tokens, has_sub, is_uncensored, is_cracked, is_ltx, crack_model, is_leak, is_4k, is_8k
+    # Part suffix (-CD1, -CD2, -part1, or _1 / -1 right after the JAV number)
+    part_suffix = ""
+    pm = re.search(r"[-_.\s]?(?:CD|PART|DISC)[-_.\s]?(\d{1,2})(?:[^0-9]|$)", upper)
+    if pm:
+        part_suffix = f"-CD{int(pm.group(1))}"
+    elif number and stem:
+        cleaned_stem = NOISE_RE.sub(" ", stem).upper()
+        num_parts = [re.escape(part) for part in re.split(r"[-_\s]+", number.upper()) if part]
+        num_pat = r"[-_\s]*".join(num_parts)
+        m_num = re.search(num_pat, cleaned_stem) if num_pat else None
+        if m_num:
+            tail = cleaned_stem[m_num.end() :]
+            pm2 = re.match(
+                r"^(?:[-_.\s]+)([1-9])(?=$|[-_.\s](?:4K|8K|UHD|FHD|HD|VR|C|U|UC|LTX|CH|CHS|CHT|SUB|1080P|2160P|4320P|X264|X265|HEVC|H264|H265|RESTORED|UNCENSORED|LEAK)\b)",
+                tail,
+            )
+            if pm2:
+                part_suffix = f"-CD{int(pm2.group(1))}"
 
-
-def _extract_part_suffix(stem: str, context: str, number: str) -> str:
-    explicit = PART_RE.search(stem)
-    if explicit:
-        return f"-CD{int(explicit.group(1))}"
-
-    number_pattern = r"[-_\s]*".join(re.escape(part) for part in re.split(r"[-_]", number))
-    match = re.search(rf"(?<![A-Z0-9]){number_pattern}(?![A-Z0-9])", stem, re.IGNORECASE)
-    if match:
-        bare = BARE_PART_RE.match(stem, match.end())
-        if bare:
-            return f"-CD{bare.group(1)}"
-
-    explicit = PART_RE.search(context)
-    return f"-CD{int(explicit.group(1))}" if explicit else ""
+    return tokens, part_suffix, has_sub, is_uncensored, is_cracked, is_ltx, crack_model, is_leak, is_4k, is_8k
 
 
 def extract_number(text: str) -> Optional[Tuple[str, str]]:
@@ -230,22 +235,32 @@ def extract_number(text: str) -> Optional[Tuple[str, str]]:
         return None
 
     cleaned = NOISE_RE.sub(" ", text)
-    if BLURAY_RE.search(cleaned):
-        match = FC2_RE.search(cleaned) or HEYZO_RE.search(cleaned) or T28_RE.search(cleaned)
-        if not match:
-            invalid_prefixes = FALSE_PREFIXES | {"MOVIE", "FILM", "SERIES", "SEASON"}
-            match = next((code for code in BLURAY_NUMBER_RE.finditer(cleaned)
-                          if code.group(1).upper() not in invalid_prefixes), None)
-        if not match:
+    cleaned = re.sub(
+        r"(?:^|[^0-9])(?:19|20)\d{2}[-./]\d{2}[-./]\d{2}(?=[A-Z]{2,6}-\d{2,5})",
+        " ",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"(?<![A-Z0-9])\d(?!DSVR[-_\s])(?=[A-Z]{2,6}-\d{2,5}(?:[^0-9]|$))",
+        " ",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+
+    if BLURAY_RE.search(text):
+        # Allow BluRay/BDRip/REMUX JAV releases only when an explicit hyphenated JAV ID is present
+        m_br = re.search(r"(?:^|[^A-Z0-9])(?:\d{3,4})?([A-Z]{2,6})-\d{2,5}(?:[^0-9]|$)", cleaned, re.IGNORECASE)
+        if not m_br or m_br.group(1).upper() in FALSE_PREFIXES:
             return None
-        cleaned = match.group()
 
     # 0. Domestic / Chinese AV (Madou, Tianmei, 91CM, Xingkong, etc.)
     m = DOMESTIC_RE.search(cleaned)
     if m:
         prefix = m.group(1).upper()
-        digits = m.group(2)
-        return f"{prefix}-{digits}", "domestic"
+        digits = re.sub(r"[-_\s]+", "-", m.group(2).upper()).strip("-")
+        if not (prefix == "ID" and detect_crack_model(text)):
+            return f"{prefix}-{digits}", "domestic"
 
     # 1. FC2
     m = FC2_RE.search(cleaned)
@@ -275,6 +290,11 @@ def extract_number(text: str) -> Optional[Tuple[str, str]]:
         digits = m.group(2)
         return f"{prefix}-{digits}", "amateur"
 
+    # 5.5 Preserve trailing Z for IBW releases (e.g. IBW-495Z -> IBW-495Z)
+    m = re.search(r"(?:^|[^A-Z0-9])(IBW)[-_\\s]?(\d{2,5}Z)(?=[^A-Z0-9]|$)", cleaned, re.IGNORECASE)
+    if m:
+        return f"IBW-{m.group(2).upper()}", "censored"
+
     # 6. Standard JAV
     for m in STANDARD_RE.finditer(cleaned):
         prefix = m.group(1).upper()
@@ -293,7 +313,15 @@ def extract_number(text: str) -> Optional[Tuple[str, str]]:
             cat = "amateur"
         return f"{prefix}-{digits}", cat
 
-    # 7. Tokyo-Hot
+    # 7. DMM CID format (e.g. 1start00477hhb -> START-477, 41bndv00388 -> BNDV-388)
+    for m in DMM_CID_RE.finditer(cleaned):
+        prefix = m.group(1).upper()
+        digits = m.group(2)
+        if prefix in FALSE_PREFIXES:
+            continue
+        return f"{prefix}-{digits}", "censored"
+
+    # 8. Tokyo-Hot
     if "TOKYO" in text.upper() or "TOKYOHOT" in text.upper():
         m = TOKYOHOT_RE.search(cleaned)
         if m:
@@ -322,6 +350,7 @@ def parse_file(file_path: str | Path, extra_context: str = "") -> Optional[Parse
     brand = lookup_domestic_brand(number) if category == "domestic" else ""
     (
         tokens,
+        part_suffix,
         has_sub,
         is_uncensored,
         is_cracked,
@@ -330,7 +359,7 @@ def parse_file(file_path: str | Path, extra_context: str = "") -> Optional[Parse
         is_leak,
         is_4k,
         is_8k,
-    ) = _extract_features(combined_ctx, category)
+    ) = _extract_features(combined_ctx, category, number=number, stem=stem)
 
     return ParsedFile(
         raw_name=p.name,
@@ -338,7 +367,7 @@ def parse_file(file_path: str | Path, extra_context: str = "") -> Optional[Parse
         category=category,
         brand=brand,
         suffix_tokens=tokens,
-        part_suffix=_extract_part_suffix(stem, combined_ctx, number),
+        part_suffix=part_suffix,
         has_chinese_sub=has_sub,
         is_uncensored=is_uncensored,
         is_cracked=is_cracked,
@@ -349,3 +378,68 @@ def parse_file(file_path: str | Path, extra_context: str = "") -> Optional[Parse
         is_8k=is_8k,
         ext=ext,
     )
+
+
+def apply_forced_feature_tag(parsed: ParsedFile, forced_tag: str) -> ParsedFile:
+    """Apply an explicit user-selected feature override tag onto a ParsedFile and rebuild suffix_tokens."""
+    tag = str(forced_tag or "").strip().lower()
+    if not tag or tag == "auto":
+        return parsed
+
+    if tag in ("ltx",):
+        parsed.is_cracked = True
+        parsed.is_ltx = True
+        parsed.crack_model = "LTX"
+        parsed.is_leak = False
+        parsed.is_uncensored = False
+    elif tag in ("cracked", "uc", "u"):
+        parsed.is_cracked = True
+        parsed.is_ltx = False
+        parsed.crack_model = ""
+        parsed.is_leak = False
+        parsed.is_uncensored = False
+    elif tag in ("leak", "流出"):
+        parsed.is_leak = True
+        parsed.is_cracked = False
+        parsed.is_ltx = False
+        parsed.crack_model = ""
+        parsed.is_uncensored = False
+    elif tag in ("uncensored", "无码"):
+        parsed.is_uncensored = True
+        parsed.is_cracked = False
+        parsed.is_ltx = False
+        parsed.crack_model = ""
+        parsed.is_leak = False
+        if parsed.category == "censored":
+            parsed.category = "uncensored"
+    elif tag in ("chinese", "c", "sub", "中字"):
+        parsed.has_chinese_sub = True
+    else:
+        return parsed
+
+    tokens: List[str] = []
+    if parsed.is_leak:
+        tokens.append("流出")
+        if parsed.has_chinese_sub:
+            tokens.append("C")
+    elif parsed.is_ltx:
+        tokens.append("LTX")
+        if parsed.has_chinese_sub:
+            tokens.append("C")
+    elif parsed.is_cracked:
+        model = (parsed.crack_model or "").strip()
+        if model and model != "AI":
+            tokens.append(model)
+            if parsed.has_chinese_sub:
+                tokens.append("C")
+        else:
+            tokens.append("UC" if parsed.has_chinese_sub else "U")
+    elif parsed.has_chinese_sub:
+        tokens.append("C")
+
+    if parsed.is_8k:
+        tokens.append("8K")
+    elif parsed.is_4k:
+        tokens.append("4K")
+    parsed.suffix_tokens = tokens
+    return parsed

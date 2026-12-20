@@ -13,36 +13,6 @@ from .base import HttpClient
 GFRIENDS_TREE_URL = "https://raw.githubusercontent.com/gfriends/gfriends/master/Filetree.json"
 GFRIENDS_CDN = "https://raw.githubusercontent.com/gfriends/gfriends/master/Content"
 
-_BRACKET_RE = re.compile(r"[（(【\[]([^）)】\]]+)[）)】\]]")
-_ALIAS_SPLIT_RE = re.compile(r"[/／,，、;；]+")
-
-
-def extract_actor_aliases(actor_name: str) -> List[str]:
-    """Extract normalized candidate names from raw text, whitespace-stripped form, and bracketed aliases."""
-    raw = str(actor_name or "").strip()
-    if not raw:
-        return []
-
-    candidates: List[str] = []
-    seen = set()
-
-    def _push(val: str) -> None:
-        v = val.strip()
-        if not v:
-            return
-        for item in (v, re.sub(r"\s+", "", v)):
-            if item and item not in seen:
-                seen.add(item)
-                candidates.append(item)
-
-    _push(raw)
-    base = re.sub(r"\s+", " ", _BRACKET_RE.sub(" ", raw)).strip()
-    _push(base)
-    for grp in _BRACKET_RE.findall(raw):
-        for part in _ALIAS_SPLIT_RE.split(grp):
-            _push(part)
-    return candidates
-
 
 class GfriendsResolver:
     def __init__(self, cache_dir: Path, client: HttpClient):
@@ -81,25 +51,48 @@ class GfriendsResolver:
                     stem = Path(fname).stem.strip()
                     if stem:
                         url = f"{GFRIENDS_CDN}/{folder}/{rel_url}"
-                        for key in dict.fromkeys((stem, re.sub(r"\s+", "", stem))):
+                        nospace = re.sub(r"\s+", "", stem)
+                        for key in (stem, nospace):
                             if key and key not in idx:
                                 idx[key] = url
-                            simp = to_simplified(key)
-                            if simp and simp not in simp_idx:
-                                simp_idx[simp] = url
+                        simp = to_simplified(stem)
+                        simp_nospace = re.sub(r"\s+", "", simp) if simp else ""
+                        for key in (simp, simp_nospace):
+                            if key and key not in simp_idx:
+                                simp_idx[key] = url
         self._index = idx
         self._simp_index = simp_idx
         return idx
+
+    @staticmethod
+    def _candidate_names(actor_name: str) -> List[str]:
+        clean = re.sub(r"\s+", " ", (actor_name or "")).strip()
+        if not clean:
+            return []
+        raw_parts = [clean]
+        base = re.sub(r"[（(].*?[）)]", "", clean).strip()
+        if base:
+            raw_parts.append(base)
+        for grp in re.findall(r"[（(]([^）)]+)[）)]", clean):
+            for sub in re.split(r"[,，、/]", grp):
+                s = sub.strip()
+                if s:
+                    raw_parts.append(s)
+        cands: List[str] = []
+        for p in raw_parts:
+            for v in (p, re.sub(r"\s+", "", p), to_simplified(p), re.sub(r"\s+", "", to_simplified(p))):
+                if v and v not in cands:
+                    cands.append(v)
+        return cands
 
     def lookup(self, actor_name: str) -> str:
         if not actor_name:
             return ""
         idx = self._load_index()
         simp_idx = self._simp_index or {}
-        for cand in extract_actor_aliases(actor_name):
+        for cand in self._candidate_names(actor_name):
             if cand in idx:
                 return idx[cand]
-            simp = to_simplified(cand)
-            if simp in simp_idx:
-                return simp_idx[simp]
+            if cand in simp_idx:
+                return simp_idx[cand]
         return ""

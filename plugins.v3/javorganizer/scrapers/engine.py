@@ -6,13 +6,12 @@ import re
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 from ..models import ActorInfo, JavMetadata, ParsedFile
-from ..translator import to_simplified
-from . import avbase, dmm, fc2, javbus, javdb, madou, mgstage, r18dev
+from . import avbase, dmm, fc2, jav321, javbus, javdb, javgg, javmenu, madou, mgstage, r18dev
 from .base import HttpClient
-from .gfriends import GfriendsResolver, extract_actor_aliases
+from .gfriends import GfriendsResolver
 
 _LOW_RES_COVER_RE = re.compile(
     r"(?:(?:p[st]|_s|js)\.jpg|/digital/amateur/[^/]+/[^/]+(?:jp|js)\.jpg)(?:\?|$)",
@@ -24,17 +23,65 @@ def _is_low_res_thumb(url: str) -> bool:
     return bool(url and _LOW_RES_COVER_RE.search(url))
 
 
+def _is_blocked_image_host(url: str) -> bool:
+    """Hosts whose direct image URLs consistently return HTTP 403."""
+    low = (url or "").lower()
+    return "://www.jav321.com/" in low or "://jav321.com/" in low
+
+
 def _is_preferred_hd_cover(url: str) -> bool:
     low = (url or "").lower()
-    return bool(url and not _is_low_res_thumb(url) and "jdbstatic.com" not in low and "javdb" not in low)
+    return bool(
+        url
+        and not _is_low_res_thumb(url)
+        and not _is_blocked_image_host(url)
+        and "jdbstatic.com" not in low
+        and "javdb" not in low
+    )
 
-DEFAULT_SOURCES = ["r18dev", "dmm", "javbus", "javdb", "avbase", "mgstage", "fc2", "madou"]
+DEFAULT_SOURCES = [
+    "r18dev",
+    "dmm",
+    "javbus",
+    "javdb",
+    "avbase",
+    "mgstage",
+    "jav321",
+    "javmenu",
+    "javgg",
+    "fc2",
+    "madou",
+]
 
 # Filter out low-value promotional tags
 NOISE_GENRES = {
     "ハイビジョン", "独占配信", "単体作品", "サンプル動画", "4時間以上作品",
     "DMM exclusive", "Featured Actress", "Hi-Def",
 }
+
+
+_KANA_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff]")
+_CJK_OR_KANA_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+
+
+def _is_japanese_collision_for_domestic(meta: JavMetadata) -> bool:
+    """Reject Japanese JAV metadata when scraping domestic Chinese titles (e.g. RS-012 麗美)."""
+    if not meta:
+        return False
+    if meta.source in ("r18dev", "dmm", "mgstage", "jav321", "javbus", "fc2"):
+        return True
+    cov = (meta.cover_url or "").lower()
+    if any(d in cov for d in ("pics.dmm.co.jp", "awsimgsrc.dmm.co.jp", "r18.dev", "mgstage.com")):
+        return True
+    title_all = f"{meta.title or ''} {meta.original_title or ''} {meta.title_zh or ''}"
+    if _KANA_RE.search(title_all):
+        return True
+    if meta.source == "javmenu":
+        t_clean = re.sub(r"\s+", "", meta.title or "")
+        studio_txt = f"{meta.studio or ''} {meta.maker or ''} {meta.series or ''} {t_clean}"
+        if len(t_clean) <= 4 and not any(k in studio_txt for k in ("麻豆", "果冻", "天美", "星空", "蜜桃", "精东", "皇家", "红斯", "糖心", "91")):
+            return True
+    return False
 
 
 class ScraperEngine:
@@ -103,15 +150,15 @@ class ScraperEngine:
 
     def _route_sources(self, category: str) -> List[str]:
         if category == "domestic":
-            order = ["madou", "javdb"]
+            order = ["madou", "javdb", "javmenu"]
         elif category == "fc2":
             order = ["fc2", "javdb", "javbus"]
         elif category == "amateur":
-            order = ["mgstage", "avbase", "javdb", "javbus", "dmm", "r18dev"]
+            order = ["jav321", "mgstage", "avbase", "javdb", "javmenu", "javbus", "dmm", "r18dev", "javgg"]
         elif category == "uncensored":
-            order = ["javbus", "javdb", "avbase"]
+            order = ["javbus", "javdb", "avbase", "javmenu", "javgg"]
         else:
-            order = ["r18dev", "dmm", "javbus", "javdb", "avbase"]
+            order = ["r18dev", "dmm", "javbus", "javdb", "avbase", "jav321", "javmenu", "javgg"]
         return [s for s in order if s in self.enabled_sources]
 
     def _call_source_once(self, source: str, number: str) -> Optional[JavMetadata]:
@@ -130,6 +177,12 @@ class ScraperEngine:
                 return javdb.scrape(self.client, number, cookie_str=self.javdb_cookie)
             if source == "mgstage":
                 return mgstage.scrape(self.client, number)
+            if source == "jav321":
+                return jav321.scrape(self.client, number)
+            if source == "javmenu":
+                return javmenu.scrape(self.client, number)
+            if source == "javgg":
+                return javgg.scrape(self.client, number)
             if source == "fc2":
                 return fc2.scrape(self.client, number)
         except Exception:
@@ -185,24 +238,36 @@ class ScraperEngine:
                     return val
             return None
 
-        merged.original_title = pick_first(["r18dev", "dmm", "mgstage", "javbus", "avbase", "fc2", "madou", "javdb"], "original_title") or ""
-        merged.title = pick_first(["madou", "javdb", "r18dev", "dmm", "mgstage", "javbus", "avbase", "fc2"], "title") or merged.original_title
-        merged.title_zh = pick_first(["madou", "javdb"], "title_zh") or ""
-        merged.plot = pick_first(["r18dev", "dmm", "mgstage", "avbase", "javdb", "javbus", "madou"], "plot") or ""
+        def pick_first_cjk(prio: List[str], attr: str):
+            for s in prio:
+                if s in results:
+                    val = getattr(results[s], attr, None)
+                    if isinstance(val, str) and val.strip() and _CJK_OR_KANA_RE.search(val):
+                        return val
+            for m in results.values():
+                val = getattr(m, attr, None)
+                if isinstance(val, str) and val.strip() and _CJK_OR_KANA_RE.search(val):
+                    return val
+            return pick_first(prio, attr)
+
+        merged.original_title = pick_first_cjk(["dmm", "r18dev", "mgstage", "jav321", "javbus", "avbase", "javmenu", "javgg", "fc2", "madou", "javdb"], "original_title") or ""
+        merged.title = pick_first(["madou", "javdb", "javmenu", "r18dev", "dmm", "mgstage", "jav321", "javbus", "avbase", "javgg", "fc2"], "title") or merged.original_title
+        merged.title_zh = pick_first(["madou", "javdb", "javmenu"], "title_zh") or ""
+        merged.plot = pick_first_cjk(["r18dev", "dmm", "mgstage", "jav321", "avbase", "javdb", "javbus", "javmenu", "madou"], "plot") or ""
         if not merged.plot and category in ("censored", "amateur"):
             merged.plot = dmm.fetch_xcity_plot(self.client, number) or dmm.fetch_jav321_plot(self.client, number) or ""
-        merged.release_date = pick_first(["r18dev", "dmm", "javdb", "javbus", "mgstage", "fc2", "madou", "avbase"], "release_date") or ""
-        merged.year = pick_first(["r18dev", "dmm", "javdb", "javbus", "mgstage", "fc2", "madou", "avbase"], "year") or ""
-        merged.runtime = pick_first(["r18dev", "dmm", "javdb", "javbus", "mgstage", "avbase"], "runtime") or 0
-        merged.director = pick_first(["r18dev", "dmm", "javbus", "avbase", "javdb"], "director") or ""
-        merged.studio = pick_first(["madou", "r18dev", "dmm", "mgstage", "avbase", "javbus", "javdb", "fc2"], "studio") or ""
-        merged.maker = pick_first(["madou", "r18dev", "dmm", "mgstage", "avbase", "javbus", "javdb", "fc2"], "maker") or merged.studio
-        merged.label = pick_first(["r18dev", "dmm", "mgstage", "avbase", "javbus", "javdb"], "label") or ""
-        merged.series = pick_first(["r18dev", "dmm", "mgstage", "avbase", "javbus", "javdb"], "series") or ""
+        merged.release_date = pick_first(["r18dev", "dmm", "javdb", "javbus", "mgstage", "jav321", "javmenu", "javgg", "fc2", "madou", "avbase"], "release_date") or ""
+        merged.year = pick_first(["r18dev", "dmm", "javdb", "javbus", "mgstage", "jav321", "javmenu", "javgg", "fc2", "madou", "avbase"], "year") or ""
+        merged.runtime = pick_first(["r18dev", "dmm", "javdb", "javbus", "mgstage", "jav321", "javmenu", "javgg", "avbase"], "runtime") or 0
+        merged.director = pick_first(["r18dev", "dmm", "javbus", "avbase", "javmenu", "javdb", "javgg"], "director") or ""
+        merged.studio = pick_first(["madou", "r18dev", "dmm", "mgstage", "jav321", "avbase", "javbus", "javmenu", "javgg", "javdb", "fc2"], "studio") or ""
+        merged.maker = pick_first(["madou", "r18dev", "dmm", "mgstage", "jav321", "avbase", "javbus", "javmenu", "javgg", "javdb", "fc2"], "maker") or merged.studio
+        merged.label = pick_first(["r18dev", "dmm", "mgstage", "jav321", "avbase", "javbus", "javmenu", "javgg", "javdb"], "label") or ""
+        merged.series = pick_first(["r18dev", "dmm", "mgstage", "jav321", "avbase", "javbus", "javmenu", "javdb"], "series") or ""
         merged.cover_url = ""
         rejected_covers = set()
-        # Strictly prefer unwatermarked HD sources first (avoid ps.jpg low-res, DMM now_printing, & javdb watermarked covers)
-        for s in ["r18dev", "dmm", "mgstage", "avbase", "javbus", "madou", "fc2"]:
+        # Strictly prefer unwatermarked HD sources first (avoid ps.jpg low-res, DMM now_printing, blocked jav321 host, & javdb watermarked covers)
+        for s in ["r18dev", "dmm", "mgstage", "avbase", "javbus", "jav321", "madou", "fc2"]:
             if s in results:
                 cu = results[s].cover_url
                 if _is_preferred_hd_cover(cu):
@@ -212,95 +277,99 @@ class ScraperEngine:
                     merged.cover_url = cu
                     break
         if not merged.cover_url and category in ("censored", "amateur"):
-            merged.cover_url = (dmm.probe_dmm_cover(self.client, number)
-                                or dmm.search_amazon_jp_cover(self.client, number)
-                                or dmm.fetch_jav321_cover(self.client, number))
+            cand_fallback = (
+                dmm.probe_dmm_cover(self.client, number)
+                or dmm.search_amazon_jp_cover(self.client, number)
+                or dmm.fetch_jav321_cover(self.client, number)
+            )
+            if cand_fallback and not _is_blocked_image_host(cand_fallback):
+                merged.cover_url = cand_fallback
         if not merged.cover_url:
-            for s in ["r18dev", "dmm", "mgstage", "avbase", "javbus", "madou", "fc2", "javdb"]:
+            for s in ["r18dev", "dmm", "mgstage", "avbase", "javbus", "jav321", "javmenu", "javgg", "madou", "fc2", "javdb"]:
+                if (
+                    s in results
+                    and results[s].cover_url
+                    and results[s].cover_url not in rejected_covers
+                    and not _is_blocked_image_host(results[s].cover_url)
+                ):
+                    merged.cover_url = results[s].cover_url
+                    break
+        if not merged.cover_url:
+            for s in ["r18dev", "dmm", "mgstage", "avbase", "javbus", "jav321", "javmenu", "javgg", "madou", "fc2", "javdb"]:
                 if s in results and results[s].cover_url and results[s].cover_url not in rejected_covers:
                     merged.cover_url = results[s].cover_url
                     break
 
         merged.poster_url = ""
-        for s in ["r18dev", "dmm", "mgstage"]:
+        for s in ["r18dev", "dmm", "mgstage", "avbase", "jav321"]:
             if s in results:
                 pu = results[s].poster_url
-                if pu and not _is_low_res_thumb(pu):
+                if pu and not _is_low_res_thumb(pu) and not _is_blocked_image_host(pu):
                     merged.poster_url = pu
                     break
         merged.source_url = pick_first(merged.sources_used, "source_url") or ""
 
-        # Rating & votes (prefer JavDB)
+        # Rating & votes (prefer JavDB, fallback to Jav321)
         if "javdb" in results and results["javdb"].rating > 0:
             merged.rating = results["javdb"].rating
             merged.votes = results["javdb"].votes
+        elif "jav321" in results and results["jav321"].rating > 0:
+            merged.rating = results["jav321"].rating
 
-        # Merge actors: prioritize male-free sources, filter javdb extras via Gfriends, collapse bracket aliases
-        def _alias_keys(raw_name: str) -> set[str]:
-            return {to_simplified(re.sub(r"\s+", "", al)).lower() for al in extract_actor_aliases(raw_name) if al}
+        # Merge actors deduplicated (normalizing parenthesized aliases & whitespace), enrich with Gfriends avatar
+        def _actor_keys(raw_name: str) -> List[str]:
+            parts = [raw_name.strip()]
+            base = re.sub(r"[（(].*?[）)]", "", raw_name).strip()
+            if base:
+                parts.append(base)
+            for grp in re.findall(r"[（(]([^）)]+)[）)]", raw_name):
+                for sub in re.split(r"[,，、/]", grp):
+                    if sub.strip():
+                        parts.append(sub.strip())
+            return [re.sub(r"\s+", "", p) for p in parts if p]
 
-        actor_entries: List[Dict[str, Any]] = []
+        seen_actors: Dict[str, ActorInfo] = {}
+        alias_map: Dict[str, str] = {}
 
-        def _merge_or_add(act: ActorInfo, allow_new: bool = True) -> bool:
-            raw_name = act.name.strip()
-            if not raw_name:
-                return False
-            keys = _alias_keys(raw_name)
-            aliases = extract_actor_aliases(raw_name)
-            for ent in actor_entries:
-                if ent["keys"] & keys:
-                    ent["keys"] |= keys
-                    for al in aliases:
-                        if al not in ent["aliases"]:
-                            ent["aliases"].append(al)
-                    if not ent["actor"].thumb and act.thumb:
-                        ent["actor"].thumb = act.thumb
-                    cur_name = ent["actor"].name
-                    if ("(" in cur_name or "（" in cur_name) and "(" not in raw_name and "（" not in raw_name:
-                        ent["actor"].name = raw_name
-                    return True
-            if not allow_new:
-                return False
-            actor_entries.append(
-                {
-                    "actor": ActorInfo(name=raw_name, thumb=act.thumb, role=act.role or "女优"),
-                    "keys": keys,
-                    "aliases": aliases,
-                }
-            )
-            return True
+        def _merge_actor(a: ActorInfo) -> None:
+            name = a.name.strip()
+            if not name:
+                return
+            keys = _actor_keys(name)
+            canonical = next((alias_map[k] for k in keys if k in alias_map), None)
+            if canonical is None:
+                canonical = re.sub(r"[（(].*?[）)]", "", name).strip() or name
+                seen_actors[canonical] = ActorInfo(name=canonical, thumb=a.thumb, role=a.role or "女优")
+            elif not seen_actors[canonical].thumb and a.thumb:
+                seen_actors[canonical].thumb = a.thumb
+            for k in keys:
+                alias_map.setdefault(k, canonical)
 
-        for s in ["r18dev", "dmm", "mgstage", "javbus", "avbase", "fc2", "madou"]:
-            if s in results:
-                for a in results[s].actors:
-                    _merge_or_add(a, allow_new=True)
+        for s in ["r18dev", "dmm", "mgstage", "jav321", "javbus", "avbase", "javmenu", "javgg", "fc2"]:
+            if s not in results:
+                continue
+            for a in results[s].actors:
+                _merge_actor(a)
 
         if "javdb" in results:
-            has_primary_actors = len(actor_entries) > 0
+            had_primary = bool(seen_actors)
             for a in results["javdb"].actors:
-                if not has_primary_actors:
-                    _merge_or_add(a, allow_new=True)
-                else:
-                    if not _merge_or_add(a, allow_new=False):
-                        gf_hit = self.gfriends.lookup(a.name)
-                        if gf_hit:
-                            _merge_or_add(ActorInfo(name=a.name.strip(), thumb=gf_hit, role=a.role or "女优"), allow_new=True)
+                name = a.name.strip()
+                if not name:
+                    continue
+                keys = _actor_keys(name)
+                if not had_primary or any(k in alias_map for k in keys) or self.gfriends.lookup(name):
+                    _merge_actor(a)
 
-        for ent in actor_entries:
-            actor = ent["actor"]
+        for actor in seen_actors.values():
             gf = self.gfriends.lookup(actor.name)
-            if not gf:
-                for al in ent["aliases"]:
-                    gf = self.gfriends.lookup(al)
-                    if gf:
-                        break
             if gf:
                 actor.thumb = gf
-        merged.actors = [ent["actor"] for ent in actor_entries]
+        merged.actors = list(seen_actors.values())
 
         # Merge genres deduplicated
         genres: List[str] = []
-        for s in ["javdb", "r18dev", "dmm", "javbus", "mgstage", "avbase", "fc2"]:
+        for s in ["javdb", "javmenu", "r18dev", "dmm", "javbus", "mgstage", "jav321", "avbase", "javgg", "fc2"]:
             if s not in results:
                 continue
             for g in results[s].genres:
@@ -309,7 +378,7 @@ class ScraperEngine:
         merged.genres = genres[:20]
 
         # Sample images
-        for s in ["r18dev", "dmm", "mgstage", "avbase", "javbus", "javdb"]:
+        for s in ["r18dev", "dmm", "mgstage", "jav321", "avbase", "javbus", "javdb"]:
             if s in results and results[s].sample_images:
                 merged.sample_images = results[s].sample_images
                 break
@@ -320,21 +389,34 @@ class ScraperEngine:
         if not force_refresh:
             cached = self.get_cached(parsed.number)
             if cached:
-                return cached
+                if parsed.category == "domestic" and _is_japanese_collision_for_domestic(cached):
+                    cached = None
+                else:
+                    return cached
 
         sources = self._route_sources(parsed.category)
         results: Dict[str, JavMetadata] = {}
         cover_check_cache: Dict[str, bool] = {}
         for src in sources:
+            has_plot = any(r.plot for r in results.values())
+            has_hd_cover = any(self._is_verified_hd_cover(r.cover_url, cover_check_cache) for r in results.values())
+            if src == "javgg" and results:
+                continue
+            if src == "javmenu" and results and ("javdb" in results or (has_hd_cover and has_plot)):
+                continue
             meta = self._call_source(src, parsed.number)
             if meta:
+                if parsed.category == "domestic" and _is_japanese_collision_for_domestic(meta):
+                    continue
                 results[src] = meta
                 has_plot = any(r.plot for r in results.values())
                 has_hd_cover = any(self._is_verified_hd_cover(r.cover_url, cover_check_cache) for r in results.values())
-                if parsed.category == "amateur" and ("mgstage" in results or "avbase" in results or "javdb" in results) and any(
+                # Amateur releases rarely exist on R18/DMM; stop once Jav321, MGStage, AVBase, or JavDB yields title & verified HD cover
+                if parsed.category == "amateur" and ("jav321" in results or "mgstage" in results or "avbase" in results or "javdb" in results) and any(
                     r.title and self._is_verified_hd_cover(r.cover_url, cover_check_cache) for r in results.values()
                 ):
                     break
+                # Stop early once we have rich sources AND a verified unwatermarked HD cover AND plot
                 if "r18dev" in results and "javdb" in results and has_plot and has_hd_cover:
                     break
                 if len(results) >= 2 and has_hd_cover and has_plot:
@@ -354,3 +436,19 @@ class ScraperEngine:
         aggregated = self._aggregate(parsed.number, parsed.category, results, cover_check_cache=cover_check_cache)
         self.save_cache(aggregated)
         return aggregated
+
+    def fetch_japanese_metadata(self, parsed: ParsedFile) -> Optional[JavMetadata]:
+        """Try Japanese-native sources (skipping r18dev) to recover original Japanese title/plot."""
+        if not parsed or not parsed.number:
+            return None
+        enabled = set(self.enabled_sources or [])
+        for src in ("dmm", "javbus", "jav321", "mgstage", "avbase"):
+            if enabled and src not in enabled:
+                continue
+            meta = self._call_source(src, parsed.number)
+            if not meta:
+                continue
+            cand = (meta.original_title or meta.title or "").strip()
+            if cand and _CJK_OR_KANA_RE.search(cand):
+                return meta
+        return None

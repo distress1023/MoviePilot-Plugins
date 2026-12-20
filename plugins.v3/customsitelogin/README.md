@@ -6,6 +6,7 @@ MoviePilot V3 插件：管理色花堂多账号签到与 Chiphell 每日奖励�
 
 - 色花堂同时兼容 `sehuatang.org` 与 `sehuatang.net` 域名（含 CookieCloud 读取、登录核验与验证码签到）。
 - 修复保存其他站点设置时误触发已绑定色花堂账号来源校验的问题。
+- Chiphell 改用独立的 cloakbrowser 无头浏览器携带 Cookie 访问站点，打开页面后访问心跳 `home.php?mod=spacecp&ac=pm&op=checknewpm`，由 Discuz X5 正式触发「每天登录」积分规则，再读取积分规则与流水核验到账；可避开 EdgeOne 对纯 requests 请求的拦截，且每天 5 轮不再从 00:00 提前开跑。
 
 ## v1.8.5
 

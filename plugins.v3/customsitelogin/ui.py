@@ -340,12 +340,12 @@ def form(plugin):
         note('余额示例：上次 116 → 登录后 117（每日登录 +1）→ 签到后 119（签到 +2）。通知中的签到前后余额为 117 → 119，实际奖励以站点为准。'),
         schedule('sehuatang'),
     ])
-    chiphell = section('3 · Chiphell', '访问网站领取每日登录奖励，并查询奖励记录确认是否到账。', [
+    chiphell = section('3 · Chiphell', '主动触发站点每日登录，并查询奖励记录确认是否到账。', [
         node('VChip', text='已绑定 UID ' + uids['chiphell'] if uids.get('chiphell') not in (None, '0') else '尚未绑定 UID',
              variant='tonal', size='small', style='margin-bottom:16px;'),
         site_credential_panel('chiphell', '从浏览器请求头复制；需要包含匹配的 *_saltkey 和 *_auth。选择 MP 来源时 Cookie 可留空。'),
         note('默认从 MP CookieCloud 读取；UID 可留空，首次登录成功后自动识别并绑定。也可切换为手动 Cookie。'),
-        node('p', text='窗口内每天最多 5 轮，失败后随机等待 60–120 分钟；确认奖励到账后停止当天检查。页面没有独立的验证码签到开关。', style=MUTED),
+        node('p', text='每天最多 5 轮，失败后随机等待 60–120 分钟；确认奖励到账后停止当天检查。页面没有独立的验证码签到开关。', style=MUTED),
         schedule('chiphell'),
     ])
     channel_options = plugin.notification_channel_options()

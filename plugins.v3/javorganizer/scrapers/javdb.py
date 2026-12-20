@@ -2,46 +2,28 @@
 from __future__ import annotations
 
 import re
+import threading
+import time
 import urllib.parse
 from typing import Dict, List, Optional
 
 from ..models import ActorInfo, JavMetadata
 from .base import HttpClient, clean_text, parse_cookie_string
 
+_JAVDB_LOCK = threading.Lock()
+_LAST_JAVDB_TS = 0.0
+_JAVDB_MIN_INTERVAL = 0.8
 
-def _clean_actor_name(raw: str) -> str:
-    return clean_text(raw or "").replace("♀", "").replace("♂", "").strip()
 
-
-def _parse_javdb_actors(val_el: Any) -> List[ActorInfo]:
-    """Prefer a.actor-female; fall back to skipping actor-male and male glyph siblings."""
-    actors: List[ActorInfo] = []
-    seen = set()
-    female_links = val_el.select("a.actor-female")
-    if female_links:
-        for a in female_links:
-            aname = _clean_actor_name(a.get_text())
-            if aname and aname not in seen:
-                seen.add(aname)
-                actors.append(ActorInfo(name=aname, role="女优"))
-        return actors
-
-    for a in val_el.select("a"):
-        classes = [str(c).lower() for c in (a.get("class") or [])]
-        raw_txt = a.get_text() or ""
-        if "actor-male" in classes or "♂" in raw_txt:
-            continue
-        nxt = a.find_next_sibling()
-        if nxt is not None:
-            nxt_txt = nxt.get_text() or ""
-            nxt_cls = " ".join(str(c).lower() for c in (nxt.get("class") or []))
-            if "♂" in nxt_txt or ("male" in nxt_cls and "female" not in nxt_cls):
-                continue
-        aname = _clean_actor_name(raw_txt)
-        if aname and aname not in seen:
-            seen.add(aname)
-            actors.append(ActorInfo(name=aname, role="女优"))
-    return actors
+def _throttle_javdb(client: HttpClient) -> None:
+    global _LAST_JAVDB_TS
+    if not isinstance(client, HttpClient) or getattr(client, "_session_override", None) is not None:
+        return
+    with _JAVDB_LOCK:
+        wait = _JAVDB_MIN_INTERVAL - (time.monotonic() - _LAST_JAVDB_TS)
+        if wait > 0:
+            time.sleep(wait)
+        _LAST_JAVDB_TS = time.monotonic()
 
 
 def scrape(client: HttpClient, number: str, cookie_str: str = "") -> Optional[JavMetadata]:
@@ -59,6 +41,7 @@ def scrape(client: HttpClient, number: str, cookie_str: str = "") -> Optional[Ja
     for query in list(dict.fromkeys(queries)):
         q = urllib.parse.quote(query)
         search_url = f"https://javdb.com/search?q={q}&f=all"
+        _throttle_javdb(client)
         soup = client.get_soup(search_url, cookies=cookies)
         if not soup:
             continue
@@ -74,6 +57,7 @@ def scrape(client: HttpClient, number: str, cookie_str: str = "") -> Optional[Ja
         return None
 
     detail_url = f"https://javdb.com{detail_href}" if detail_href.startswith("/") else detail_href
+    _throttle_javdb(client)
     dsoup = client.get_soup(detail_url, cookies=cookies)
     if not dsoup:
         return None
@@ -134,9 +118,24 @@ def scrape(client: HttpClient, number: str, cookie_str: str = "") -> Optional[Ja
                 if g and g not in genres:
                     genres.append(g)
         elif "演員" in k or "演员" in k:
-            for actor in _parse_javdb_actors(val_el):
-                if not any(x.name == actor.name for x in actors):
-                    actors.append(actor)
+            female_links = val_el.select("a.actor-female")
+            candidate_links = female_links if female_links else val_el.select("a")
+            for a in candidate_links:
+                aname = clean_text(a.get_text())
+                if not aname:
+                    continue
+                if not female_links:
+                    classes = [c.lower() for c in (a.get("class") or [])]
+                    if "actor-male" in classes:
+                        continue
+                    sib = a.find_next_sibling()
+                    if sib and getattr(sib, "name", "") == "strong":
+                        sib_cls = [c.lower() for c in (sib.get("class") or [])]
+                        sib_txt = clean_text(sib.get_text())
+                        if ("male" in sib_cls and "female" not in sib_cls) or "♂" in sib_txt:
+                            continue
+                if not any(x.name == aname for x in actors):
+                    actors.append(ActorInfo(name=aname, role="女优"))
 
     sample_images = []
     for a in dsoup.select(".preview-images a.tile-item"):

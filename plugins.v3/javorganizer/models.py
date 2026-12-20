@@ -26,42 +26,30 @@ class ParsedFile:
     ext: str = ".mp4"
 
     @property
-    def feature_suffix(self) -> str:
-        """Unified feature suffix shared by movie folder and files, e.g. '-破解', '-C', '-破解-C', '-破解-C-4K'."""
-        tokens: List[str] = []
-        if self.category == "domestic":
-            if self.is_leak:
-                tokens.append("流出")
-        else:
-            if self.is_leak:
-                tokens.append("流出")
-            elif self.is_ltx:
-                tokens.append("LTX")
-            elif self.is_cracked:
-                tokens.append("破解")
-            elif self.is_uncensored and self.category != "fc2":
-                tokens.append("无码")
-            if self.has_chinese_sub:
-                tokens.append("C")
-        if self.is_8k:
-            tokens.append("8K")
-        elif self.is_4k:
-            tokens.append("4K")
-        return ("-" + "-".join(tokens)) if tokens else ""
-
-    @property
     def canonical_suffix(self) -> str:
-        """Build preserved suffix string including optional multi-part suffix."""
-        return f"{self.feature_suffix}{self.part_suffix}"
-
-    @property
-    def folder_stem(self) -> str:
-        """Folder stem preserving feature suffixes without part_suffix, e.g. ABF-403-破解-C."""
-        return f"{self.number}{self.feature_suffix}"
+        """Build preserved suffix string, e.g. '-UC', '-LTX', '-LTX-C', '-C', '-U', '-流出'."""
+        if self.suffix_tokens:
+            joined = "-".join(self.suffix_tokens)
+            return f"-{joined}{self.part_suffix}"
+        if self.is_leak and self.has_chinese_sub:
+            return f"-流出-C{self.part_suffix}"
+        if self.is_leak:
+            return f"-流出{self.part_suffix}"
+        if self.is_ltx and self.has_chinese_sub:
+            return f"-LTX-C{self.part_suffix}"
+        if self.is_ltx:
+            return f"-LTX{self.part_suffix}"
+        if self.is_cracked and self.has_chinese_sub:
+            return f"-UC{self.part_suffix}"
+        if self.is_cracked:
+            return f"-U{self.part_suffix}"
+        if self.has_chinese_sub:
+            return f"-C{self.part_suffix}"
+        return self.part_suffix
 
     @property
     def output_stem(self) -> str:
-        """Final filename stem preserving feature suffixes + part_suffix, e.g. ABF-403-破解-C."""
+        """Final filename stem preserving feature suffixes, e.g. START-663-UC."""
         return f"{self.number}{self.canonical_suffix}"
 
     def get_watermark_badges(self, use_crack_model_badge: bool = True) -> List[str]:
@@ -131,6 +119,7 @@ class JavMetadata:
     source_url: str = ""
     sources_used: List[str] = field(default_factory=list)
     category: str = "censored"
+    title_zh_by_ai: bool = False
     raw_snapshots: Dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -168,6 +157,7 @@ class SubtitleResult:
     language: str = "chs"
     source: str = ""
     translated: bool = False
+    synced: bool = False
 
 
 @dataclass

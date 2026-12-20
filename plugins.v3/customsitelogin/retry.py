@@ -82,19 +82,24 @@ def failure_reason(result):
 
 def finish_chiphell(state,now,result):
     success=bool(result.get('logged_in') and result.get('reward_confirmed') and result.get('uid')==state['uid'] and result.get('day')==state['day'])
-    waiting=bool(result.get('logged_in') and result.get('reward_check_complete') and not success)
-    reason='登录成功，等待奖励周期或到账核验' if waiting else ('登录成功，积分/奖励核验失败：' if result.get('logged_in') else '')+chiphell_failure(result)
+    trigger=result.get('daily_trigger') or {}
+    trigger_ok=bool(trigger.get('ok'))
+    waiting=bool(result.get('logged_in') and result.get('reward_check_complete') and trigger_ok and not success)
+    if success:
+        reason='奖励已确认，停止当天检查'
+    elif waiting:
+        reason='已登录并触发每日登录，等待到账核验'
+    elif result.get('logged_in') and result.get('reward_check_complete'):
+        reason='每日登录触发未成功（'+str(trigger.get('status') or '未知')+'），等待重试'
+    else:
+        reason=('登录成功，积分/奖励核验失败：' if result.get('logged_in') else '')+chiphell_failure(result)
     s=finish(state,now,success,reason)
     s['attempt_cooldown_until']=s['next_retry_at']
     if waiting:
         s['last_error']=''
         if s['status']=='waiting':
             s['status']='waiting_reward'
-            planned=plan_chiphell(s,now,s['uid'],[result])
-            for key in ('window_for_reward','reward_window_open_at','reward_window_estimate','reward_window_basis','next_retry_at'):
-                if key in planned:s[key]=planned[key]
-
-    s['last_reason']='奖励已确认，停止当天检查' if success else reason
+    s['last_reason']=reason
     if s.get('history'):
         s['history'][-1].update(status='success' if success else 'waiting_reward' if waiting else 'failed',reason=s['last_reason'],next_retry_at=s['next_retry_at'])
     return s
@@ -104,7 +109,7 @@ def chiphell_failure(result):
     reasons=[]
     for item in attempts:
         status=str(item.get('status') or '')
-        label={'ReadTimeout':'站点响应超时','ConnectTimeout':'连接站点超时','ConnectionError':'连接站点失败','SSLError':'站点 TLS 连接失败','ResponseTooLarge':'站点响应过大，未解析','account_not_verified':'Cookie 登录态失效或账号未通过核验'}.get(status)
+        label={'ReadTimeout':'站点响应超时','ConnectTimeout':'连接站点超时','ConnectionError':'连接站点失败','SSLError':'站点 TLS 连接失败','ResponseTooLarge':'站点响应过大，未解析','account_not_verified':'Cookie 登录态失效或账号未通过核验','edgeone_blocked':'站点 EdgeOne 安全策略拦截','edgeone_challenge':'站点 EdgeOne 人机校验未完成'}.get(status)
         if status.startswith('HTTP_') and status[5:].isdigit():label='站点返回 HTTP '+status[5:]
         if label and label not in reasons:reasons.append(label)
     if reasons:return '；'.join(reasons)[:180]
@@ -114,9 +119,11 @@ def chiphell_failure(result):
 
 
 def plan_chiphell(state,now,uid,records):
-    """Plan without I/O. The site interval is estimated, never treated as awarded."""
+    """Plan without I/O. The checker actively triggers the daily login endpoint."""
     old=state if isinstance(state,dict) and state.get('uid')==str(uid) else {}
     s=state_for(state,now,uid)
+    for key in ('window_for_reward','reward_window_open_at','reward_window_estimate','reward_window_basis'):
+        s.pop(key,None)
     def parsed(value):
         try:return stamp(value)
         except (ValueError,TypeError):return None
@@ -129,20 +136,6 @@ def plan_chiphell(state,now,uid,records):
             next_time=parsed(old.get('next_retry_at'))
             carry=max(end+timedelta(hours=1),next_time or end)
             if carry>now:s['carry_cooldown_until']=carry.strftime('%Y-%m-%d %H:%M:%S')
-    events=[]
-    for row in records:
-        if not isinstance(row,dict) or not row.get('logged_in') or row.get('uid')!=str(uid):continue
-        if not (row.get('reward_confirmed') or row.get('reward_check_complete') and row.get('reward_amount')==1):continue
-        when=parsed(row.get('reward_time'))
-        if when and when<=now:events.append(when)
-    last=max(events) if events else None
-    window=None
-    if last and last.date()<now.date():
-        base=last.replace(minute=0,second=0,microsecond=0)+timedelta(hours=24)
-        existing=parsed(s.get('reward_window_open_at'))
-        if old.get('window_for_reward')==last.isoformat() and existing and base+timedelta(minutes=5)<=existing<=base+timedelta(minutes=15):window=existing
-        else:window=base+timedelta(seconds=random.SystemRandom().randint(300,900))
-        s.update(window_for_reward=last.isoformat(),reward_window_open_at=window.strftime('%Y-%m-%d %H:%M:%S'),reward_window_estimate=window.strftime('%Y-%m-%d %H:%M:%S'),reward_window_basis='上次奖励小时整点+暂估24小时，错开5–15分钟；实际周期未公开')
     if s.get('in_progress') or s.get('status') in ('done','blocked','exhausted'):return s
     legacy=old.get('status')=='waiting_reward' and str(old.get('reward_window_basis') or '').startswith('上次奖励+24小时')
     cooling=parsed(s.get('next_retry_at'))
@@ -159,9 +152,7 @@ def plan_chiphell(state,now,uid,records):
     if carry:cooling=max(cooling or carry,carry)
     if attempt_cooling:cooling=max(cooling or attempt_cooling,attempt_cooling)
     if finished and finished<=now:cooling=max(cooling or finished,finished+timedelta(hours=1))
-    if window and window>now:
-        s.update(status='waiting_window',in_progress=False,next_retry_at=max(window,cooling or window).strftime('%Y-%m-%d %H:%M:%S'),last_reason='未到预计领取窗口，暂不访问，不消耗尝试次数')
-    elif cooling and cooling>now:
+    if cooling and cooling>now:
         s.update(next_retry_at=cooling.strftime('%Y-%m-%d %H:%M:%S'))
         if s.get('status')=='ready':s.update(status='waiting',last_reason='前次实际尝试仍在冷却期，暂不访问')
     return s

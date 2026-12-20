@@ -9,7 +9,10 @@ OWN_PROFILE_PATH = 'home.php?mod=space&do=profile'
 PATHS = ('forum.php', 'home.php?mod=spacecp&ac=credit&op=base',
          'home.php?mod=spacecp&ac=credit&op=log&suboperation=creditrulelog',
          'home.php?mod=spacecp&ac=credit&op=log')
+# Discuz X5 calls updatecreditbyaction('daylogin') from this page-load heartbeat.
+DAILY_TRIGGER_PATH = 'home.php?mod=spacecp&ac=pm&op=checknewpm'
 REWARD_REASONS = {
+    'daily_trigger_failed': '每日登录触发请求未成功，本次未取得当天奖励记录',
     'daily_rule_missing': '未找到每日登录奖励规则',
     'daily_rule_no_receipt': '每日登录规则未提供可核对的奖励时间',
     'daily_rule_not_today': '站内没有今天的每日登录奖励记录',

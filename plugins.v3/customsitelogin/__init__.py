@@ -14,7 +14,7 @@ from app.sdk.services import NotificationHelper
 from app.log import logger
 from app.runtime.settings import get_runtime_setting
 from app.foundation.crypto import CryptoJsUtils, HashUtils
-from . import accounts, core, ui, checkin, retry, notification
+from . import accounts, core, ui, checkin, retry, notification, chiphell_browser
 from fastapi import Body
 
 _LOCKS = {key: threading.Lock() for key in core.SITES}
@@ -999,7 +999,8 @@ class CustomSiteLogin(_PluginBase):
             def run(rows):
                 return core.run_check(site_id, rows, uid, self._now(), self.get_data(site_id + '_balance_v1'),
                                       should_stop=cancelled, clock=self._now,
-                                      proxies={'http': proxy, 'https': proxy} if proxy else None)
+                                      proxies={'http': proxy, 'https': proxy} if proxy else None,
+                                      browser_fetch=chiphell_browser.run_worker if site_id == 'chiphell' else None)
 
             if site_id == 'chiphell' and self._source_modes.get(site_id) == 'mp':
                 result, refresh_status, verified_candidate = self._check_chiphell_cookiecloud(
@@ -1087,8 +1088,7 @@ class CustomSiteLogin(_PluginBase):
             return {'success': True, 'data': {'skipped': True, 'reason': 'uid_required'}}
         if core.done_today(self.get_data('chiphell_success_v1'),now,uid):return {'success':True,'data':{'skipped':True,'reason':'already_done'}}
         if state.get('day')!=now.date().isoformat() or state.get('uid')!=uid:
-            records=self._chiphell_reward_records()
-            if not any(isinstance(row,dict) and row.get('uid')==uid and row.get('logged_in') for row in records):return {'success':True,'data':{'skipped':True,'reason':'no_pending_retry'}}
+            return {'success':True,'data':{'skipped':True,'reason':'no_pending_retry'}}
         response=self.run_site('chiphell')
         data=response.get('data') or {}
         if data.get('retry_state'):data['reason']=data['retry_state']
@@ -1628,7 +1628,8 @@ class CustomSiteLogin(_PluginBase):
                   'reward_page_unverified': '已登录，但积分/流水页面未显示可核对的账号',
                   'ReadTimeout': '读取超时', 'ConnectTimeout': '连接超时', 'ConnectionError': '连接失败',
                   'UnicodeDecodeError': 'CookieCloud 解密失败，请核对本机 KEY 与加密密码',
-                  'JSONDecodeError': 'CookieCloud 数据解密或解析失败', 'ValueError': '未找到完整有效的本站登录 Cookie，或数据未通过校验'}
+                  'JSONDecodeError': 'CookieCloud 数据解密或解析失败', 'ValueError': '未找到完整有效的本站登录 Cookie，或数据未通过校验',
+                  'edgeone_blocked': '站点 EdgeOne 安全策略拦截', 'edgeone_challenge': '站点 EdgeOne 人机校验未完成'}
         def describe(status):
             code = str(status or '')
             if code.startswith('HTTP_') and code[5:].isdigit():
@@ -1643,4 +1644,7 @@ class CustomSiteLogin(_PluginBase):
             parts.append('CookieCloud：' + labels.get(refresh['reason'], '即时同步未完成'))
         if refresh.get('error_type'):
             parts.append('CookieCloud：' + labels.get(refresh['error_type'], '即时同步未完成'))
+        trigger = row.get('daily_trigger')
+        if isinstance(trigger, dict):
+            parts.append('每日登录触发：' + ('已请求' if trigger.get('ok') else '失败（' + str(trigger.get('status') or '未知') + '）'))
         return '；'.join(parts) or '无额外错误'

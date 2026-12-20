@@ -5,18 +5,33 @@ import re
 from typing import List, Optional
 
 from ..models import ActorInfo, JavMetadata
-from .base import HttpClient, amateur_catalog_numbers, clean_text
+from .avbase import _amateur_number_candidates, _strip_leading_zero_number
+from .base import HttpClient, clean_text
 
 
 def scrape(client: HttpClient, number: str) -> Optional[JavMetadata]:
-    for candidate in amateur_catalog_numbers(number):
-        url = f"https://www.mgstage.com/product/product_detail/{candidate}/"
-        soup = client.get_soup(url, cookies={"adc": "1"})
-        h1 = soup.select_one("h1.tag") if soup else None
-        title = clean_text(h1.get_text()) if h1 else ""
-        if title:
+    upper_num = number.upper().strip()
+    raw_candidates = [upper_num] + _amateur_number_candidates(upper_num)
+    alt_num = _strip_leading_zero_number(upper_num)
+    if alt_num:
+        raw_candidates.extend([alt_num] + _amateur_number_candidates(alt_num))
+    candidates = list(dict.fromkeys(raw_candidates))
+    soup = None
+    url = ""
+    title = ""
+    for cand in candidates:
+        cand_url = f"https://www.mgstage.com/product/product_detail/{cand}/"
+        cand_soup = client.get_soup(cand_url, cookies={"adc": "1"})
+        if not cand_soup:
+            continue
+        h1 = cand_soup.select_one("h1.tag")
+        cand_title = clean_text(h1.get_text() if h1 else "")
+        if cand_title:
+            soup = cand_soup
+            url = cand_url
+            title = cand_title
             break
-    else:
+    if not soup or not title:
         return None
 
     cover_el = soup.select_one("a#EnlargeImage") or soup.select_one("div.detail_photo img.enlarge_image")
