@@ -258,7 +258,12 @@ def build_target_paths(
         multi_actor_threshold=multi_actor_threshold,
         multi_actor_label=multi_actor_label,
     )
-    rel_folder = _render_template(folder_template, ctx, is_folder=True)
+    folder_ctx = dict(ctx)
+    if parsed.part_suffix and folder_ctx.get("stem", "").endswith(parsed.part_suffix):
+        folder_ctx["stem"] = folder_ctx["stem"][: -len(parsed.part_suffix)]
+    if parsed.part_suffix and folder_ctx.get("suffix", "").endswith(parsed.part_suffix):
+        folder_ctx["suffix"] = folder_ctx["suffix"][: -len(parsed.part_suffix)]
+    rel_folder = _render_template(folder_template, folder_ctx, is_folder=True)
     file_stem = _render_template(file_template, ctx, is_folder=False)
     folder_abs = f"{base_dir}/{rel_folder}"
     file_abs = f"{folder_abs}/{file_stem}{parsed.ext}"

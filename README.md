@@ -10,7 +10,7 @@
 
 | 插件名称 | 插件 ID | 当前版本 | 核心功能 | 源码目录 | 说明与更新日志 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| **MediaTidy** | `JavOrganizer` | `v1.5.0` | qB 与 115 转存双入口媒体整理、刮削、AI 翻译、角标、字幕、ED2K 与 Emby 联动 | [`plugins.v3/javorganizer/`](./plugins.v3/javorganizer/) | [安装与配置说明](./安装与配置说明.md) · [更新日志](#三mediatidy-版本更新日志) |
+| **MediaTidy** | `JavOrganizer` | `v1.5.1` | qB 与 115 转存双入口媒体整理、刮削、AI 翻译、角标、字幕、ED2K 与 Emby 联动 | [`plugins.v3/javorganizer/`](./plugins.v3/javorganizer/) | [安装与配置说明](./安装与配置说明.md) · [更新日志](#三mediatidy-版本更新日志) |
 | **Emby评分管理** | `EmbyRating` | `v1.1.0` | Emby API 直连维护本地 TMDB / 豆瓣双评分库，支持自由切换评分源并增量补新片 | [`plugins.v3/embyrating/`](./plugins.v3/embyrating/) | [插件说明与更新日志](./plugins.v3/embyrating/README.md) |
 | **本地文件 eD2k 通知** | `Ed2kFileNotify` | `v1.0.0` | 为本地视频生成 eMule 兼容 `ed2k://` 链接，支持目录批量、Excel 下载与通知 | [`plugins.v3/ed2kfilenotify/`](./plugins.v3/ed2kfilenotify/) | [插件说明与更新日志](./plugins.v3/ed2kfilenotify/README.md) |
 | **自定义网站自动登录** | `CustomSiteLogin` | `v1.8.6` | CookieCloud 与手动 Cookie 登录管理，支持色花堂多账号签到与 Chiphell 每日奖励核验 | [`plugins.v3/customsitelogin/`](./plugins.v3/customsitelogin/) | [插件说明与更新日志](./plugins.v3/customsitelogin/README.md) |
@@ -41,7 +41,11 @@ https://github.com/distress1023/MoviePilot-Plugins/
 > 仅记录 **MediaTidy (`JavOrganizer`)** 的版本历史；[**Emby评分管理**](./plugins.v3/embyrating/README.md) 与 [**本地文件 eD2k 通知**](./plugins.v3/ed2kfilenotify/README.md) 各自的版本号与更新日志请查看对应插件目录中的 `README.md`。  
 > 版本号统一遵循语义化规范（`主.次.修订`）：问题修复、体验微调与文档优化递增修订号，新增功能递增次版本号，不兼容改动递增主版本号。
 
-### MediaTidy v1.5.0（当前版本）
+### MediaTidy v1.5.1（当前版本）
+- **字母分集识别与 `-C` 兄弟消歧**：支持 `-A/-B/-C/-D/-E/-F`（含 `_restored_wm` 等后缀）自动识别为 `-CD1`～`-CD6`；当同目录存在同番号 `-A`/`-B`/`-D` 时自动将 `-C` 判定为 `-CD3` 而非中文字幕，单文件 `-C` 仍保持中字识别。
+- **多分集统一归入同一文件夹**：渲染文件夹命名模板时自动剥离 `-CD1`/`-CD2` 等分集后缀，确保一部影片的全部 A/B/C/D 分集文件统一放入同一个影片目录（如 `2026-04-17.MIRD-277/MIRD-277-CD1.mp4 ~ CD4.mp4`），不再拆成多个文件夹或撞车跳过。
+
+### MediaTidy v1.5.0
 - **115 防风控熔断与多存储修复**：遇 115 风控自动停手预约恢复、失败封面/NFO 自动入队支持一键补传、目录 5 分钟缓存减压、修复非默认 115 存储插件下重复重刮，并新增 24h 跳过冷却重试与 Cookie 失效主动提醒。
 - **11 大刮削源与高清剧照补齐**：新增 `Jav321`、`JavMenu`、`JavGG` 三大免区域锁兜底源及可视化开关；修复 `16:9` 素人封面裁切偏右问题；支持 DMM 剧照自动升级高清图、6 线程并发下载与 `/backfill_artwork` 一键补图。
 - **离线翻译词典包与 Sakura 本地引擎**：新增流式 SQLite 离线词典包（`dict_pack.db`，7.2 万+女优/片商/厂牌/分类毫秒级中文化，支持跳过词典标题）；原生适配本地 `Sakura / GalTransl` 引擎（局域网直连免代理、动态 JAV 术语表、标题+简介单次合并请求），并补全日文原标题回刮与 DMM 圆圈屏蔽词清理。

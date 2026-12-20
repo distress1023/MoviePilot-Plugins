@@ -213,13 +213,21 @@ def _extract_features(
         num_pat = r"[-_\s]*".join(num_parts)
         m_num = re.search(num_pat, cleaned_stem) if num_pat else None
         if m_num:
-            tail = cleaned_stem[m_num.end() :]
+            tail = cleaned_stem[m_num.end() :].rstrip(" _-.")
             pm2 = re.match(
                 r"^(?:[-_.\s]+)([1-9])(?=$|[-_.\s](?:4K|8K|UHD|FHD|HD|VR|C|U|UC|LTX|CH|CHS|CHT|SUB|1080P|2160P|4320P|X264|X265|HEVC|H264|H265|RESTORED|UNCENSORED|LEAK)\b)",
                 tail,
             )
             if pm2:
                 part_suffix = f"-CD{int(pm2.group(1))}"
+            else:
+                pm3 = re.match(
+                    r"^(?:[-_.\s]+)([ABDEF])(?=$|[-_.\s](?:4K|8K|UHD|FHD|HD|VR|C|U|UC|LTX|CH|CHS|CHT|SUB|1080P|2160P|4320P|X264|X265|HEVC|H264|H265|RESTORED|UNCENSORED|LEAK|WM)(?=$|[-_.\s]))",
+                    tail,
+                )
+                if pm3:
+                    _letter_cd = {"A": 1, "B": 2, "D": 4, "E": 5, "F": 6}
+                    part_suffix = f"-CD{_letter_cd[pm3.group(1)]}"
 
     return tokens, part_suffix, has_sub, is_uncensored, is_cracked, is_ltx, crack_model, is_leak, is_4k, is_8k
 
@@ -330,7 +338,7 @@ def extract_number(text: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-def parse_file(file_path: str | Path, extra_context: str = "") -> Optional[ParsedFile]:
+def parse_file(file_path: str | Path, extra_context: str = "", sibling_names: Optional[List[str]] = None) -> Optional[ParsedFile]:
     """Parse a file path (and optional parent folder / title context) into ParsedFile."""
     p = Path(file_path)
     stem = p.stem
@@ -360,6 +368,50 @@ def parse_file(file_path: str | Path, extra_context: str = "") -> Optional[Parse
         is_4k,
         is_8k,
     ) = _extract_features(combined_ctx, category, number=number, stem=stem)
+
+    # Disambiguate letter part "-C" (CD3) vs Chinese subtitle "-C" using sibling filenames:
+    if not part_suffix and has_sub and number:
+        eff_siblings = sibling_names
+        if eff_siblings is None and p.parent.is_dir():
+            try:
+                eff_siblings = [x.name for x in p.parent.iterdir() if x.is_file()]
+            except Exception:
+                eff_siblings = None
+    else:
+        eff_siblings = None
+    if not part_suffix and has_sub and number and eff_siblings:
+        cleaned_stem_c = NOISE_RE.sub(" ", p.stem).upper()
+        num_parts_c = [re.escape(part) for part in re.split(r"[-_\s]+", number.upper()) if part]
+        num_pat_c = r"[-_\s]*".join(num_parts_c)
+        m_num_c = re.search(num_pat_c, cleaned_stem_c) if num_pat_c else None
+        if m_num_c:
+            tail_c = cleaned_stem_c[m_num_c.end() :].rstrip(" _-.")
+            m_c_part = re.match(
+                r"^(?:[-_.\s]+)C(?=$|[-_.\s](?:4K|8K|UHD|FHD|HD|VR|U|LTX|CH|CHS|CHT|SUB|1080P|2160P|4320P|X264|X265|HEVC|H264|H265|RESTORED|UNCENSORED|LEAK|WM)(?=$|[-_.\s]))",
+                tail_c,
+            )
+            if m_c_part:
+                has_ab_sibling = False
+                for sib in eff_siblings:
+                    if not sib or sib == p.name:
+                        continue
+                    sib_clean = NOISE_RE.sub(" ", Path(str(sib)).stem).upper()
+                    m_sib = re.search(num_pat_c, sib_clean)
+                    if m_sib:
+                        sib_tail = sib_clean[m_sib.end() :].rstrip(" _-.")
+                        if re.match(
+                            r"^(?:[-_.\s]+)([ABDEF])(?=$|[-_.\s](?:4K|8K|UHD|FHD|HD|VR|C|U|UC|LTX|CH|CHS|CHT|SUB|1080P|2160P|4320P|X264|X265|HEVC|H264|H265|RESTORED|UNCENSORED|LEAK|WM)(?=$|[-_.\s]))",
+                            sib_tail,
+                        ):
+                            has_ab_sibling = True
+                            break
+                if has_ab_sibling:
+                    part_suffix = "-CD3"
+                    explicit_chs = bool(re.search(r"(?:中字|中文|字幕|CHS|CHT|[-_.\s]CH(?=$|[-_.\s])|[-_.\s]UC(?=$|[-_.\s]))", p.stem, re.IGNORECASE))
+                    has_sub = explicit_chs
+                    if not has_sub:
+                        tokens = [t for t in tokens if t != "C"]
+                        tokens = ["U" if t == "UC" else t for t in tokens]
 
     return ParsedFile(
         raw_name=p.name,

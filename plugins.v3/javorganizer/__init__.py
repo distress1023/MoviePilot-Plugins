@@ -113,7 +113,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "MediaTidy"
     plugin_desc = "qB / 本地 / 115 全入口自动化媒体整理：11源刮削、离线词典包、Sakura/Gemini/DeepSeek AI 翻译、高清剧照角标、4级字幕同步、115 防风控熔断与批量离线、ED2K 月度收集、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.5.0"
+    plugin_version = "1.5.1"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -2722,9 +2722,14 @@ class JavOrganizer(_PluginBase):
         video_item: FileItem,
         sibling_subs: List[FileItem],
         parent_dir_item: Optional[FileItem],
+        sibling_names: Optional[List[str]] = None,
     ) -> Tuple[Optional[ParsedFile], Optional[JavMetadata], Optional[Path], Optional[SubtitleResult]]:
         """Read-only per-item prep (parse, scrape/translate, pre-fetch subtitle) safe for worker threads."""
-        parsed = parse_file(video_item.path, extra_context=parent_dir_item.name if parent_dir_item else "")
+        parsed = parse_file(
+            video_item.path,
+            extra_context=parent_dir_item.name if parent_dir_item else "",
+            sibling_names=sibling_names,
+        )
         if not parsed:
             return None, None, None, None
         parsed = self._enrich_parsed_from_mteam(parsed)
@@ -2820,10 +2825,20 @@ class JavOrganizer(_PluginBase):
             clean_junk = bool(self._config.get("cloud115_clean_junk", True))
             deleted_parent_ids: set[str] = set()
 
+            _cand_sibs: Dict[str, List[str]] = {}
+            for _cv, _, _cp in candidates:
+                _pk = str(getattr(_cp, "path", "") or PurePosixPath(_cv.path).parent)
+                _cand_sibs.setdefault(_pk, []).append(_cv.name)
+
+            def _sibs_for(cand_tuple):
+                _cv, _, _cp = cand_tuple
+                _pk = str(getattr(_cp, "path", "") or PurePosixPath(_cv.path).parent)
+                return _cand_sibs.get(_pk)
+
             def _iter_prepared_candidates():
                 if len(candidates) <= 1:
                     for c in candidates:
-                        yield c, self._prepare_cloud115_candidate(*c)
+                        yield c, self._prepare_cloud115_candidate(*c, sibling_names=_sibs_for(c))
                     return
                 with ThreadPoolExecutor(max_workers=6, thread_name_prefix="javorg_pre") as pool:
                     pending = deque()
@@ -2831,14 +2846,14 @@ class JavOrganizer(_PluginBase):
                     while len(pending) < 7:
                         try:
                             c = next(it)
-                            pending.append((c, pool.submit(self._prepare_cloud115_candidate, *c)))
+                            pending.append((c, pool.submit(self._prepare_cloud115_candidate, *c, _sibs_for(c))))
                         except StopIteration:
                             break
                     while pending:
                         c, fut = pending.popleft()
                         try:
                             nx = next(it)
-                            pending.append((nx, pool.submit(self._prepare_cloud115_candidate, *nx)))
+                            pending.append((nx, pool.submit(self._prepare_cloud115_candidate, *nx, _sibs_for(nx))))
                         except StopIteration:
                             pass
                         try:
@@ -5923,11 +5938,15 @@ class JavOrganizer(_PluginBase):
             )
             next_prefetched: Optional[Tuple[int, Any]] = None
 
+            _manual_folder_sibs: Dict[str, List[str]] = {}
+            for _tsf, _, _tvi, _, _, _ in targets:
+                _manual_folder_sibs.setdefault(_tsf, []).append(_tvi.name)
+
             def _prefetch_one(t_idx: int) -> Tuple[Optional[ParsedFile], List[FileItem], Optional[JavMetadata], Optional[Exception]]:
                 pf_src_folder, _, pf_video_item, pf_all_subs, _, pf_is_single = targets[t_idx]
                 pf_folder_name = PurePosixPath(pf_src_folder).name
                 try:
-                    pf_parsed = parse_file(pf_video_item.path, extra_context=pf_folder_name)
+                    pf_parsed = parse_file(pf_video_item.path, extra_context=pf_folder_name, sibling_names=_manual_folder_sibs.get(pf_src_folder))
                     if not pf_parsed:
                         pf_parsed = parse_file(f"{pf_folder_name}{PurePosixPath(pf_video_item.name).suffix or '.mp4'}")
                     if not pf_parsed:
@@ -6050,7 +6069,7 @@ class JavOrganizer(_PluginBase):
                             used_prefetch = True
 
                     if not used_prefetch:
-                        parsed = parse_file(video_item.path, extra_context=src_folder_name)
+                        parsed = parse_file(video_item.path, extra_context=src_folder_name, sibling_names=_manual_folder_sibs.get(src_folder))
                         if not parsed:
                             parsed = parse_file(f"{src_folder_name}{PurePosixPath(video_item.name).suffix or '.mp4'}")
                         if apply_override:

@@ -133,7 +133,7 @@ class TestParserV1210(unittest.TestCase):
             "www.98T.la@4PFES-133_restored_wm.mp4": ("PFES-133", ""),
             "www.98T.la@zigousnis-951_restored_wm.mp4": ("SNIS-951", ""),
             "www.98T.la@1fns00258hhb_restored (2).mp4": ("FNS-258", ""),
-            "3DSVR-1912-B_4k_LTX.mp4": ("3DSVR-1912", "-LTX-4K"),
+            "3DSVR-1912-B_4k_LTX.mp4": ("3DSVR-1912", "-LTX-4K-CD2"),
             "300MIUM-888.mp4": ("300MIUM-888", ""),
         }
         for fname, (exp_num, exp_suf) in cases.items():
@@ -867,7 +867,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.5.0")
+        self.assertEqual(JavOrganizer.plugin_version, "1.5.1")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -2199,6 +2199,42 @@ class TestV140Enhancements(unittest.TestCase):
         )
 
 
+
+    def test_v151_letter_part_abcd_unified_folder_and_solo_c(self):
+        from javorganizer.models import ActorInfo, JavMetadata
+        from javorganizer.parser import parse_file
+        from javorganizer.router import build_target_paths
+
+        sibs = [
+            "www.98T.la@MIRD-277-A_restored_wm.mp4",
+            "www.98T.la@MIRD-277-B_restored_wm.mp4",
+            "www.98T.la@MIRD-277-C_restored_wm.mp4",
+            "www.98T.la@MIRD-277-D_restored_wm.mp4",
+        ]
+        meta = JavMetadata(
+            number="MIRD-277", title="t", release_date="2026-04-17",
+            actors=[ActorInfo(name="八木奈奈"), ActorInfo(name="佐佐木明希")],
+        )
+        folders, files = set(), []
+        for fn in sibs:
+            p = parse_file(fn, sibling_names=sibs)
+            self.assertIsNotNone(p)
+            self.assertFalse(p.has_chinese_sub)
+            folder, fpath, _ = build_target_paths(
+                p, default_root="/MP下载/岛国动作片", raw_rules="", meta=meta,
+                folder_template="{actor}/{date}.{stem}", file_template="{stem}",
+                multi_actor_threshold=1, multi_actor_label="多人合集",
+            )
+            folders.add(folder)
+            files.append(Path(fpath).name)
+        self.assertEqual(folders, {"/MP下载/岛国动作片/多人合集/2026-04-17.MIRD-277"})
+        self.assertEqual(files, ["MIRD-277-CD1.mp4", "MIRD-277-CD2.mp4", "MIRD-277-CD3.mp4", "MIRD-277-CD4.mp4"])
+
+        # Solo -C without A/B siblings remains Chinese subtitle
+        p_solo = parse_file("MIRD-277-C.mp4", sibling_names=["MIRD-277-C.mp4"])
+        self.assertTrue(p_solo.has_chinese_sub)
+        self.assertEqual(p_solo.part_suffix, "")
+        self.assertEqual(p_solo.output_stem, "MIRD-277-C")
 
 class TestV140Ed2kAndFixes(unittest.TestCase):
     def test_ed2k_md4_hash_and_pure_fallback(self):
