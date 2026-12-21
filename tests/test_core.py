@@ -867,7 +867,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.5.1")
+        self.assertEqual(JavOrganizer.plugin_version, "1.5.2")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -2235,6 +2235,52 @@ class TestV140Enhancements(unittest.TestCase):
         self.assertTrue(p_solo.has_chinese_sub)
         self.assertEqual(p_solo.part_suffix, "")
         self.assertEqual(p_solo.output_stem, "MIRD-277-C")
+
+    def test_v152_cloud115_scan_circuit_breaker(self):
+        from javorganizer.cloud115 import Cloud115Watcher
+
+        with tempfile.TemporaryDirectory() as td:
+            watcher = Cloud115Watcher(Path(td) / "c115.db")
+            root_item = SimpleNamespace(type="dir", name="最近接收", path="/最近接收/", fileid="0")
+            sub_dirs = [
+                SimpleNamespace(type="dir", name=f"EBOD-{i}", path=f"/最近接收/EBOD-{i}/", fileid=str(i))
+                for i in range(1, 8)
+            ]
+            called = []
+
+            class FakeStorageChain:
+                def get_item(self, fi):
+                    return root_item
+
+                def list_files(self, item, recursion=False):
+                    if item is root_item:
+                        return sub_dirs
+                    called.append(item.name)
+                    return None  # simulate FileNotFoundError / 115 rate-limit failure
+
+            with patch("javorganizer.cloud115.time.sleep", return_value=None):
+                res = watcher.scan_watch_dirs(
+                    storagechain=FakeStorageChain(),
+                    watch_dirs=["/最近接收"],
+                    exclude_dirs=[],
+                    storage_name="115网盘Plus",
+                    max_consecutive_errors=3,
+                )
+            self.assertEqual(res, [])
+            self.assertEqual(called, ["EBOD-1", "EBOD-2", "EBOD-3"])
+            self.assertEqual(watcher.last_cleanable_dirs, [])
+
+            # Also verify should_stop aborts before scanning any subfolder
+            called.clear()
+            with patch("javorganizer.cloud115.time.sleep", return_value=None):
+                watcher.scan_watch_dirs(
+                    storagechain=FakeStorageChain(),
+                    watch_dirs=["/最近接收"],
+                    exclude_dirs=[],
+                    storage_name="115网盘Plus",
+                    should_stop=lambda: True,
+                )
+            self.assertEqual(called, [])
 
 class TestV140Ed2kAndFixes(unittest.TestCase):
     def test_ed2k_md4_hash_and_pure_fallback(self):

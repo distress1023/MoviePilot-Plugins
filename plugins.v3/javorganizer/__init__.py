@@ -113,7 +113,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "MediaTidy"
     plugin_desc = "qB / 本地 / 115 全入口自动化媒体整理：11源刮削、离线词典包、Sakura/Gemini/DeepSeek AI 翻译、高清剧照角标、4级字幕同步、115 防风控熔断与批量离线、ED2K 月度收集、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.5.1"
+    plugin_version = "1.5.2"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -2802,6 +2802,7 @@ class JavOrganizer(_PluginBase):
 
                 min_mb = max(0, int(self._config.get("cloud115_min_size_mb", 50) or 50))
                 cloud_storage = self._cloud_storage_name()
+                self._watcher.should_stop_fn = lambda: not self._enabled
                 candidates = self._watcher.scan_watch_dirs(
                     storagechain=storagechain,
                     watch_dirs=self._cloud115_watch_dirs(),
@@ -4108,10 +4109,22 @@ class JavOrganizer(_PluginBase):
                     use_local = True
                 else:
                     queue: List[Tuple[FileItem, int]] = [(root_item, 1)]
+                    _junk_err = 0
                     while queue:
                         cur_dir, cur_d = queue.pop(0)
                         scanned_dirs += 1
-                        entries = sc.list_files(cur_dir, recursion=False) or []
+                        try:
+                            raw_entries = sc.list_files(cur_dir, recursion=False)
+                        except Exception:
+                            raw_entries = None
+                        if raw_entries is None:
+                            _junk_err += 1
+                            if _junk_err >= 3:
+                                logger.warning("[JavOrganizer] 115 垃圾清理扫描连续失败 3 次，触发熔断提前结束扫描")
+                                break
+                            continue
+                        _junk_err = 0
+                        entries = raw_entries
                         for it in entries:
                             if it.type == "dir":
                                 if cur_d < depth:
@@ -4728,11 +4741,25 @@ class JavOrganizer(_PluginBase):
             return results
 
         queue: List[Tuple[FileItem, str, int]] = [(item, clean_path, 0)]
+        _consec_err = 0
         while queue:
+            if _MANUAL_STOP_EVENT.is_set() or not self._enabled:
+                break
             cur_item, cur_path, depth = queue.pop(0)
             if depth > 0:
                 time.sleep(0.2)
-            entries = sc.list_files(cur_item, recursion=False) or []
+            try:
+                raw_entries = sc.list_files(cur_item, recursion=False)
+            except Exception:
+                raw_entries = None
+            if raw_entries is None:
+                _consec_err += 1
+                if _consec_err >= 3:
+                    logger.warning(f"[JavOrganizer] 115 目录遍历连续失败 3 次（最近: {cur_path}），触发熔断提前结束扫描")
+                    break
+                continue
+            _consec_err = 0
+            entries = raw_entries
             subs: List[FileItem] = []
             videos: List[FileItem] = []
             subdirs: List[FileItem] = []

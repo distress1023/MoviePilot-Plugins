@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import logging
 import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -445,7 +446,7 @@ class Cloud115Watcher:
                         except Exception:
                             pass
                 if not created:
-                    logger.warning(
+                    logging.getLogger(__name__).warning(
                         f"[JavOrganizer] 115 创建目录失败: parent={cur_path} (fileid={getattr(cur_item, 'fileid', '')}), part={part}, storage={storage_name}"
                     )
                     return None
@@ -507,6 +508,8 @@ class Cloud115Watcher:
         exclude_dirs: List[str],
         min_video_size_mb: int = 50,
         storage_name: str = "u115",
+        should_stop: Any = None,
+        max_consecutive_errors: int = 3,
     ) -> List[Tuple[Any, List[Any], Optional[Any]]]:
         """
         Scan custom 115 watch directories (top-level + 1 sub-level) for unprocessed JAV videos.
@@ -528,7 +531,14 @@ class Cloud115Watcher:
                 return True
             return False
 
+        if should_stop is None:
+            should_stop = getattr(self, 'should_stop_fn', None)
+        consecutive_list_errors = 0
+        aborted = False
+
         for raw_dir in watch_dirs:
+            if aborted or (callable(should_stop) and should_stop()):
+                break
             wdir = "/" + raw_dir.strip().strip("/")
             if wdir == "/":
                 continue
@@ -537,11 +547,28 @@ class Cloud115Watcher:
             )
             if not root_item:
                 continue
-            entries = storagechain.list_files(root_item, recursion=False) or []
+            try:
+                raw_entries = storagechain.list_files(root_item, recursion=False)
+            except Exception:
+                raw_entries = None
+            if raw_entries is None:
+                consecutive_list_errors += 1
+                if max_consecutive_errors > 0 and consecutive_list_errors >= max_consecutive_errors:
+                    logging.getLogger(__name__).warning(
+                        f"[JavOrganizer] 115 目录扫描连续失败 {consecutive_list_errors} 次，触发熔断提前退出本轮扫描"
+                    )
+                    aborted = True
+                    break
+                continue
+            consecutive_list_errors = 0
+            entries = raw_entries
 
             top_subs = [e for e in entries if e.type == "file" and Path(e.name).suffix.lower() in SUB_EXTS]
 
             for entry in entries:
+                if callable(should_stop) and should_stop():
+                    aborted = True
+                    break
                 if entry.type == "file":
                     if not is_video_file(entry.name) or _should_skip_video(entry):
                         continue
@@ -556,7 +583,21 @@ class Cloud115Watcher:
                         continue
                     # Only inspect subfolder if folder name looks like a JAV ID or has no obvious non-AV marker
                     time.sleep(0.5)
-                    sub_entries = storagechain.list_files(entry, recursion=False) or []
+                    try:
+                        raw_sub = storagechain.list_files(entry, recursion=False)
+                    except Exception:
+                        raw_sub = None
+                    if raw_sub is None:
+                        consecutive_list_errors += 1
+                        if max_consecutive_errors > 0 and consecutive_list_errors >= max_consecutive_errors:
+                            logging.getLogger(__name__).warning(
+                                f"[JavOrganizer] 115 子目录扫描连续失败 {consecutive_list_errors} 次（最近: {entry.path}），触发熔断提前退出本轮扫描"
+                            )
+                            aborted = True
+                            break
+                        continue
+                    consecutive_list_errors = 0
+                    sub_entries = raw_sub
                     sub_subs = [s for s in sub_entries if s.type == "file" and Path(s.name).suffix.lower() in SUB_EXTS]
                     found_in_sub = False
                     for sf in sub_entries:
