@@ -867,7 +867,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.5.2")
+        self.assertEqual(JavOrganizer.plugin_version, "1.5.3")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -2281,6 +2281,17 @@ class TestV140Enhancements(unittest.TestCase):
                     should_stop=lambda: True,
                 )
             self.assertEqual(called, [])
+
+    def test_v153_send_plugin_notify_safe(self):
+        from javorganizer import JavOrganizer
+
+        plugin = object.__new__(JavOrganizer)
+        sent = []
+        plugin.post_message = lambda **kw: sent.append(kw)
+        plugin._send_plugin_notify("测试标题", "测试内容")
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["title"], "测试标题")
+        self.assertEqual(sent[0]["text"], "测试内容")
 
 class TestV140Ed2kAndFixes(unittest.TestCase):
     def test_ed2k_md4_hash_and_pure_fallback(self):
