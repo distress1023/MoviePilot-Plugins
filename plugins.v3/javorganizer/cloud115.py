@@ -512,7 +512,7 @@ class Cloud115Watcher:
         max_consecutive_errors: int = 3,
         max_depth: int = 3,
         max_candidates: int = 30,
-        max_dirs: int = 150,
+        max_dirs: int = 500,
     ) -> List[Tuple[Any, List[Any], Optional[Any]]]:
         """
         Scan custom 115 watch directories (DFS up to max_depth=3 nested sub-levels) for unprocessed JAV videos.
@@ -538,6 +538,14 @@ class Cloud115Watcher:
 
         if should_stop is None:
             should_stop = getattr(self, "should_stop_fn", None)
+        skip_cache = getattr(self, '_empty_dir_skip_cache', None)
+        if not isinstance(skip_cache, dict):
+            skip_cache = {}
+            self._empty_dir_skip_cache = skip_cache
+        now_ts = time.time()
+        # Prune expired cache entries (6h TTL)
+        for _k in [k for k, ts in skip_cache.items() if now_ts - ts > 21600]:
+            skip_cache.pop(_k, None)
         consecutive_list_errors = 0
         scanned_dirs = 0
         aborted = False
@@ -620,17 +628,16 @@ class Cloud115Watcher:
                         if dname in exclude_set or dname.startswith("."):
                             continue
                         if depth < max_depth:
-                            child_dirs.append((entry, depth + 1, False))
+                            _dkey = f'{storage_name}:{entry.fileid or entry.path}'
+                            if _dkey not in skip_cache:
+                                child_dirs.append((entry, depth + 1, False))
 
                 # Push child_dirs in reverse so DFS visits them in natural order
                 if child_dirs and not aborted:
                     stack.extend(reversed(child_dirs))
 
-                if (
-                    not is_root
-                    and not found_in_dir
-                    and not has_subdirs
-                    and is_cleanable_watch_subfolder(cur_dir.name, entries, clean_junk=True)
-                ):
-                    self.last_cleanable_dirs.append((cur_dir, entries))
+                if not is_root and not found_in_dir and not has_subdirs:
+                    skip_cache[f'{storage_name}:{cur_dir.fileid or cur_dir.path}'] = now_ts
+                    if is_cleanable_watch_subfolder(cur_dir.name, entries, clean_junk=True):
+                        self.last_cleanable_dirs.append((cur_dir, entries))
         return candidates
