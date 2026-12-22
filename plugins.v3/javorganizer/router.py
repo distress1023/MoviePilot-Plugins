@@ -64,6 +64,33 @@ def _resolve_actor_values(
     return primary, actors_joined
 
 
+def _resolve_actor_dir(
+    meta: Optional[JavMetadata],
+    unknown_actor: str = DEFAULT_UNKNOWN_ACTOR,
+    multi_actor_threshold: int = DEFAULT_MULTI_ACTOR_THRESHOLD,
+    multi_actor_label: str = DEFAULT_MULTI_ACTOR_LABEL,
+) -> str:
+    """Return single-level '{actor}' for solo, or two-level '{multi_label}/{a1,a2,a3}' for multi-actress."""
+    unk = _sanitize_path_segment(unknown_actor or DEFAULT_UNKNOWN_ACTOR, max_len=40) or DEFAULT_UNKNOWN_ACTOR
+    multi_lbl = _sanitize_path_segment(multi_actor_label or DEFAULT_MULTI_ACTOR_LABEL, max_len=40) or DEFAULT_MULTI_ACTOR_LABEL
+    names: List[str] = []
+    if meta and getattr(meta, "actors", None):
+        seen: set[str] = set()
+        for a in meta.actors:
+            raw = getattr(a, "name", "") or ""
+            nm = _sanitize_path_segment(raw, max_len=60)
+            if nm and nm not in seen:
+                seen.add(nm)
+                names.append(nm)
+    if not names:
+        return unk
+    if multi_actor_threshold > 0 and len(names) > multi_actor_threshold:
+        suffix = "等" if len(names) > 3 else ""
+        compact = _sanitize_path_segment(",".join(names[:3]) + suffix, max_len=80) or names[0]
+        return f"{multi_lbl}/{compact}"
+    return names[0]
+
+
 def _build_template_context(
     parsed: ParsedFile,
     meta: Optional[JavMetadata],
@@ -99,6 +126,12 @@ def _build_template_context(
         "part": _sanitize_path_segment(parsed.part_suffix, max_len=20),
         "actor": actor,
         "actors": actors,
+        "actor_dir": _resolve_actor_dir(
+            meta,
+            unknown_actor=unknown_actor,
+            multi_actor_threshold=multi_actor_threshold,
+            multi_actor_label=multi_actor_label,
+        ),
         "title": _sanitize_path_segment(title_raw, max_len=80) or parsed.number,
         "original_title": _sanitize_path_segment(orig_title_raw, max_len=80) or parsed.number,
         "year": _sanitize_path_segment((meta.year if meta else "") or "未知年份", max_len=10),

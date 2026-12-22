@@ -867,7 +867,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.5.3")
+        self.assertEqual(JavOrganizer.plugin_version, "1.5.4")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -2292,6 +2292,45 @@ class TestV140Enhancements(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0]["title"], "测试标题")
         self.assertEqual(sent[0]["text"], "测试内容")
+
+    def test_v154_actor_dir_multi_actress_subfolder(self):
+        from javorganizer.models import ActorInfo, JavMetadata
+        from javorganizer.parser import parse_file
+        from javorganizer.router import build_target_paths
+
+        p1 = parse_file("WAAA-067-LTX-C.mp4")
+        m1 = JavMetadata(number="WAAA-067", title="t", release_date="2021-06-01", actors=[ActorInfo(name="白桃花")])
+        f1, fp1, _ = build_target_paths(
+            p1, default_root="/MP下载/岛国动作片", raw_rules="", meta=m1,
+            folder_template="{actor_dir}/{date}.{stem}", file_template="{stem}",
+            multi_actor_threshold=1, multi_actor_label="多人合集",
+        )
+        self.assertEqual(f1, "/MP下载/岛国动作片/白桃花/2021-06-01.WAAA-067-LTX-C")
+
+        p2 = parse_file("VRTM-358-LTX-C.mp4")
+        m2 = JavMetadata(
+            number="VRTM-358", title="t", release_date="2018-06-08",
+            actors=[ActorInfo(name="雾岛樱"), ActorInfo(name="樱木优希音"), ActorInfo(name="黑木郁美")],
+        )
+        f2, fp2, _ = build_target_paths(
+            p2, default_root="/MP下载/岛国动作片", raw_rules="", meta=m2,
+            folder_template="{actor_dir}/{date}.{stem}", file_template="{stem}",
+            multi_actor_threshold=1, multi_actor_label="多人合集",
+        )
+        self.assertEqual(f2, "/MP下载/岛国动作片/多人合集/雾岛樱,樱木优希音,黑木郁美/2018-06-08.VRTM-358-LTX-C")
+
+        p3 = parse_file("MIRD-277-A.mp4")
+        m3 = JavMetadata(
+            number="MIRD-277", title="t", release_date="2026-04-17",
+            actors=[ActorInfo(name="八木奈奈"), ActorInfo(name="佐佐木明希"), ActorInfo(name="浅野心"), ActorInfo(name="山田铃奈")],
+        )
+        f3, fp3, _ = build_target_paths(
+            p3, default_root="/MP下载/岛国动作片", raw_rules="", meta=m3,
+            folder_template="{actor_dir}/{date}.{stem}", file_template="{stem}",
+            multi_actor_threshold=1, multi_actor_label="多人合集",
+        )
+        self.assertEqual(f3, "/MP下载/岛国动作片/多人合集/八木奈奈,佐佐木明希,浅野心等/2026-04-17.MIRD-277")
+        self.assertTrue(fp3.endswith("/MIRD-277-CD1.mp4"))
 
 class TestV140Ed2kAndFixes(unittest.TestCase):
     def test_ed2k_md4_hash_and_pure_fallback(self):
