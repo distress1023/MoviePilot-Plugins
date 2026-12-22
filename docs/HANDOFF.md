@@ -27,7 +27,7 @@
 
 | 插件 | 目录 | 当前版本 | 备注 |
 | :--- | :--- | :---: | :--- |
-| **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.9`** | 最新 commit `87d3868`，61 项单测全 PASS |
+| **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.10`** | 最新 commit `a76e357`，65 项单测全 PASS；已部署至 MP v3（07:45:40 热重载成功） |
 | **CustomSiteLogin** | `plugins.v3/customsitelogin` | **`v1.8.6`** | 已移除颠影；色花堂恢复 MP CookieCloud 并兼容 `.org`/`.net` |
 | **EmbyRating** | `plugins.v3/embyrating` | **`v1.1.0`** | Emby API 直连双评分库 |
 | **Ed2kFileNotify** | `plugins.v3/ed2kfilenotify` | **`v1.0.0`** | 本地文件 eD2k 链接与通知 |
@@ -39,7 +39,7 @@
 
 1. **`ed2k.py` 与界面风格**：保留独立 `ed2k_tab`、`/ed2k*` API、延迟删种保护、10 标签页紫光玻璃固定 `580px` 界面与 `MediaTidy` 名称。
 2. **不引入 `tg_bot.py`**：按用户要求保持剔除状态，不合入上游独立 TG 机器人代码。
-3. **定制修复清单（`v1.5.1`–`v1.5.9`）**：
+3. **定制修复清单（`v1.5.1`–`v1.5.10`）**：
    - `v1.5.1`：`parser.py` 支持 `-A/-B/-C/-D/-E/-F` → `-CD1~-CD6` 及兄弟 `-C` 消歧（单文件 `-C` 仍判中字）；`router.py` 渲染文件夹名自动剥离分集号。
    - `v1.5.2`：115 目录遍历连续 `list_files` 失败 3 次自动熔断 + 停用即时中止。
    - `v1.5.3`：修复 `_send_plugin_notify` 抛出 `NameError`。
@@ -49,6 +49,7 @@
    - `v1.5.7`：`cloud115.py` `scan_watch_dirs` 升级支持 3 层嵌套目录。
    - `v1.5.8`：改为 DFS 深度优先 + 单轮上限（`max_candidates=30`）分批边扫边整理。
    - `v1.5.9`：新增 6 小时已扫空/全跳过叶子目录缓存 + `max_dirs=500`，防止分批扫描死循环重扫旧目录。
+   - `v1.5.10`：skip cache 持久化到 `cloud115.db` 的 `cloud115_state`（逐叶子增量落盘，重启/热重载不丢）+ `skip_cache_ready` 标记；`risk_cooldown_until` 冷却持久化与冷却期静默（缓存就绪时直接跳过；未就绪时仅静默预扫不移动不通知）；修复 `_notify_115_risk_cooldown` 缺 `timedelta` 导入导致告警抛 `NameError`；风控中断轮不再重复发“本轮完成 0 成功”通知。
 
 ---
 
@@ -64,13 +65,15 @@
 
 ---
 
-## 五、当前运行现场与待办（2026-12-23 06:06）
+## 五、当前运行现场与待办（2026-12-23 07:46）
 
 - **昨晚战绩**：`2026-12-22 21:00` → `2026-12-23 03:37` 已成功整理 **`1,476` 部**（0 失败）；`03:37:04` 触发 115 小时访问上限（`QPH=2365`）冷却 3600s。
-- **首要核查**：`v1.5.9` 已于 `06:01:44` 发布并触发热重载。接手后先检查 `moviepilot-v3` 日志、`history.db`（最新 ID 是否继续 > `1860`）以及 `cloud115.db`（重点关注 `skipped_exists=17`、`skipped_no_meta=4`），确认已跳过前 150 个旧空目录并继续消化剩余影片。
-- **已知问题 1（Gemini API Key 失效）**：日志持续报 `Gemini 调用异常 (gemini-4-hydrogen): 401 UNAUTHENTICATED. API key not valid.`，当前自动降级 Google 翻译 / 离线词典包；需提醒用户在 MediaTidy 设置更换有效 Key。
-- **已知问题 2（OneSTRM Webhook 403）**：补发 Webhook 返回 `HTTP 403 {"message":"MP入库监控服务未启用"}`，需确认 OneSTRM 侧是否启用 MP 入库监控服务。
-- **已知问题 3（TG 通知偶发超时）**：MP v3 `Telegram` 渠道与 `插件` 开关均已开启，但日志偶发 `api.telegram.org Read timed out`；且 MediaTidy 仅在每轮开始/全部结束时发送汇总通知。
+- **上午进展**：`v1.5.9` 在 06:42–07:28 完成 3 轮扫描（前两轮各扫 500 个旧目录 0 候选），第 3 轮于 `07:28:16` 首次锁定 **30 部新片**（`SDMF-055` 等）；`07:28:20` 首次移动即触发 115 访问上限风控冷却 3600s（预计 **08:28** 左右恢复）。`07:31`、`07:34` 轮次靠内存缓存秒级重新锁定 30 部，但均因冷却失败；截至 07:45 `history.db` 仍 max id **1860**（成功 1857 / 失败 3），`cloud115.db` 仍 done 1688 / `skipped_exists=17` / `skipped_no_meta=4`。
+- **v1.5.10 已发布并部署**：`07:45` 推送 commit `a76e357`（65 项单测 PASS、脱敏 clean）并同步到 `/config/plugin-repo`，`moviepilot-v3` 于 `07:45:40` 热重载成功（`加载插件：JavOrganizer 版本：1.5.10`、4 个服务注册正常，未重启容器）。因热重载清空内存缓存且持久缓存尚未建立，预计需要约 3 轮（500 目录/轮、每轮约 17 分钟）重新预扫并逐目录写入 `cloud115_state.empty_dir_skip_cache`，之后重启/热重载不再重扫。
+- **待办**：观察 v1.5.10 在 08:28 冷区解除前后是否顺利消化 30+ 部待整理影片、`history.db` 是否突破 1860；检查 `cloud115_state` 新键（`empty_dir_skip_cache`、`skip_cache_ready`、`risk_cooldown_until`）是否按预期落盘；若再次触发 115 风控，确认冷却期不再每 3 分钟重复通知。
+- **已知问题 1（Gemini API Key 失效）**：日志持续报 `Gemini 调用异常 (gemini-4-hydrogen): 401 UNAUTHENTICATED. API key not valid.`（07:28 又出现 2 次），当前自动降级 Google 翻译 / 离线词典包；需提醒用户在 MediaTidy 设置更换有效 Key。
+- **已知问题 2（OneSTRM Webhook 403）**：已核实 OneSTRM 配置 `mp` 为 `no`（MP入库监控未启用）；需用户在 OneSTRM 设置页勾选「MP入库监控」并确保 MP 侧 Webhook POST 开启后，`/update_db/moviepilot` 才不再返回 403。
+- **已知问题 3（TG 通知偶发超时）**：MP v3 `Telegram` 渠道与 `插件` 开关均已开启，日志仅 2 次短暂 SSL/读取超时且 34 秒内自动恢复；MediaTidy 现在冷却期内不再重复发送开始/完成通知。
 
 ---
 
@@ -89,3 +92,5 @@
 | :--- | :--- | :--- |
 | 2026-12-23 | Antigravity | 发布 `MediaTidy v1.5.9`（commit `87d3868`，61 项单测全 PASS）；建立本 `docs/HANDOFF.md` 供多端协作接力。 |
 | 2026-12-23 06:47 | OpenCode | 接手核查 v1.5.9：热重载成功；第 1 轮扫描 06:04–06:21 达 max_dirs=500（500 次 list_files、0 候选）；第 2 轮 06:22 起扫约 175 个目录后，06:29:02 MoviePilot 被外部整栈升级至 3.3.8（非本端操作），06:37:47–59 全部重建启动，v1.5.9 于 06:39:16 重新加载，06:42:18 恢复扫描。重启前 history.db 仍 1860（成功 1857/失败 3），cloud115.db 仍 done 1688 / skipped_exists 17 / skipped_no_meta 4。发现：待跳过旧目录远多于 150，21:00 后 1493 条记录覆盖 1491 个唯一来源目录（均属 /最近接收/无码破解），实测前 676 个目录 0 候选；skip cache 仅内存，重启即清空。已知问题：OneSTRM mp=no（入库监控未启用，需在 OneSTRM 设置页开启）；Gemini 401 持续（01:12 后日志 1059 次）；Telegram 仅 2 次短暂超时且 34 秒内自动恢复。 |
+| 2026-12-23 07:28 | OpenCode | v1.5.9 三阶段扫描结果：第 1/2 轮各 500 个目录（0 候选）；第 3 轮 07:28:16 首次锁定 30 部待整理影片（SDMF-055 等）；07:28:20 首次移动触发 115 访问上限风控冷却 3600 秒（预计 08:28 解除）；07:31、07:34 两轮借助内存缓存秒级重新锁定 30 部但均因冷却失败；history 仍 max 1860、cloud115 仍 done 1688 / skipped_exists 17 / skipped_no_meta 4。 |
+| 2026-12-23 07:45 | OpenCode | 发布并部署 `MediaTidy v1.5.10`（commit `a76e357`，65 项单测全 PASS、脱敏 clean、已推送 GitHub）：skip cache 持久化到 `cloud115_state`（逐叶子增量落盘，重启/热重载不丢）+ `skip_cache_ready` 标记；持久化 `risk_cooldown_until`，冷却期内缓存就绪则跳过重试与通知、未就绪则仅静默预扫；修复 `_notify_115_risk_cooldown` 缺失 `timedelta` 导入导致风控告警 `NameError` 失效；风控中断轮不再重复发“本轮完成 0 成功”通知。已同步 `/config/plugin-repo`，MP 于 07:45:40 热重载加载 1.5.10 成功，未重启容器。 |
