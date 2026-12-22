@@ -511,9 +511,12 @@ class Cloud115Watcher:
         should_stop: Any = None,
         max_consecutive_errors: int = 3,
         max_depth: int = 3,
+        max_candidates: int = 30,
+        max_dirs: int = 150,
     ) -> List[Tuple[Any, List[Any], Optional[Any]]]:
         """
-        Scan custom 115 watch directories (up to max_depth=3 nested sub-levels) for unprocessed JAV videos.
+        Scan custom 115 watch directories (DFS up to max_depth=3 nested sub-levels) for unprocessed JAV videos.
+        Stops early once max_candidates videos or max_dirs directories are scanned so large trees organize in batches.
         Returns list of (video_fileitem, sibling_sub_items, parent_dir_item_if_sub).
         """
         from app.schemas import FileItem  # type: ignore
@@ -522,6 +525,7 @@ class Cloud115Watcher:
         min_bytes = max(0, int(min_video_size_mb or 0)) * 1024 * 1024
         candidates: List[Tuple[Any, List[Any], Optional[Any]]] = []
         self.last_cleanable_dirs = []
+        self.last_scan_truncated = False
 
         def _should_skip_video(item: Any) -> bool:
             sz = getattr(item, "size", None)
@@ -535,6 +539,7 @@ class Cloud115Watcher:
         if should_stop is None:
             should_stop = getattr(self, "should_stop_fn", None)
         consecutive_list_errors = 0
+        scanned_dirs = 0
         aborted = False
 
         for raw_dir in watch_dirs:
@@ -549,15 +554,31 @@ class Cloud115Watcher:
             if not root_item:
                 continue
 
-            # BFS queue of (dir_item, depth, is_root)
-            queue: List[Tuple[Any, int, bool]] = [(root_item, 0, True)]
-            while queue:
+            # DFS stack of (dir_item, depth, is_root) so deep nested trees yield videos immediately
+            stack: List[Tuple[Any, int, bool]] = [(root_item, 0, True)]
+            while stack:
                 if aborted or (callable(should_stop) and should_stop()):
                     aborted = True
                     break
-                cur_dir, depth, is_root = queue.pop(0)
+                if max_candidates > 0 and len(candidates) >= max_candidates:
+                    self.last_scan_truncated = True
+                    logging.getLogger(__name__).info(
+                        f"[JavOrganizer] 115 本轮已扫描到 {len(candidates)} 部待整理影片（达到单轮上限 {max_candidates}），立即开始分批整理"
+                    )
+                    aborted = True
+                    break
+                if max_dirs > 0 and scanned_dirs >= max_dirs:
+                    self.last_scan_truncated = True
+                    logging.getLogger(__name__).info(
+                        f"[JavOrganizer] 115 本轮已扫描 {scanned_dirs} 个目录（达到单轮上限 {max_dirs}），先处理已发现的 {len(candidates)} 部影片"
+                    )
+                    aborted = True
+                    break
+
+                cur_dir, depth, is_root = stack.pop()
                 if not is_root:
                     time.sleep(0.5)
+                scanned_dirs += 1
                 try:
                     raw_entries = storagechain.list_files(cur_dir, recursion=False)
                 except Exception:
@@ -577,6 +598,7 @@ class Cloud115Watcher:
                 cur_subs = [e for e in entries if e.type == "file" and Path(e.name).suffix.lower() in SUB_EXTS]
                 found_in_dir = False
                 has_subdirs = False
+                child_dirs: List[Tuple[Any, int, bool]] = []
 
                 for entry in entries:
                     if callable(should_stop) and should_stop():
@@ -598,7 +620,11 @@ class Cloud115Watcher:
                         if dname in exclude_set or dname.startswith("."):
                             continue
                         if depth < max_depth:
-                            queue.append((entry, depth + 1, False))
+                            child_dirs.append((entry, depth + 1, False))
+
+                # Push child_dirs in reverse so DFS visits them in natural order
+                if child_dirs and not aborted:
+                    stack.extend(reversed(child_dirs))
 
                 if (
                     not is_root

@@ -867,7 +867,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.5.7")
+        self.assertEqual(JavOrganizer.plugin_version, "1.5.8")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -2397,6 +2397,50 @@ class TestV140Enhancements(unittest.TestCase):
             self.assertEqual(len(res), 1)
             self.assertEqual(res[0][0].name, "SNOS-472-LTX.mp4")
             self.assertEqual(res[0][2].name, "SNOS-472")
+
+    def test_v158_cloud115_dfs_batch_limit(self):
+        from javorganizer.cloud115 import Cloud115Watcher
+
+        with tempfile.TemporaryDirectory() as td:
+            watcher = Cloud115Watcher(Path(td) / "c115.db")
+            root_dir = SimpleNamespace(type="dir", name="最近接收", path="/最近接收/", fileid="0")
+            sub_dirs = [
+                SimpleNamespace(type="dir", name=f"DIR-{i}", path=f"/最近接收/DIR-{i}/", fileid=f"d{i}")
+                for i in range(1, 20)
+            ]
+            tree = {"0": sub_dirs}
+            for i in range(1, 20):
+                tree[f"d{i}"] = [
+                    SimpleNamespace(
+                        type="file",
+                        name=f"SNOS-{100+i}-LTX.mp4",
+                        path=f"/最近接收/DIR-{i}/SNOS-{100+i}-LTX.mp4",
+                        fileid=f"f{i}",
+                        size=500 * 1024 * 1024,
+                    )
+                ]
+            listed = []
+
+            class FakeSC:
+                def get_item(self, fi):
+                    return root_dir
+
+                def list_files(self, item, recursion=False):
+                    listed.append(item.fileid)
+                    return tree.get(item.fileid, [])
+
+            with patch("javorganizer.cloud115.time.sleep", return_value=None):
+                res = watcher.scan_watch_dirs(
+                    storagechain=FakeSC(),
+                    watch_dirs=["/最近接收"],
+                    exclude_dirs=[],
+                    storage_name="115网盘Plus",
+                    max_candidates=5,
+                    max_dirs=100,
+                )
+            self.assertEqual(len(res), 5)
+            self.assertTrue(watcher.last_scan_truncated)
+            self.assertLessEqual(len(listed), 7)
 
 class TestV140Ed2kAndFixes(unittest.TestCase):
     def test_ed2k_md4_hash_and_pure_fallback(self):
