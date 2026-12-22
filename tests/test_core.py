@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import sys
 import tempfile
+import threading
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -867,7 +868,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.5.9")
+        self.assertEqual(JavOrganizer.plugin_version, "1.5.10")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -2485,6 +2486,141 @@ class TestV140Enhancements(unittest.TestCase):
             self.assertEqual(len(res2), 1)
             self.assertEqual(res2[0][0].name, "SNOS-999-LTX.mp4")
             self.assertEqual(listed, ["0", "n3"])
+
+    def test_v1510_skip_cache_persists_across_watcher_restart(self):
+        from javorganizer.cloud115 import Cloud115Watcher
+
+        with tempfile.TemporaryDirectory() as td:
+            dbp = Path(td) / "c115.db"
+            root_dir = SimpleNamespace(type="dir", name="最近接收", path="/最近接收/", fileid="0")
+            empty_d1 = SimpleNamespace(type="dir", name="EMPTY-1", path="/最近接收/EMPTY-1/", fileid="e1")
+            empty_d2 = SimpleNamespace(type="dir", name="EMPTY-2", path="/最近接收/EMPTY-2/", fileid="e2")
+            real_d3 = SimpleNamespace(type="dir", name="NEW-3", path="/最近接收/NEW-3/", fileid="n3")
+            vid = SimpleNamespace(
+                type="file", name="SNOS-999-LTX.mp4",
+                path="/最近接收/NEW-3/SNOS-999-LTX.mp4", fileid="v3", size=500 * 1024 * 1024,
+            )
+            tree = {"0": [empty_d1, empty_d2, real_d3], "e1": [], "e2": [], "n3": [vid]}
+
+            class FakeSC:
+                def __init__(self):
+                    self.listed = []
+
+                def get_item(self, fi):
+                    return root_dir
+
+                def list_files(self, item, recursion=False):
+                    self.listed.append(item.fileid)
+                    return tree.get(item.fileid, [])
+
+            w1 = Cloud115Watcher(dbp)
+            sc1 = FakeSC()
+            with patch("javorganizer.cloud115.time.sleep", return_value=None):
+                res1 = w1.scan_watch_dirs(
+                    storagechain=sc1, watch_dirs=["/最近接收"], exclude_dirs=[],
+                    storage_name="115网盘Plus", max_dirs=3,
+                )
+            self.assertEqual(res1, [])
+            self.assertEqual(w1.last_scan_stop_reason, "dirs")
+            self.assertEqual(sc1.listed, ["0", "e1", "e2"])
+            persisted = w1._load_persisted_skip_cache()
+            self.assertIn("115网盘Plus:e1", persisted)
+            self.assertIn("115网盘Plus:e2", persisted)
+
+            # Simulated hot reload/restart: a brand-new watcher instance loads persisted cache and skips old dirs
+            w2 = Cloud115Watcher(dbp)
+            sc2 = FakeSC()
+            with patch("javorganizer.cloud115.time.sleep", return_value=None):
+                res2 = w2.scan_watch_dirs(
+                    storagechain=sc2, watch_dirs=["/最近接收"], exclude_dirs=[],
+                    storage_name="115网盘Plus", max_dirs=3,
+                )
+            self.assertEqual(len(res2), 1)
+            self.assertEqual(res2[0][0].name, "SNOS-999-LTX.mp4")
+            self.assertEqual(sc2.listed, ["0", "n3"])
+            self.assertFalse(w2.last_scan_truncated)
+
+    def test_v1510_skip_cache_ready_and_cooldown_state_persist(self):
+        from javorganizer.cloud115 import Cloud115Watcher
+
+        with tempfile.TemporaryDirectory() as td:
+            dbp = Path(td) / "c115.db"
+            w = Cloud115Watcher(dbp)
+            self.assertFalse(w.is_skip_cache_ready())
+            self.assertEqual(w.risk_cooldown_remaining(), 0)
+            w.set_skip_cache_ready(True)
+            w.extend_risk_cooldown(1800)
+            self.assertGreater(w.risk_cooldown_remaining(), 1700)
+            w2 = Cloud115Watcher(dbp)
+            self.assertTrue(w2.is_skip_cache_ready())
+            self.assertGreater(w2.risk_cooldown_remaining(), 1700)
+            w2._set_state("risk_cooldown_until", "1")
+            self.assertEqual(w2.risk_cooldown_remaining(), 0)
+            self.assertEqual(w2._get_state("risk_cooldown_until"), "0")
+
+    def test_v1510_cloud115_cooldown_guard_and_silent_prewarm(self):
+        from javorganizer import JavOrganizer
+        from javorganizer.cloud115 import Cloud115Watcher
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            plugin = JavOrganizer.__new__(JavOrganizer)
+            plugin._data_dir = root
+            plugin._history_db = root / "history.db"
+            plugin._init_history_db()
+            plugin._watcher = Cloud115Watcher(root / "cloud115.db")
+            plugin._scan_lock = threading.Lock()
+            plugin._last_115_full_scan = 0.0
+            plugin._enabled = True
+            plugin._config = {"cloud115_enabled": True, "target_storage": "115网盘Plus", "cloud115_watch_dirs": ["/最近接收"]}
+            plugin._scraper = MagicMock()
+            plugin._translator = MagicMock()
+            plugin._sub_finder = MagicMock()
+            sent = []
+            scanned = []
+
+            def fake_scan(*args, **kwargs):
+                scanned.append(1)
+                plugin._watcher.last_scan_truncated = False
+                plugin._watcher.last_scan_stop_reason = ""
+                return []
+
+            plugin._watcher.set_skip_cache_ready(True)
+            plugin._watcher.extend_risk_cooldown(1800)
+            with patch("javorganizer.StorageChain", return_value=MagicMock()), \
+                 patch.object(plugin, "_get_cloud_oper", return_value=MagicMock()), \
+                 patch.object(plugin._watcher, "scan_watch_dirs", side_effect=fake_scan), \
+                 patch.object(plugin, "_send_plugin_notify", side_effect=lambda *a, **k: sent.append(a)):
+                r1 = plugin.run_cloud115_watch(force=True)
+            self.assertTrue(r1.get("skipped"))
+            self.assertEqual(r1.get("reason"), "risk_cooldown")
+            self.assertEqual(scanned, [])
+            self.assertEqual(sent, [])
+
+            # Cooldown active but persisted cache not ready yet -> silently pre-scan only, no notify, no moves
+            plugin._watcher.set_skip_cache_ready(False)
+            plugin._watcher.extend_risk_cooldown(1800)
+            with patch("javorganizer.StorageChain", return_value=MagicMock()), \
+                 patch.object(plugin, "_get_cloud_oper", return_value=MagicMock()), \
+                 patch.object(plugin._watcher, "scan_watch_dirs", side_effect=fake_scan), \
+                 patch.object(plugin, "_send_plugin_notify", side_effect=lambda *a, **k: sent.append(a)):
+                r2 = plugin.run_cloud115_watch(force=True)
+            self.assertTrue(r2.get("skipped"))
+            self.assertEqual(r2.get("reason"), "risk_cooldown_cache_build")
+            self.assertEqual(len(scanned), 1)
+            self.assertTrue(plugin._watcher.is_skip_cache_ready())
+            self.assertEqual(sent, [])
+
+    def test_v1510_risk_notify_persists_cooldown(self):
+        from javorganizer import JavOrganizer
+        from javorganizer.cloud115 import Cloud115Watcher
+
+        with tempfile.TemporaryDirectory() as td:
+            plugin = JavOrganizer.__new__(JavOrganizer)
+            plugin._watcher = Cloud115Watcher(Path(td) / "c115.db")
+            with patch.object(plugin, "_send_plugin_notify"):
+                plugin._notify_115_risk_cooldown("115转存", 1800, "• 测试")
+            self.assertGreater(plugin._watcher.risk_cooldown_remaining(), 1700)
 
 class TestV140Ed2kAndFixes(unittest.TestCase):
     def test_ed2k_md4_hash_and_pure_fallback(self):

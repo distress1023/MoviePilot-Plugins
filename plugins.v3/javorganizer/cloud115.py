@@ -1,6 +1,7 @@
 """115 Cloud transfer monitor (115 Life Events + MP u115 OpenAPI incremental snapshot) & cloud organizer."""
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import logging
@@ -257,6 +258,8 @@ class Cloud115Watcher:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.last_cleanable_dirs: List[Tuple[Any, List[Any]]] = []
         self.last_cookie_error: str = ""
+        self.last_scan_truncated: bool = False
+        self.last_scan_stop_reason: str = ""
         self._init_db()
 
     def _init_db(self) -> None:
@@ -315,6 +318,83 @@ class Cloud115Watcher:
         with sqlite3.connect(self.db_path) as conn:
             conn.execute("INSERT OR REPLACE INTO cloud115_state (key, value) VALUES (?, ?)", (key, value))
             conn.commit()
+
+    def _load_persisted_skip_cache(self) -> Dict[str, float]:
+        """Load 6h empty/skipped leaf-dir cache persisted in cloud115_state (survives reload/restart)."""
+        try:
+            raw = self._get_state("empty_dir_skip_cache", "") or ""
+        except Exception:
+            return {}
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw)
+        except Exception:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        now_ts = time.time()
+        out: Dict[str, float] = {}
+        for k, v in data.items():
+            try:
+                ts = float(v)
+            except Exception:
+                continue
+            if k and now_ts - ts <= 21600:
+                out[str(k)] = ts
+        return out
+
+    def _save_persisted_skip_cache(self, cache: Dict[str, float]) -> None:
+        try:
+            now_ts = time.time()
+            clean: Dict[str, float] = {}
+            for k, ts in (cache or {}).items():
+                try:
+                    if now_ts - float(ts) <= 21600:
+                        clean[str(k)] = float(ts)
+                except Exception:
+                    continue
+            self._set_state("empty_dir_skip_cache", json.dumps(clean, ensure_ascii=False, separators=(",", ":")))
+        except Exception:
+            pass
+
+    def is_skip_cache_ready(self) -> bool:
+        """True when persisted cache already covers old scanned dirs (a scan reached candidates without hitting max_dirs)."""
+        try:
+            return self._get_state("skip_cache_ready", "0") == "1"
+        except Exception:
+            return False
+
+    def set_skip_cache_ready(self, ready: bool) -> None:
+        try:
+            self._set_state("skip_cache_ready", "1" if ready else "0")
+        except Exception:
+            pass
+
+    def risk_cooldown_remaining(self) -> int:
+        try:
+            until = float(self._get_state("risk_cooldown_until", "0") or "0")
+        except Exception:
+            until = 0.0
+        rem = until - time.time()
+        if rem > 0:
+            return int(rem) + 1
+        if until > 0:
+            try:
+                self._set_state("risk_cooldown_until", "0")
+            except Exception:
+                pass
+        return 0
+
+    def extend_risk_cooldown(self, seconds: float) -> None:
+        try:
+            sec = float(seconds or 0)
+            if sec <= 0:
+                return
+            cur = float(self._get_state("risk_cooldown_until", "0") or "0")
+            self._set_state("risk_cooldown_until", str(int(max(cur, time.time() + sec))))
+        except Exception:
+            pass
 
     def has_life_baseline(self) -> bool:
         return bool(self._get_state("last_life_ts", ""))
@@ -526,6 +606,7 @@ class Cloud115Watcher:
         candidates: List[Tuple[Any, List[Any], Optional[Any]]] = []
         self.last_cleanable_dirs = []
         self.last_scan_truncated = False
+        self.last_scan_stop_reason = ""
 
         def _should_skip_video(item: Any) -> bool:
             sz = getattr(item, "size", None)
@@ -540,12 +621,15 @@ class Cloud115Watcher:
             should_stop = getattr(self, "should_stop_fn", None)
         skip_cache = getattr(self, '_empty_dir_skip_cache', None)
         if not isinstance(skip_cache, dict):
-            skip_cache = {}
+            skip_cache = self._load_persisted_skip_cache()
             self._empty_dir_skip_cache = skip_cache
         now_ts = time.time()
         # Prune expired cache entries (6h TTL)
-        for _k in [k for k, ts in skip_cache.items() if now_ts - ts > 21600]:
+        pruned = [k for k, ts in skip_cache.items() if now_ts - ts > 21600]
+        for _k in pruned:
             skip_cache.pop(_k, None)
+        if pruned:
+            self._save_persisted_skip_cache(skip_cache)
         consecutive_list_errors = 0
         scanned_dirs = 0
         aborted = False
@@ -567,9 +651,12 @@ class Cloud115Watcher:
             while stack:
                 if aborted or (callable(should_stop) and should_stop()):
                     aborted = True
+                    if not self.last_scan_stop_reason:
+                        self.last_scan_stop_reason = "aborted"
                     break
                 if max_candidates > 0 and len(candidates) >= max_candidates:
                     self.last_scan_truncated = True
+                    self.last_scan_stop_reason = "candidates"
                     logging.getLogger(__name__).info(
                         f"[JavOrganizer] 115 本轮已扫描到 {len(candidates)} 部待整理影片（达到单轮上限 {max_candidates}），立即开始分批整理"
                     )
@@ -577,6 +664,7 @@ class Cloud115Watcher:
                     break
                 if max_dirs > 0 and scanned_dirs >= max_dirs:
                     self.last_scan_truncated = True
+                    self.last_scan_stop_reason = "dirs"
                     logging.getLogger(__name__).info(
                         f"[JavOrganizer] 115 本轮已扫描 {scanned_dirs} 个目录（达到单轮上限 {max_dirs}），先处理已发现的 {len(candidates)} 部影片"
                     )
@@ -594,6 +682,7 @@ class Cloud115Watcher:
                 if raw_entries is None:
                     consecutive_list_errors += 1
                     if max_consecutive_errors > 0 and consecutive_list_errors >= max_consecutive_errors:
+                        self.last_scan_stop_reason = "errors"
                         logging.getLogger(__name__).warning(
                             f"[JavOrganizer] 115 子目录扫描连续失败 {consecutive_list_errors} 次（最近: {cur_dir.path}），触发熔断提前退出本轮扫描"
                         )
@@ -638,6 +727,7 @@ class Cloud115Watcher:
 
                 if not is_root and not found_in_dir and not has_subdirs:
                     skip_cache[f'{storage_name}:{cur_dir.fileid or cur_dir.path}'] = now_ts
+                    self._save_persisted_skip_cache(skip_cache)
                     if is_cleanable_watch_subfolder(cur_dir.name, entries, clean_junk=True):
                         self.last_cleanable_dirs.append((cur_dir, entries))
         return candidates

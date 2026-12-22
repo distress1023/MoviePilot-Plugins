@@ -23,7 +23,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
@@ -113,7 +113,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "MediaTidy"
     plugin_desc = "qB / 本地 / 115 全入口自动化媒体整理：11源刮削、离线词典包、Sakura/Gemini/DeepSeek AI 翻译、高清剧照角标、4级字幕同步、115 防风控熔断与批量离线、ED2K 月度收集、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.5.9"
+    plugin_version = "1.5.10"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -1172,6 +1172,11 @@ class JavOrganizer(_PluginBase):
 
     def _notify_115_risk_cooldown(self, source_label: str, cooldown_sec: int, detail_text: str = "") -> None:
         """Send TG/MP notification when 115 risk-control cooldown triggers (rate-limited for background watch)."""
+        if cooldown_sec > 0 and getattr(self, "_watcher", None) is not None:
+            try:
+                self._watcher.extend_risk_cooldown(cooldown_sec)
+            except Exception:
+                pass
         now_ts = time.time()
         if source_label == "115转存":
             last_ts = float(_RT.get("risk_alert_ts", 0.0) or 0.0)
@@ -2781,7 +2786,22 @@ class JavOrganizer(_PluginBase):
 
         summary: Dict[str, Any] = {"scanned": 0, "processed": 0, "errors": 0, "life_events": 0, "items": [], "cleaned_dirs": []}
         try:
-            cookie = self._resolve_115_cookie()
+            cd_remaining = 0
+            try:
+                cd_remaining = int(self._watcher.risk_cooldown_remaining())
+            except Exception:
+                cd_remaining = 0
+            cooldown_scan_only = False
+            if cd_remaining > 0:
+                try:
+                    cache_ready = bool(self._watcher.is_skip_cache_ready())
+                except Exception:
+                    cache_ready = False
+                if cache_ready:
+                    return {**summary, "skipped": True, "reason": "risk_cooldown", "cooldown_remaining": cd_remaining}
+                # Cooldown active but persisted skip cache not yet rebuilt: scan only (no move/no notify) to warm the cache
+                cooldown_scan_only = True
+            cookie = None if cooldown_scan_only else self._resolve_115_cookie()
             if cookie and not force:
                 evs = self._watcher.poll_life_events(cookie)
                 if getattr(self._watcher, "last_cookie_error", ""):
@@ -2814,8 +2834,18 @@ class JavOrganizer(_PluginBase):
                 )
                 cleanable_dirs = list(getattr(self._watcher, "last_cleanable_dirs", []) or [])
                 self._last_115_full_scan = 0.0 if getattr(self._watcher, 'last_scan_truncated', False) else time.time()
+                stop_reason = getattr(self._watcher, "last_scan_stop_reason", "")
+                try:
+                    ready_flag = (stop_reason == "candidates") or (
+                        stop_reason == "" and not bool(getattr(self._watcher, "last_scan_truncated", False))
+                    )
+                    self._watcher.set_skip_cache_ready(ready_flag)
+                except Exception:
+                    pass
             finally:
                 _U115_LOCK.release()
+            if cooldown_scan_only:
+                return {**summary, "skipped": True, "reason": "risk_cooldown_cache_build", "cooldown_remaining": cd_remaining}
             summary["scanned"] = len(candidates)
             if candidates:
                 self._send_plugin_notify(
@@ -2948,6 +2978,12 @@ class JavOrganizer(_PluginBase):
                             cd_sec = self._detect_115_risk_cooldown(u115_oper)
                             consecutive_115_err = locals().get("consecutive_115_err", 0) + 1
                             if cd_sec > 0 or consecutive_115_err >= 3:
+                                if cd_sec > 0:
+                                    summary["risk_stopped"] = True
+                                    try:
+                                        self._watcher.extend_risk_cooldown(cd_sec)
+                                    except Exception:
+                                        pass
                                 logger.warning(f"[JavOrganizer] 115 转存遇到风控冷却或连续失败 ({cd_sec}s)，本轮监控提前停止")
                                 self._notify_115_risk_cooldown("115转存", cd_sec, f"• 停在文件：{video_item.path}")
                                 break
@@ -3053,7 +3089,7 @@ class JavOrganizer(_PluginBase):
                             pass
         finally:
             scan_lock.release()
-        if summary.get("processed", 0) > 0 or summary.get("errors", 0) > 0:
+        if (summary.get("processed", 0) > 0 or summary.get("errors", 0) > 0) and not summary.get("risk_stopped"):
             self._send_plugin_notify(
                 "✅ JavOrganizer 本轮 115 转存完成",
                 f"• 成功入库：{summary.get('processed', 0)} 部\n• 失败：{summary.get('errors', 0)} 部",
