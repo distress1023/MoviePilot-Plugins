@@ -10,7 +10,7 @@
 
 | 插件名称 | 插件 ID | 当前版本 | 核心功能 | 源码目录 | 说明与更新日志 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| **MediaTidy** | `JavOrganizer` | `v1.5.6` | qB 与 115 转存双入口媒体整理、刮削、AI 翻译、角标、字幕、ED2K 与 Emby 联动 | [`plugins.v3/javorganizer/`](./plugins.v3/javorganizer/) | [安装与配置说明](./安装与配置说明.md) · [更新日志](#三mediatidy-版本更新日志) |
+| **MediaTidy** | `JavOrganizer` | `v1.5.7` | qB 与 115 转存双入口媒体整理、刮削、AI 翻译、角标、字幕、ED2K 与 Emby 联动 | [`plugins.v3/javorganizer/`](./plugins.v3/javorganizer/) | [安装与配置说明](./安装与配置说明.md) · [更新日志](#三mediatidy-版本更新日志) |
 | **Emby评分管理** | `EmbyRating` | `v1.1.0` | Emby API 直连维护本地 TMDB / 豆瓣双评分库，支持自由切换评分源并增量补新片 | [`plugins.v3/embyrating/`](./plugins.v3/embyrating/) | [插件说明与更新日志](./plugins.v3/embyrating/README.md) |
 | **本地文件 eD2k 通知** | `Ed2kFileNotify` | `v1.0.0` | 为本地视频生成 eMule 兼容 `ed2k://` 链接，支持目录批量、Excel 下载与通知 | [`plugins.v3/ed2kfilenotify/`](./plugins.v3/ed2kfilenotify/) | [插件说明与更新日志](./plugins.v3/ed2kfilenotify/README.md) |
 | **自定义网站自动登录** | `CustomSiteLogin` | `v1.8.6` | CookieCloud 与手动 Cookie 登录管理，支持色花堂多账号签到与 Chiphell 每日奖励核验 | [`plugins.v3/customsitelogin/`](./plugins.v3/customsitelogin/) | [插件说明与更新日志](./plugins.v3/customsitelogin/README.md) |
@@ -41,7 +41,10 @@ https://github.com/distress1023/MoviePilot-Plugins/
 > 仅记录 **MediaTidy (`JavOrganizer`)** 的版本历史；[**Emby评分管理**](./plugins.v3/embyrating/README.md) 与 [**本地文件 eD2k 通知**](./plugins.v3/ed2kfilenotify/README.md) 各自的版本号与更新日志请查看对应插件目录中的 `README.md`。  
 > 版本号统一遵循语义化规范（`主.次.修订`）：问题修复、体验微调与文档优化递增修订号，新增功能递增次版本号，不兼容改动递增主版本号。
 
-### MediaTidy v1.5.6（当前版本）
+### MediaTidy v1.5.7（当前版本）
+- **115 自动监控支持 3 层嵌套目录**：将 `scan_watch_dirs` 从单层子目录升级为最多 3 层嵌套 BFS 遍历，完整保留排除目录、3 次连续报错熔断与停用中止保护。
+
+### MediaTidy v1.5.6
 - **修复手动整理 115 目录报错**：移除静态方法 `_scan_u115_manual_targets` 中误引用的 `self._enabled`，恢复手动整理正常执行。
 
 ### MediaTidy v1.5.5

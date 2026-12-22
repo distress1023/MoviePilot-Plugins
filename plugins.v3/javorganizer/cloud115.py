@@ -510,9 +510,10 @@ class Cloud115Watcher:
         storage_name: str = "u115",
         should_stop: Any = None,
         max_consecutive_errors: int = 3,
+        max_depth: int = 3,
     ) -> List[Tuple[Any, List[Any], Optional[Any]]]:
         """
-        Scan custom 115 watch directories (top-level + 1 sub-level) for unprocessed JAV videos.
+        Scan custom 115 watch directories (up to max_depth=3 nested sub-levels) for unprocessed JAV videos.
         Returns list of (video_fileitem, sibling_sub_items, parent_dir_item_if_sub).
         """
         from app.schemas import FileItem  # type: ignore
@@ -532,7 +533,7 @@ class Cloud115Watcher:
             return False
 
         if should_stop is None:
-            should_stop = getattr(self, 'should_stop_fn', None)
+            should_stop = getattr(self, "should_stop_fn", None)
         consecutive_list_errors = 0
         aborted = False
 
@@ -547,68 +548,63 @@ class Cloud115Watcher:
             )
             if not root_item:
                 continue
-            try:
-                raw_entries = storagechain.list_files(root_item, recursion=False)
-            except Exception:
-                raw_entries = None
-            if raw_entries is None:
-                consecutive_list_errors += 1
-                if max_consecutive_errors > 0 and consecutive_list_errors >= max_consecutive_errors:
-                    logging.getLogger(__name__).warning(
-                        f"[JavOrganizer] 115 目录扫描连续失败 {consecutive_list_errors} 次，触发熔断提前退出本轮扫描"
-                    )
+
+            # BFS queue of (dir_item, depth, is_root)
+            queue: List[Tuple[Any, int, bool]] = [(root_item, 0, True)]
+            while queue:
+                if aborted or (callable(should_stop) and should_stop()):
                     aborted = True
                     break
-                continue
-            consecutive_list_errors = 0
-            entries = raw_entries
-
-            top_subs = [e for e in entries if e.type == "file" and Path(e.name).suffix.lower() in SUB_EXTS]
-
-            for entry in entries:
-                if callable(should_stop) and should_stop():
-                    aborted = True
-                    break
-                if entry.type == "file":
-                    if not is_video_file(entry.name) or _should_skip_video(entry):
-                        continue
-                    fkey = f"{storage_name}:{entry.fileid or entry.path}"
-                    if self.is_processed(fkey):
-                        continue
-                    if parse_file(entry.path):
-                        candidates.append((entry, top_subs, None))
-                elif entry.type == "dir":
-                    dname = (entry.name or "").strip().lower()
-                    if dname in exclude_set or dname.startswith("."):
-                        continue
-                    # Only inspect subfolder if folder name looks like a JAV ID or has no obvious non-AV marker
+                cur_dir, depth, is_root = queue.pop(0)
+                if not is_root:
                     time.sleep(0.5)
-                    try:
-                        raw_sub = storagechain.list_files(entry, recursion=False)
-                    except Exception:
-                        raw_sub = None
-                    if raw_sub is None:
-                        consecutive_list_errors += 1
-                        if max_consecutive_errors > 0 and consecutive_list_errors >= max_consecutive_errors:
-                            logging.getLogger(__name__).warning(
-                                f"[JavOrganizer] 115 子目录扫描连续失败 {consecutive_list_errors} 次（最近: {entry.path}），触发熔断提前退出本轮扫描"
-                            )
-                            aborted = True
-                            break
-                        continue
-                    consecutive_list_errors = 0
-                    sub_entries = raw_sub
-                    sub_subs = [s for s in sub_entries if s.type == "file" and Path(s.name).suffix.lower() in SUB_EXTS]
-                    found_in_sub = False
-                    for sf in sub_entries:
-                        if sf.type != "file" or not is_video_file(sf.name) or _should_skip_video(sf):
+                try:
+                    raw_entries = storagechain.list_files(cur_dir, recursion=False)
+                except Exception:
+                    raw_entries = None
+                if raw_entries is None:
+                    consecutive_list_errors += 1
+                    if max_consecutive_errors > 0 and consecutive_list_errors >= max_consecutive_errors:
+                        logging.getLogger(__name__).warning(
+                            f"[JavOrganizer] 115 子目录扫描连续失败 {consecutive_list_errors} 次（最近: {cur_dir.path}），触发熔断提前退出本轮扫描"
+                        )
+                        aborted = True
+                        break
+                    continue
+                consecutive_list_errors = 0
+                entries = raw_entries
+
+                cur_subs = [e for e in entries if e.type == "file" and Path(e.name).suffix.lower() in SUB_EXTS]
+                found_in_dir = False
+                has_subdirs = False
+
+                for entry in entries:
+                    if callable(should_stop) and should_stop():
+                        aborted = True
+                        break
+                    if entry.type == "file":
+                        if not is_video_file(entry.name) or _should_skip_video(entry):
                             continue
-                        fkey = f"{storage_name}:{sf.fileid or sf.path}"
+                        fkey = f"{storage_name}:{entry.fileid or entry.path}"
                         if self.is_processed(fkey):
                             continue
-                        if parse_file(sf.path, extra_context=entry.name):
-                            candidates.append((sf, sub_subs, entry))
-                            found_in_sub = True
-                    if not found_in_sub and is_cleanable_watch_subfolder(entry.name, sub_entries, clean_junk=True):
-                        self.last_cleanable_dirs.append((entry, sub_entries))
+                        extra_ctx = "" if is_root else (cur_dir.name or "")
+                        if parse_file(entry.path, extra_context=extra_ctx):
+                            candidates.append((entry, cur_subs, None if is_root else cur_dir))
+                            found_in_dir = True
+                    elif entry.type == "dir":
+                        has_subdirs = True
+                        dname = (entry.name or "").strip().lower()
+                        if dname in exclude_set or dname.startswith("."):
+                            continue
+                        if depth < max_depth:
+                            queue.append((entry, depth + 1, False))
+
+                if (
+                    not is_root
+                    and not found_in_dir
+                    and not has_subdirs
+                    and is_cleanable_watch_subfolder(cur_dir.name, entries, clean_junk=True)
+                ):
+                    self.last_cleanable_dirs.append((cur_dir, entries))
         return candidates

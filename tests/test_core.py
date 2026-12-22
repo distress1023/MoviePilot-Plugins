@@ -867,7 +867,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.5.6")
+        self.assertEqual(JavOrganizer.plugin_version, "1.5.7")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -2361,6 +2361,42 @@ class TestV140Enhancements(unittest.TestCase):
         res = JavOrganizer._scan_u115_manual_targets(FakeSC(), root_dir, "/最近接收", min_bytes=0)
         self.assertEqual(len(res), 1)
         self.assertEqual(res[0][2].name, "MIRD-277-CD1.mp4")
+
+    def test_v157_cloud115_nested_3_level_scan(self):
+        from javorganizer.cloud115 import Cloud115Watcher
+
+        with tempfile.TemporaryDirectory() as td:
+            watcher = Cloud115Watcher(Path(td) / "c115.db")
+            root_dir = SimpleNamespace(type="dir", name="最近接收", path="/最近接收/", fileid="0")
+            lvl1 = SimpleNamespace(type="dir", name="合集", path="/最近接收/合集/", fileid="1")
+            lvl2 = SimpleNamespace(type="dir", name="子分类", path="/最近接收/合集/子分类/", fileid="2")
+            lvl3 = SimpleNamespace(type="dir", name="SNOS-472", path="/最近接收/合集/子分类/SNOS-472/", fileid="3")
+            vid = SimpleNamespace(type="file", name="SNOS-472-LTX.mp4", path="/最近接收/合集/子分类/SNOS-472/SNOS-472-LTX.mp4", fileid="99", size=500 * 1024 * 1024)
+
+            tree = {
+                "0": [lvl1],
+                "1": [lvl2],
+                "2": [lvl3],
+                "3": [vid],
+            }
+
+            class FakeSC:
+                def get_item(self, fi):
+                    return root_dir
+
+                def list_files(self, item, recursion=False):
+                    return tree.get(item.fileid, [])
+
+            with patch("javorganizer.cloud115.time.sleep", return_value=None):
+                res = watcher.scan_watch_dirs(
+                    storagechain=FakeSC(),
+                    watch_dirs=["/最近接收"],
+                    exclude_dirs=[],
+                    storage_name="115网盘Plus",
+                )
+            self.assertEqual(len(res), 1)
+            self.assertEqual(res[0][0].name, "SNOS-472-LTX.mp4")
+            self.assertEqual(res[0][2].name, "SNOS-472")
 
 class TestV140Ed2kAndFixes(unittest.TestCase):
     def test_ed2k_md4_hash_and_pure_fallback(self):
