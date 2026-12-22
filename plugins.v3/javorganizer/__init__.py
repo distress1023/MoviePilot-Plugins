@@ -113,7 +113,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "MediaTidy"
     plugin_desc = "qB / 本地 / 115 全入口自动化媒体整理：11源刮削、离线词典包、Sakura/Gemini/DeepSeek AI 翻译、高清剧照角标、4级字幕同步、115 防风控熔断与批量离线、ED2K 月度收集、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.5.5"
+    plugin_version = "1.5.6"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -4745,7 +4745,7 @@ class JavOrganizer(_PluginBase):
         queue: List[Tuple[FileItem, str, int]] = [(item, clean_path, 0)]
         _consec_err = 0
         while queue:
-            if _MANUAL_STOP_EVENT.is_set() or not self._enabled:
+            if _MANUAL_STOP_EVENT.is_set():
                 break
             cur_item, cur_path, depth = queue.pop(0)
             if depth > 0:

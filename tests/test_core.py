@@ -867,7 +867,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.5.5")
+        self.assertEqual(JavOrganizer.plugin_version, "1.5.6")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -2347,6 +2347,20 @@ class TestV140Enhancements(unittest.TestCase):
             p = parse_file(fname)
             self.assertIsNotNone(p, msg=fname)
             self.assertEqual(p.number, exp, msg=fname)
+
+    def test_v156_scan_u115_manual_targets_staticmethod(self):
+        from javorganizer import JavOrganizer
+
+        root_dir = SimpleNamespace(type="dir", name="最近接收", path="/最近接收/", fileid="0")
+        vid = SimpleNamespace(type="file", name="MIRD-277-CD1.mp4", path="/最近接收/MIRD-277-CD1.mp4", size=200 * 1024 * 1024)
+
+        class FakeSC:
+            def list_files(self, item, recursion=False):
+                return [vid]
+
+        res = JavOrganizer._scan_u115_manual_targets(FakeSC(), root_dir, "/最近接收", min_bytes=0)
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0][2].name, "MIRD-277-CD1.mp4")
 
 class TestV140Ed2kAndFixes(unittest.TestCase):
     def test_ed2k_md4_hash_and_pure_fallback(self):
