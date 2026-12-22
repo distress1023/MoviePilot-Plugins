@@ -867,7 +867,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.5.4")
+        self.assertEqual(JavOrganizer.plugin_version, "1.5.5")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -2331,6 +2331,22 @@ class TestV140Enhancements(unittest.TestCase):
         )
         self.assertEqual(f3, "/MP下载/岛国动作片/多人合集/八木奈奈,佐佐木明希,浅野心等/2026-04-17.MIRD-277")
         self.assertTrue(fp3.endswith("/MIRD-277-CD1.mp4"))
+
+    def test_v155_dirty_filename_parsing_and_subtitle_gate(self):
+        from javorganizer.parser import parse_file
+
+        cases = [
+            ("wnz-237.www.98t.la@.mp4", "WNZ-237"),
+            ("h_067natr00368.mp4", "NATR-368"),
+            ("20120405NFDM-242.mp4", "NFDM-242"),
+            ("mida-439hhb_60fps.mp4", "MIDA-439"),
+            ("DVAJ-7590.11.2.mp4", "DVAJ-759"),
+            ("MURIKURI-015.mp4", "MURIKURI-015"),
+        ]
+        for fname, exp in cases:
+            p = parse_file(fname)
+            self.assertIsNotNone(p, msg=fname)
+            self.assertEqual(p.number, exp, msg=fname)
 
 class TestV140Ed2kAndFixes(unittest.TestCase):
     def test_ed2k_md4_hash_and_pure_fallback(self):

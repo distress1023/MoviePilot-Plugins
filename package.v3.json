@@ -2,11 +2,12 @@
   "JavOrganizer": {
     "name": "MediaTidy",
     "description": "qB / 本地 / 115 全入口自动化媒体整理：11源聚合刮削（含 Jav321/JavMenu/JavGG）、离线 SQLite 翻译词典包、Sakura/Gemini/DeepSeek AI 翻译、高清剧照与 16:9 居中裁切角标、4级字幕与内置音轨校轴、115 防风控熔断与批量离线入库、qB ED2K 月度收集导出、OneSTRM 与 Emby 多版本联动。",
-    "version": "1.5.4",
+    "version": "1.5.5",
     "icon": "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png",
     "author": "distress1023",
     "level": 1,
     "history": {
+      "v1.5.5": "合入上游 v1.5.3–v1.5.5 脏文件名解析与迅雷字幕严格门禁/正文验真兜底：1) 增强 parser.py 救回 wnz-237.www.98t.la@、h_067natr00368、20120405NFDM-242、mida-439hhb_60fps、DVAJ-7590.11.2 与 2-8 位字母前缀番号（完整保留字母分集 A/B/C/D 与兄弟 -C 消歧）；2) 升级 subtitles.py 迅雷模糊查询严格门禁（拒绝盲配哈希名、收紧时长 0.65–1.25 倍、拦截 <10 分钟预告与 U+FFFD 乱码）；3) 新增迅雷哈希名字幕正文强证据验真兜底（无乱码 + 时长 0.75–1.20 倍 + 正文命中本片番号/女优名/片名关键词才放行）。",
       "v1.5.4": "新增 {actor_dir} 文件夹命名模板变量：单女优保持一层「{女优名}」，多女优自动生成两层「多人合集/{女优1,女优2,女优3}」（超过3人自动追加“等”），与原有三层目录结构完全一致。",
       "v1.5.3": "修复 _send_plugin_notify 抛出 NameError 导致 115 自动转存监控扫到影片后通知阶段异常中断的问题。",
       "v1.5.2": "新增 115 目录遍历连续报错 3 次自动熔断机制（覆盖自动监控、手动整理与广告清理扫描）：遇 115 风控或目录已移走导致 list_files 连续失败时立即退出本轮，避免空耗时间与重复撞风控，同时防止失败目录被误判为空目录，并支持插件停用时立即中止扫描。",

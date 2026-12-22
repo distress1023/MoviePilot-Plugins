@@ -113,7 +113,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "MediaTidy"
     plugin_desc = "qB / 本地 / 115 全入口自动化媒体整理：11源刮削、离线词典包、Sakura/Gemini/DeepSeek AI 翻译、高清剧照角标、4级字幕同步、115 防风控熔断与批量离线、ED2K 月度收集、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.5.4"
+    plugin_version = "1.5.5"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -2109,6 +2109,7 @@ class JavOrganizer(_PluginBase):
                         stem=stem,
                         source_video=local_video_for_sub,
                         expected_duration_sec=expected_duration_sec,
+                        meta=meta,
                     )
                 if sub_res and sub_res.language == "chs" and bool(self._config.get("sub_auto_badge", True)):
                     parsed.has_chinese_sub = True
@@ -2763,6 +2764,7 @@ class JavOrganizer(_PluginBase):
                     stem=parsed.output_stem,
                     source_video=None,
                     expected_duration_sec=expected_dur,
+                    meta=meta,
                 )
                 if pre_sub_res and pre_sub_res.language == "chs" and bool(self._config.get("sub_auto_badge", True)):
                     parsed.has_chinese_sub = True
@@ -6145,8 +6147,8 @@ class JavOrganizer(_PluginBase):
                             continue
                         local_video_p = Path(video_item.path) if is_local_source else None
                         exp_dur = probe_video_duration_sec(local_video_p) if (local_video_p and local_video_p.exists()) else None
+                        cached_meta = self._scraper.get_cached(parsed.number)
                         if not exp_dur:
-                            cached_meta = self._scraper.get_cached(parsed.number)
                             if cached_meta and getattr(cached_meta, "runtime", 0):
                                 try:
                                     if int(cached_meta.runtime) > 0:
@@ -6160,6 +6162,7 @@ class JavOrganizer(_PluginBase):
                                 stem=old_stem,
                                 source_video=local_video_p,
                                 expected_duration_sec=exp_dur,
+                                meta=cached_meta,
                             )
                             if not sub_res or not sub_res.local_path or not Path(sub_res.local_path).exists():
                                 self._record_manual_outcome(
