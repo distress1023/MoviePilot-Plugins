@@ -27,7 +27,7 @@
 
 | 插件 | 目录 | 当前版本 | 备注 |
 | :--- | :--- | :---: | :--- |
-| **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.11`** | 最新 commit `a76e357`，65 项单测全 PASS；已部署至 MP v3（07:45:40 热重载成功） |
+| **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.12`** | 最新 commit `a76e357`，65 项单测全 PASS；已部署至 MP v3（07:45:40 热重载成功） |
 | **CustomSiteLogin** | `plugins.v3/customsitelogin` | **`v1.8.6`** | 已移除颠影；色花堂恢复 MP CookieCloud 并兼容 `.org`/`.net` |
 | **EmbyRating** | `plugins.v3/embyrating` | **`v1.1.0`** | Emby API 直连双评分库 |
 | **Ed2kFileNotify** | `plugins.v3/ed2kfilenotify` | **`v1.0.0`** | 本地文件 eD2k 链接与通知 |
@@ -97,3 +97,4 @@
 | 2026-12-24 14:55 | OpenCode | 修复「115网盘储存（P115Disk）」加载失败：MoviePilot 3.3.9 重建容器后，`p115client 0.0.9.6.5.1` 需要 `python-concurrenttools==0.1.8`（0.1.9 已移除 `threadpool_map`/`taskgroup_map`）；主进程内缓存了旧 `concurrenttools` 导致重装仍报 `threadpool_map` 导入错误，并残留 `prepared` 安装事务阻断重试。已重启 MoviePilot 后端进程（supervisor 自动拉起，未重启容器、未改 compose），启动恢复自动清理安装事务；`P115Disk 3.0.5` 安装并加载成功（`runtime_status=active`），`storage/list` 实测 200 成功；`P115StrgmSub 1.7.4` 与 `MediaTidy 1.5.10` 同步加载正常，`p115client 未安装` 告警消失。另：12-23 清理 jpg/nfo 残留目录任务收尾 1289 项（删除 1228、跳过 18、delete_failed 43）。 |
 
 - **2026-12-25 (`v1.5.11`)**：在「刮削与翻译 → AI 模型」下拉项新增 `gemini-2.5-pro`、`gemini-2.5-flash`，并从 `DEPRECATED_GEMINI_PREFIXES` 移除 `gemini-2.5`（补齐单元测试）。实测当前用户新建免费 Gemini API Key 调用 `gemini-2.5-pro`/`gemini-2.5-flash` 返回 `404`（不再对新用户开放），`gemini-3.5-flash-lite` 返回 `429`，`gemini-4-hydrogen` 可正常返回译文。
+- **2026-12-25 (`v1.5.12`)**：为 Gemini 翻译新增 `503 UNAVAILABLE` / `429 RESOURCE_EXHAUSTED` 自动秒切兜底（`gemini-4-hydrogen` ↔ `gemini-3.5-flash` 互为备选，两路均失败再降级免费 Google 翻译），并在设置页下拉项补充 `gemini-3.5-flash`，新增 3 项自动秒切回归单元测试。

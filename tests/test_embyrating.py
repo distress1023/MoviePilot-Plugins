@@ -340,7 +340,7 @@ class TestEmbyRatingV110(unittest.TestCase):
 
         pkg = json.loads((REPO_ROOT / "package.v3.json").read_text(encoding="utf-8"))
         self.assertEqual(pkg["EmbyRating"]["version"], "1.1.0")
-        self.assertEqual(pkg["JavOrganizer"]["version"], "1.5.11")
+        self.assertEqual(pkg["JavOrganizer"]["version"], "1.5.12")
         self.assertEqual(pkg["Ed2kFileNotify"]["version"], "1.0.0")
 
         re_js = (REPO_ROOT / "plugins.v3" / "embyrating" / "dist" / "assets" / "remoteEntry.js").read_text(encoding="utf-8")

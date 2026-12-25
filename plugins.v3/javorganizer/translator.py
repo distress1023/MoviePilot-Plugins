@@ -13,6 +13,7 @@ import requests
 from .models import JavMetadata
 
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+GEMINI_FALLBACK_MODEL = "gemini-3.5-flash"
 DEFAULT_SAKURA_MODEL = "Sakura-GalTransl-14B-v3.8"
 DEPRECATED_GEMINI_PREFIXES = ("gemini-2.0", "gemini-1.5", "gemini-1.0")
 SAKURA_V3_SYSTEM_PROMPT = (
@@ -609,6 +610,23 @@ class Translator:
         except Exception:
             return None
 
+    @staticmethod
+    def _is_gemini_fallback_error(exc: Exception) -> bool:
+        code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+        if code in (429, 503):
+            return True
+        msg = str(exc).lower()
+        return any(
+            tok in msg
+            for tok in ("503", "unavailable", "high demand", "overloaded", "429", "resource_exhausted")
+        )
+
+    def _gemini_fallback_model(self) -> Optional[str]:
+        low = (self.model or "").strip().lower()
+        if low == GEMINI_FALLBACK_MODEL.lower():
+            return DEFAULT_GEMINI_MODEL
+        return GEMINI_FALLBACK_MODEL
+
     def _translate_gemini(self, prompt: str) -> str:
         if not self.api_key:
             self.last_ai_error = "missing_api_key"
@@ -626,14 +644,32 @@ class Translator:
                 http_opts["httpx_client"] = http_client
             client = genai.Client(api_key=self.api_key, http_options=http_opts or None)
             cfg_obj = self._build_gemini_config()
-            kwargs: Dict[str, object] = {"model": self.model, "contents": prompt}
-            if cfg_obj is not None:
-                kwargs["config"] = cfg_obj
-            resp = client.models.generate_content(**kwargs)
+
+            used_model = self.model
+            try:
+                kwargs: Dict[str, object] = {"model": used_model, "contents": prompt}
+                if cfg_obj is not None:
+                    kwargs["config"] = cfg_obj
+                resp = client.models.generate_content(**kwargs)
+            except Exception as e:
+                fb_model = self._gemini_fallback_model()
+                if fb_model and fb_model != used_model and self._is_gemini_fallback_error(e):
+                    err_brief = f"{type(e).__name__}: {str(e)[:120]}"
+                    self._log_warn(
+                        f"[JavOrganizer] Gemini 主模型 {used_model} 拥堵/限流 ({err_brief})，自动秒切备选模型 {fb_model}"
+                    )
+                    used_model = fb_model
+                    fb_kwargs: Dict[str, object] = {"model": used_model, "contents": prompt}
+                    if cfg_obj is not None:
+                        fb_kwargs["config"] = cfg_obj
+                    resp = client.models.generate_content(**fb_kwargs)
+                else:
+                    raise
+
             txt = (getattr(resp, "text", None) or "").strip()
             if txt and is_ai_refusal(txt):
                 self.last_ai_error = "safety_refusal"
-                self._log_warn(f"[JavOrganizer] Gemini 触发安全拒答 ({self.model})，已放弃该结果并自动降级: {txt[:80]}")
+                self._log_warn(f"[JavOrganizer] Gemini 触发安全拒答 ({used_model})，已放弃该结果并自动降级: {txt[:80]}")
                 return ""
             if txt:
                 self.last_ai_error = ""
@@ -650,7 +686,7 @@ class Translator:
             else:
                 reason = "empty_response"
             self.last_ai_error = reason
-            self._log_warn(f"[JavOrganizer] Gemini 未返回译文 ({self.model}): {reason}")
+            self._log_warn(f"[JavOrganizer] Gemini 未返回译文 ({used_model}): {reason}")
             return ""
         except Exception as e:
             err = f"{type(e).__name__}: {str(e)[:120]}"

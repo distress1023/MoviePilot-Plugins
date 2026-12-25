@@ -868,7 +868,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.5.11")
+        self.assertEqual(JavOrganizer.plugin_version, "1.5.12")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -886,7 +886,7 @@ class TestV140Enhancements(unittest.TestCase):
             self.assertNotIn(old_tab, form_str)
         for ctrl in ("extrafanart_enabled", "src_jav321", "dict_pack_enabled", "manual_rescrape_fill_missing", "qb_ed2k_enabled", "ed2k_tab", "dedup_scan_dir"):
             self.assertIn(ctrl, form_str)
-        for model_opt in ("gemini-2.5-pro", "gemini-2.5-flash"):
+        for model_opt in ("gemini-3.5-flash", "gemini-2.5-pro", "gemini-2.5-flash"):
             self.assertIn(model_opt, form_str)
         from javorganizer.translator import _normalize_gemini_model
         self.assertEqual(_normalize_gemini_model("gemini-2.5-pro"), "gemini-2.5-pro")
@@ -2807,3 +2807,60 @@ class TestV140Ed2kAndFixes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestGeminiFallbackV1512(unittest.TestCase):
+    def _run_with_fake_genai(self, primary_model, side_effects):
+        calls = []
+
+        class FakeModels:
+            def generate_content(self, **kwargs):
+                calls.append(kwargs["model"])
+                action = side_effects.pop(0)
+                if isinstance(action, Exception):
+                    raise action
+                return action
+
+        class FakeClient:
+            def __init__(self, **kwargs):
+                self.models = FakeModels()
+
+        import types as _types
+        fake_genai = _types.ModuleType("google.genai")
+        fake_genai.Client = FakeClient
+        fake_google = _types.ModuleType("google")
+        fake_google.genai = fake_genai
+
+        tr = Translator(provider="gemini", api_key="dummy-key", model=primary_model)
+        with patch.dict(sys.modules, {"google": fake_google, "google.genai": fake_genai}),              patch.object(Translator, "_build_gemini_config", return_value=None):
+            out = tr._translate_gemini("テスト")
+        return out, calls, tr.last_ai_error
+
+    def test_503_switches_hydrogen_to_35_flash(self):
+        resp_ok = SimpleNamespace(text="测试译文")
+        out, calls, err = self._run_with_fake_genai(
+            "gemini-4-hydrogen",
+            [RuntimeError("503 UNAVAILABLE: high demand"), resp_ok],
+        )
+        self.assertEqual(out, "测试译文")
+        self.assertEqual(calls, ["gemini-4-hydrogen", "gemini-3.5-flash"])
+        self.assertEqual(err, "")
+
+    def test_429_switches_35_flash_to_hydrogen(self):
+        resp_ok = SimpleNamespace(text="反向兜底译文")
+        out, calls, err = self._run_with_fake_genai(
+            "gemini-3.5-flash",
+            [RuntimeError("429 RESOURCE_EXHAUSTED"), resp_ok],
+        )
+        self.assertEqual(out, "反向兜底译文")
+        self.assertEqual(calls, ["gemini-3.5-flash", "gemini-4-hydrogen"])
+        self.assertEqual(err, "")
+
+    def test_401_does_not_fallback(self):
+        out, calls, err = self._run_with_fake_genai(
+            "gemini-4-hydrogen",
+            [RuntimeError("401 UNAUTHENTICATED: API key not valid")],
+        )
+        self.assertEqual(out, "")
+        self.assertEqual(calls, ["gemini-4-hydrogen"])
+        self.assertIn("401", err)
