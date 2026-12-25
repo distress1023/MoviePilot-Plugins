@@ -27,7 +27,7 @@
 
 | 插件 | 目录 | 当前版本 | 备注 |
 | :--- | :--- | :---: | :--- |
-| **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.10`** | 最新 commit `a76e357`，65 项单测全 PASS；已部署至 MP v3（07:45:40 热重载成功） |
+| **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.11`** | 最新 commit `a76e357`，65 项单测全 PASS；已部署至 MP v3（07:45:40 热重载成功） |
 | **CustomSiteLogin** | `plugins.v3/customsitelogin` | **`v1.8.6`** | 已移除颠影；色花堂恢复 MP CookieCloud 并兼容 `.org`/`.net` |
 | **EmbyRating** | `plugins.v3/embyrating` | **`v1.1.0`** | Emby API 直连双评分库 |
 | **Ed2kFileNotify** | `plugins.v3/ed2kfilenotify` | **`v1.0.0`** | 本地文件 eD2k 链接与通知 |
@@ -95,3 +95,5 @@
 | 2026-12-23 07:28 | OpenCode | v1.5.9 三阶段扫描结果：第 1/2 轮各 500 个目录（0 候选）；第 3 轮 07:28:16 首次锁定 30 部待整理影片（SDMF-055 等）；07:28:20 首次移动触发 115 访问上限风控冷却 3600 秒（预计 08:28 解除）；07:31、07:34 两轮借助内存缓存秒级重新锁定 30 部但均因冷却失败；history 仍 max 1860、cloud115 仍 done 1688 / skipped_exists 17 / skipped_no_meta 4。 |
 | 2026-12-23 07:45 | OpenCode | 发布并部署 `MediaTidy v1.5.10`（commit `a76e357`，65 项单测全 PASS、脱敏 clean、已推送 GitHub）：skip cache 持久化到 `cloud115_state`（逐叶子增量落盘，重启/热重载不丢）+ `skip_cache_ready` 标记；持久化 `risk_cooldown_until`，冷却期内缓存就绪则跳过重试与通知、未就绪则仅静默预扫；修复 `_notify_115_risk_cooldown` 缺失 `timedelta` 导入导致风控告警 `NameError` 失效；风控中断轮不再重复发“本轮完成 0 成功”通知。已同步 `/config/plugin-repo`，MP 于 07:45:40 热重载加载 1.5.10 成功，未重启容器。 |
 | 2026-12-24 14:55 | OpenCode | 修复「115网盘储存（P115Disk）」加载失败：MoviePilot 3.3.9 重建容器后，`p115client 0.0.9.6.5.1` 需要 `python-concurrenttools==0.1.8`（0.1.9 已移除 `threadpool_map`/`taskgroup_map`）；主进程内缓存了旧 `concurrenttools` 导致重装仍报 `threadpool_map` 导入错误，并残留 `prepared` 安装事务阻断重试。已重启 MoviePilot 后端进程（supervisor 自动拉起，未重启容器、未改 compose），启动恢复自动清理安装事务；`P115Disk 3.0.5` 安装并加载成功（`runtime_status=active`），`storage/list` 实测 200 成功；`P115StrgmSub 1.7.4` 与 `MediaTidy 1.5.10` 同步加载正常，`p115client 未安装` 告警消失。另：12-23 清理 jpg/nfo 残留目录任务收尾 1289 项（删除 1228、跳过 18、delete_failed 43）。 |
+
+- **2026-12-25 (`v1.5.11`)**：在「刮削与翻译 → AI 模型」下拉项新增 `gemini-2.5-pro`、`gemini-2.5-flash`，并从 `DEPRECATED_GEMINI_PREFIXES` 移除 `gemini-2.5`（补齐单元测试）。实测当前用户新建免费 Gemini API Key 调用 `gemini-2.5-pro`/`gemini-2.5-flash` 返回 `404`（不再对新用户开放），`gemini-3.5-flash-lite` 返回 `429`，`gemini-4-hydrogen` 可正常返回译文。

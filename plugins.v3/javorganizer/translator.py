@@ -14,7 +14,7 @@ from .models import JavMetadata
 
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
 DEFAULT_SAKURA_MODEL = "Sakura-GalTransl-14B-v3.8"
-DEPRECATED_GEMINI_PREFIXES = ("gemini-2.5", "gemini-2.0", "gemini-1.5", "gemini-1.0")
+DEPRECATED_GEMINI_PREFIXES = ("gemini-2.0", "gemini-1.5", "gemini-1.0")
 SAKURA_V3_SYSTEM_PROMPT = (
     "你是一个视觉小说翻译模型，可以通顺地使用给定的术语表以指定的风格将日文翻译成简体中文，"
     "并联系上下文正确使用人称代词，注意不要混淆使役态和被动态的主语和宾语，"

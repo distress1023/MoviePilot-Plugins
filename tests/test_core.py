@@ -868,7 +868,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.5.10")
+        self.assertEqual(JavOrganizer.plugin_version, "1.5.11")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -886,6 +886,12 @@ class TestV140Enhancements(unittest.TestCase):
             self.assertNotIn(old_tab, form_str)
         for ctrl in ("extrafanart_enabled", "src_jav321", "dict_pack_enabled", "manual_rescrape_fill_missing", "qb_ed2k_enabled", "ed2k_tab", "dedup_scan_dir"):
             self.assertIn(ctrl, form_str)
+        for model_opt in ("gemini-2.5-pro", "gemini-2.5-flash"):
+            self.assertIn(model_opt, form_str)
+        from javorganizer.translator import _normalize_gemini_model
+        self.assertEqual(_normalize_gemini_model("gemini-2.5-pro"), "gemini-2.5-pro")
+        self.assertEqual(_normalize_gemini_model("gemini-2.5-flash"), "gemini-2.5-flash")
+        self.assertEqual(_normalize_gemini_model("gemini-2.0-flash"), DEFAULT_GEMINI_MODEL)
 
         self.assertEqual(defaults["target_storage"], "u115")
         self.assertEqual(defaults["local_transfer_mode"], "link")

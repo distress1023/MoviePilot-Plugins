@@ -10,7 +10,7 @@
 
 | 插件名称 | 插件 ID | 当前版本 | 核心功能 | 源码目录 | 说明与更新日志 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| **MediaTidy** | `JavOrganizer` | `v1.5.10` | qB 与 115 转存双入口媒体整理、刮削、AI 翻译、角标、字幕、ED2K 与 Emby 联动 | [`plugins.v3/javorganizer/`](./plugins.v3/javorganizer/) | [安装与配置说明](./安装与配置说明.md) · [更新日志](#三mediatidy-版本更新日志) |
+| **MediaTidy** | `JavOrganizer` | `v1.5.11` | qB 与 115 转存双入口媒体整理、刮削、AI 翻译、角标、字幕、ED2K 与 Emby 联动 | [`plugins.v3/javorganizer/`](./plugins.v3/javorganizer/) | [安装与配置说明](./安装与配置说明.md) · [更新日志](#三mediatidy-版本更新日志) |
 | **Emby评分管理** | `EmbyRating` | `v1.1.0` | Emby API 直连维护本地 TMDB / 豆瓣双评分库，支持自由切换评分源并增量补新片 | [`plugins.v3/embyrating/`](./plugins.v3/embyrating/) | [插件说明与更新日志](./plugins.v3/embyrating/README.md) |
 | **本地文件 eD2k 通知** | `Ed2kFileNotify` | `v1.0.0` | 为本地视频生成 eMule 兼容 `ed2k://` 链接，支持目录批量、Excel 下载与通知 | [`plugins.v3/ed2kfilenotify/`](./plugins.v3/ed2kfilenotify/) | [插件说明与更新日志](./plugins.v3/ed2kfilenotify/README.md) |
 | **自定义网站自动登录** | `CustomSiteLogin` | `v1.8.6` | CookieCloud 与手动 Cookie 登录管理，支持色花堂多账号签到与 Chiphell 每日奖励核验 | [`plugins.v3/customsitelogin/`](./plugins.v3/customsitelogin/) | [插件说明与更新日志](./plugins.v3/customsitelogin/README.md) |
@@ -41,7 +41,12 @@ https://github.com/distress1023/MoviePilot-Plugins/
 > 仅记录 **MediaTidy (`JavOrganizer`)** 的版本历史；[**Emby评分管理**](./plugins.v3/embyrating/README.md) 与 [**本地文件 eD2k 通知**](./plugins.v3/ed2kfilenotify/README.md) 各自的版本号与更新日志请查看对应插件目录中的 `README.md`。  
 > 版本号统一遵循语义化规范（`主.次.修订`）：问题修复、体验微调与文档优化递增修订号，新增功能递增次版本号，不兼容改动递增主版本号。
 
-### MediaTidy v1.5.10（当前版本）
+### MediaTidy v1.5.11（当前版本）
+- **新增 Gemini 2.5 模型选项**：在「刮削与翻译 → AI 模型」下拉列表中补充 `gemini-2.5-pro` 与 `gemini-2.5-flash`。
+- **放行 Gemini 2.5 模型校验**：从 `DEPRECATED_GEMINI_PREFIXES` 中移除 `gemini-2.5`，确保选择或手填 `gemini-2.5-pro` / `gemini-2.5-flash` 时不再被自动重置为默认模型。
+- 保留 `v1.5.1`–`v1.5.10` 全部定制修复、ED2K 独立标签页与紫光玻璃界面。
+
+### MediaTidy v1.5.10
 - **115 扫描缓存持久化**：把 6 小时空目录/全跳过叶子目录缓存写入 `cloud115.db` 的 `cloud115_state`（每条叶子目录增量落盘），插件重启、容器重建或热重载后直接从上次进度继续，不再从头重扫旧目录；同时记录 `skip_cache_ready` 标记区分“缓存已覆盖旧目录”与“仍需继续预扫”。
 - **115 风控冷却期静默化**：将 115 风控冷却截止时间持久化到 `cloud115_state`（`risk_cooldown_until`）；冷却期间定时轮询直接跳过，不再重复发送「开始 115 转存任务 / 本轮完成 0 成功」通知；若持久缓存尚未建好，则在冷却期内只做静默预扫补齐缓存（不发通知、不执行移动、不清理目录），冷却结束后的下一轮即可直接处理队列。
 - **修复风控告警通知失效**：补齐 `_notify_115_risk_cooldown` 缺失的 `timedelta` 导入，解决触发 115 风控冷却时告警通知抛 `NameError` 发不出去的问题。

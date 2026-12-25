@@ -113,7 +113,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "MediaTidy"
     plugin_desc = "qB / 本地 / 115 全入口自动化媒体整理：11源刮削、离线词典包、Sakura/Gemini/DeepSeek AI 翻译、高清剧照角标、4级字幕同步、115 防风控熔断与批量离线、ED2K 月度收集、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.5.10"
+    plugin_version = "1.5.11"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -8413,6 +8413,8 @@ class JavOrganizer(_PluginBase):
                                         "gemini-4-hydrogen",
                                         "gemini-3.5-flash-lite",
                                         "gemini-4-argon",
+                                        "gemini-2.5-pro",
+                                        "gemini-2.5-flash",
                                         "deepseek-chat",
                                         "Sakura-GalTransl-14B-v3.8",
                                         "Sakura-GalTransl-7B-v3.7",
