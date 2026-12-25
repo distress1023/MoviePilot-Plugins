@@ -5,6 +5,10 @@ import json
 import re
 import sqlite3
 import logging
+try:
+    from app.log import logger as _mp_logger  # type: ignore
+except Exception:
+    _mp_logger = logging.getLogger(__name__)
 import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -109,7 +113,8 @@ def is_cleanable_watch_subfolder(dir_name: str, sub_entries: List[Any], clean_ju
     """
     Return True when a 115 watch subfolder should be auto-removed:
     - completely empty, OR only Synology/macOS/Windows metadata (@eaDir/.DS_Store),
-    - OR (when clean_junk=True) only ad junk, ad subdirs (2048/宣传文件), and/or leftover subtitles.
+    - OR (when clean_junk=True) contains NO real subdirs and NO non-ad video files
+      (e.g. only leftover cover images, NFO, subtitles, txt/url/torrent, or ad junk after organizing).
     """
     dname = str(dir_name or "").strip()
     if not dname or dname.startswith(".") or dname.lower() in PROTECTED_WATCH_DIRS:
@@ -140,21 +145,8 @@ def is_cleanable_watch_subfolder(dir_name: str, sub_entries: List[Any], clean_ju
     if not clean_junk:
         return False
 
-    if not all(is_disposable_cloud_entry(x, allow_subtitles=True) for x in sub_entries):
-        return False
-
-    file_entries = [x for x in sub_entries if str(getattr(x, "type", "") or "").lower() == "file"]
-    if not file_entries:
-        return True
-    if extract_number(dname) is not None:
-        return True
-    if any(extract_number(str(getattr(f, "name", "") or "")) is not None for f in file_entries):
-        return True
-    return all(
-        str(getattr(f, "name", "") or "").strip().lower() in SYSTEM_JUNK_FILES
-        or is_junk_ad_file(str(getattr(f, "name", "") or ""), getattr(f, "size", None))
-        for f in file_entries
-    )
+    # Already verified above: no real subdirs and no non-ad video files remain.
+    return True
 
 
 def is_cleanable_manual_source_dir(dir_name: str, sub_entries: List[Any]) -> bool:
@@ -526,7 +518,7 @@ class Cloud115Watcher:
                         except Exception:
                             pass
                 if not created:
-                    logging.getLogger(__name__).warning(
+                    _mp_logger.warning(
                         f"[JavOrganizer] 115 创建目录失败: parent={cur_path} (fileid={getattr(cur_item, 'fileid', '')}), part={part}, storage={storage_name}"
                     )
                     return None
@@ -657,7 +649,7 @@ class Cloud115Watcher:
                 if max_candidates > 0 and len(candidates) >= max_candidates:
                     self.last_scan_truncated = True
                     self.last_scan_stop_reason = "candidates"
-                    logging.getLogger(__name__).info(
+                    _mp_logger.info(
                         f"[JavOrganizer] 115 本轮已扫描到 {len(candidates)} 部待整理影片（达到单轮上限 {max_candidates}），立即开始分批整理"
                     )
                     aborted = True
@@ -665,7 +657,7 @@ class Cloud115Watcher:
                 if max_dirs > 0 and scanned_dirs >= max_dirs:
                     self.last_scan_truncated = True
                     self.last_scan_stop_reason = "dirs"
-                    logging.getLogger(__name__).info(
+                    _mp_logger.info(
                         f"[JavOrganizer] 115 本轮已扫描 {scanned_dirs} 个目录（达到单轮上限 {max_dirs}），先处理已发现的 {len(candidates)} 部影片"
                     )
                     aborted = True
@@ -683,7 +675,7 @@ class Cloud115Watcher:
                     consecutive_list_errors += 1
                     if max_consecutive_errors > 0 and consecutive_list_errors >= max_consecutive_errors:
                         self.last_scan_stop_reason = "errors"
-                        logging.getLogger(__name__).warning(
+                        _mp_logger.warning(
                             f"[JavOrganizer] 115 子目录扫描连续失败 {consecutive_list_errors} 次（最近: {cur_dir.path}），触发熔断提前退出本轮扫描"
                         )
                         aborted = True
@@ -725,9 +717,10 @@ class Cloud115Watcher:
                 if child_dirs and not aborted:
                     stack.extend(reversed(child_dirs))
 
-                if not is_root and not found_in_dir and not has_subdirs:
-                    skip_cache[f'{storage_name}:{cur_dir.fileid or cur_dir.path}'] = now_ts
-                    self._save_persisted_skip_cache(skip_cache)
+                if not is_root and not found_in_dir and not aborted:
                     if is_cleanable_watch_subfolder(cur_dir.name, entries, clean_junk=True):
                         self.last_cleanable_dirs.append((cur_dir, entries))
+                    if (not has_subdirs) or (depth >= 2 and not child_dirs):
+                        skip_cache[f'{storage_name}:{cur_dir.fileid or cur_dir.path}'] = now_ts
+                        self._save_persisted_skip_cache(skip_cache)
         return candidates

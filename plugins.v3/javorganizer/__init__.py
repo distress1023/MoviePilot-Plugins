@@ -113,7 +113,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "MediaTidy"
     plugin_desc = "qB / 本地 / 115 全入口自动化媒体整理：11源刮削、离线词典包、Sakura/Gemini/DeepSeek AI 翻译、高清剧照角标、4级字幕同步、115 防风控熔断与批量离线、ED2K 月度收集、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.5.12"
+    plugin_version = "1.5.13"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -3068,12 +3068,16 @@ class JavOrganizer(_PluginBase):
                     if pre_tmp and pre_tmp.exists():
                         shutil.rmtree(pre_tmp, ignore_errors=True)
 
-            # Sweep historical empty / @eaDir-only / leftover-sub-only JAV folders left in 115 watch dirs
+            # Sweep historical empty / no-video folders left in 115 watch dirs (capped per cycle to protect 115 QPH)
             if mode == "move" and clean_empty and cleanable_dirs:
+                swept_cnt = 0
                 for dir_item, _ in cleanable_dirs:
+                    if swept_cnt >= 50 or not self._enabled:
+                        break
                     dkey = str(getattr(dir_item, "fileid", "") or dir_item.path)
                     if dkey in deleted_parent_ids:
                         continue
+                    swept_cnt += 1
                     with _U115_LOCK:
                         try:
                             rem = storagechain.list_files(dir_item, recursion=False) or []

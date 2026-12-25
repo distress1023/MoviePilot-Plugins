@@ -868,7 +868,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.5.12")
+        self.assertEqual(JavOrganizer.plugin_version, "1.5.13")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -2864,3 +2864,67 @@ class TestGeminiFallbackV1512(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertEqual(calls, ["gemini-4-hydrogen"])
         self.assertIn("401", err)
+
+
+class TestCloud115NoVideoCleanupAndSkipCacheV1513(unittest.TestCase):
+    def test_no_video_folder_with_poster_nfo_txt_is_cleanable(self):
+        from javorganizer.cloud115 import is_cleanable_watch_subfolder
+
+        leftover_meta = [
+            SimpleNamespace(name="poster.jpg", type="file", size=120_000),
+            SimpleNamespace(name="VRKM-1077.nfo", type="file", size=2_048),
+            SimpleNamespace(name="readme.txt", type="file", size=512),
+            SimpleNamespace(name="VRKM-1077.torrent", type="file", size=10_000),
+        ]
+        self.assertTrue(is_cleanable_watch_subfolder("VRKM-1077", leftover_meta, clean_junk=True))
+        self.assertFalse(is_cleanable_watch_subfolder("VRKM-1077", leftover_meta, clean_junk=False))
+
+        # Must still protect folders containing a real subdir or any non-ad video
+        with_real_subdir = leftover_meta + [SimpleNamespace(name="sub_part", type="dir", size=0)]
+        self.assertFalse(is_cleanable_watch_subfolder("VRKM-1077", with_real_subdir, clean_junk=True))
+
+        with_video = leftover_meta + [SimpleNamespace(name="VRKM-1077.mp4", type="file", size=200 * 1024 * 1024)]
+        self.assertFalse(is_cleanable_watch_subfolder("VRKM-1077", with_video, clean_junk=True))
+
+    def test_deep_exhausted_dir_cached_to_prevent_rescan_loop(self):
+        from javorganizer.cloud115 import Cloud115Watcher
+
+        with tempfile.TemporaryDirectory() as td:
+            watcher = Cloud115Watcher(Path(td) / "cloud115.db")
+            root = SimpleNamespace(name="最近接收", path="/最近接收", type="dir", fileid="r0")
+            d1 = SimpleNamespace(name="ltx", path="/最近接收/ltx", type="dir", fileid="d1")
+            d2 = SimpleNamespace(name="packA", path="/最近接收/ltx/packA", type="dir", fileid="d2")
+            d3 = SimpleNamespace(name="deep3", path="/最近接收/ltx/packA/deep3", type="dir", fileid="d3")
+            d4 = SimpleNamespace(name="deep4", path="/最近接收/ltx/packA/deep3/deep4", type="dir", fileid="d4")
+
+            tree = {
+                "r0": [d1],
+                "d1": [d2],
+                "d2": [d3],
+                "d3": [d4],
+            }
+            calls = []
+
+            class FakeSC:
+                def get_item(self, fi):
+                    return root
+
+                def list_files(self, item, recursion=False):
+                    calls.append(item.fileid)
+                    return tree.get(item.fileid, [])
+
+            sc = FakeSC()
+            with patch("javorganizer.cloud115.time.sleep", return_value=None):
+                c1 = watcher.scan_watch_dirs(sc, ["/最近接收"], [], storage_name="115网盘Plus", max_depth=3)
+                self.assertEqual(c1, [])
+                self.assertIn("d3", calls)
+                # Second scan: d3 (at max_depth=3) must be skipped from cache, and d2 then has no pending children and gets cached too
+                calls.clear()
+                c2 = watcher.scan_watch_dirs(sc, ["/最近接收"], [], storage_name="115网盘Plus", max_depth=3)
+                self.assertEqual(c2, [])
+                self.assertNotIn("d3", calls)
+                # Third scan: both d2 and d3 skipped; only root and d1 (depth=1) are listed
+                calls.clear()
+                c3 = watcher.scan_watch_dirs(sc, ["/最近接收"], [], storage_name="115网盘Plus", max_depth=3)
+                self.assertEqual(c3, [])
+                self.assertEqual(calls, ["r0", "d1"])
