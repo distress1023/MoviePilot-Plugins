@@ -1,0 +1,341 @@
+"""Read-only Emby client for SequelCalendar: reads selected libraries, movies, series, and owned seasons."""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+import requests
+
+from app.log import logger
+
+try:
+    from app.helper.mediaserver import MediaServerHelper
+except ImportError:  # pragma: no cover
+    MediaServerHelper = None
+
+try:
+    from app.db.systemconfig_oper import SystemConfigOper
+    from app.schemas.types import SystemConfigKey
+except ImportError:  # pragma: no cover
+    SystemConfigOper = None
+    SystemConfigKey = None
+
+
+DEFAULT_TRACKED_LIBRARIES: List[str] = [
+    "外语影片",
+    "外语剧集",
+    "日韩剧集",
+    "华语电影",
+    "华语剧集",
+    "动画电影",
+    "动画剧集",
+]
+
+
+def _extract_tmdb_id(item: Dict[str, Any]) -> Optional[int]:
+    pids = item.get("ProviderIds") or {}
+    if not isinstance(pids, dict):
+        return None
+    for key in ("Tmdb", "tmdb", "TMDB", "TheMovieDb"):
+        val = pids.get(key)
+        if val is not None and str(val).strip().isdigit():
+            tid = int(str(val).strip())
+            if tid > 0:
+                return tid
+    return None
+
+
+def _parse_date_str(raw: Any, fallback_year: Any = None) -> str:
+    s = str(raw or "").strip()
+    if len(s) >= 10 and s[4] == "-" and s[7] == "-":
+        return s[:10]
+    y = str(fallback_year or "").strip()
+    if len(y) == 4 and y.isdigit():
+        return f"{y}-01-01"
+    return ""
+
+
+class EmbyLibraryReader:
+    """Lightweight read-only Emby HTTP client reusing MoviePilot configured Emby servers."""
+
+    def __init__(self, name: str, host: str, api_key: str, user: str = "", timeout: int = 25):
+        self.name = str(name or "EMBY")
+        raw_host = str(host or "").strip()
+        if raw_host and not raw_host.startswith(("http://", "https://")):
+            raw_host = f"http://{raw_host}"
+        self.host = raw_host.rstrip("/")
+        self.api_key = str(api_key or "").strip()
+        self.user = str(user or "").strip()
+        self.timeout = int(timeout)
+        self._user_id: Optional[str] = None
+        self._session = requests.Session()
+        if self.api_key:
+            self._session.headers.update({"X-Emby-Token": self.api_key})
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.host and self.api_key)
+
+    def _url(self, path: str) -> str:
+        clean = str(path or "").lstrip("/")
+        if clean.startswith("emby/"):
+            return f"{self.host}/{clean}"
+        return f"{self.host}/emby/{clean}"
+
+    def _get_json(self, path: str, params: Optional[Dict[str, Any]] = None) -> Optional[Any]:
+        if not self.ready:
+            return None
+        q: Dict[str, Any] = {"api_key": self.api_key}
+        if params:
+            for k, v in params.items():
+                if v is not None:
+                    q[k] = v
+        try:
+            resp = self._session.get(self._url(path), params=q, timeout=self.timeout)
+            if resp.status_code >= 300:
+                logger.warning(f"[SequelCalendar] Emby GET {path} HTTP {resp.status_code}")
+                return None
+            return resp.json()
+        except Exception as exc:
+            logger.warning(f"[SequelCalendar] Emby GET {path} 异常: {exc}")
+            return None
+
+    def resolve_user_id(self) -> str:
+        if self._user_id:
+            return self._user_id
+        data = self._get_json("Users")
+        users = [u for u in (data or []) if isinstance(u, dict) and u.get("Id")]
+        chosen = ""
+        if self.user:
+            for u in users:
+                if str(u.get("Name") or "").strip() == self.user:
+                    chosen = str(u["Id"])
+                    break
+        if not chosen:
+            for u in users:
+                pol = u.get("Policy") or {}
+                if isinstance(pol, dict) and pol.get("IsAdministrator"):
+                    chosen = str(u["Id"])
+                    break
+        if not chosen and users:
+            chosen = str(users[0]["Id"])
+        self._user_id = chosen
+        return chosen
+
+    def list_libraries(self) -> List[Dict[str, str]]:
+        user_id = self.resolve_user_id()
+        items: List[Dict[str, Any]] = []
+        if user_id:
+            views = self._get_json(f"Users/{user_id}/Views")
+            if isinstance(views, dict):
+                items = [x for x in (views.get("Items") or []) if isinstance(x, dict)]
+        if not items:
+            folders = self._get_json("Library/VirtualFolders")
+            if isinstance(folders, list):
+                items = [x for x in folders if isinstance(x, dict)]
+
+        libraries: List[Dict[str, str]] = []
+        seen: Set[str] = set()
+        for item in items:
+            ctype = str(item.get("CollectionType") or "").strip().lower()
+            if ctype in ("boxsets", "playlists", "music"):
+                continue
+            lib_id = str(item.get("Id") or item.get("ItemId") or "").strip()
+            lib_name = str(item.get("Name") or "").strip()
+            if not lib_id or not lib_name or lib_name in seen:
+                continue
+            seen.add(lib_name)
+            libraries.append({"id": lib_id, "name": lib_name, "collection_type": ctype})
+        return libraries
+
+    def _fetch_items_paged(
+        self,
+        parent_id: str,
+        include_types: str,
+        fields: str,
+        page_size: int = 300,
+    ) -> List[Dict[str, Any]]:
+        user_id = self.resolve_user_id()
+        path = f"Users/{user_id}/Items" if user_id else "Items"
+        out: List[Dict[str, Any]] = []
+        start = 0
+        while True:
+            data = self._get_json(
+                path,
+                {
+                    "ParentId": parent_id,
+                    "Recursive": "true",
+                    "IncludeItemTypes": include_types,
+                    "Fields": fields,
+                    "StartIndex": start,
+                    "Limit": page_size,
+                    "EnableTotalRecordCount": "false",
+                    "ImageTypeLimit": 0,
+                },
+            )
+            batch = [x for x in (data or {}).get("Items", []) if isinstance(x, dict)]
+            if not batch:
+                break
+            out.extend(batch)
+            if len(batch) < page_size:
+                break
+            start += len(batch)
+        return out
+
+    def load_libraries_snapshot(
+        self,
+        selected_names: Optional[List[str]] = None,
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
+        """
+        Return (movies, series_list, matched_library_names) from selected Emby libraries.
+        - movies: [{tmdb_id, title, original_title, year, premiere_date, library, emby_id}]
+        - series_list: [{tmdb_id, title, original_title, year, library, emby_id, owned_seasons: [int, ...]}]
+        """
+        libs = self.list_libraries()
+        wanted = {str(x).strip() for x in (selected_names or []) if str(x).strip()}
+        target_libs = [lib for lib in libs if not wanted or lib["name"] in wanted]
+
+        movies_by_tmdb: Dict[int, Dict[str, Any]] = {}
+        series_by_tmdb: Dict[int, Dict[str, Any]] = {}
+        matched_names: List[str] = []
+
+        for lib in target_libs:
+            lib_id = lib["id"]
+            lib_name = lib["name"]
+            matched_names.append(lib_name)
+
+            raw_items = self._fetch_items_paged(
+                parent_id=lib_id,
+                include_types="Movie,Series",
+                fields="ProviderIds,ProductionYear,PremiereDate,OriginalTitle,Name,Type",
+            )
+            series_emby_ids: Dict[str, int] = {}
+            for it in raw_items:
+                tid = _extract_tmdb_id(it)
+                if not tid:
+                    continue
+                itype = str(it.get("Type") or "").strip()
+                title = str(it.get("Name") or "").strip()
+                orig = str(it.get("OriginalTitle") or "").strip()
+                year = str(it.get("ProductionYear") or "").strip()
+                pdate = _parse_date_str(it.get("PremiereDate"), year)
+                emby_id = str(it.get("Id") or "").strip()
+
+                if itype == "Movie":
+                    if tid not in movies_by_tmdb:
+                        movies_by_tmdb[tid] = {
+                            "tmdb_id": tid,
+                            "title": title,
+                            "original_title": orig,
+                            "year": year,
+                            "premiere_date": pdate,
+                            "library": lib_name,
+                            "emby_id": emby_id,
+                        }
+                elif itype == "Series":
+                    if emby_id:
+                        series_emby_ids[emby_id] = tid
+                    if tid not in series_by_tmdb:
+                        series_by_tmdb[tid] = {
+                            "tmdb_id": tid,
+                            "title": title,
+                            "original_title": orig,
+                            "year": year,
+                            "library": lib_name,
+                            "emby_id": emby_id,
+                            "owned_seasons_set": set(),
+                        }
+
+            # Fetch all Season objects in this library in one paged pass if any series exist
+            if series_emby_ids:
+                season_items = self._fetch_items_paged(
+                    parent_id=lib_id,
+                    include_types="Season",
+                    fields="IndexNumber,SeriesId,ParentId,ChildCount",
+                )
+                for sit in season_items:
+                    sid = str(sit.get("SeriesId") or sit.get("ParentId") or "").strip()
+                    tid = series_emby_ids.get(sid)
+                    if not tid or tid not in series_by_tmdb:
+                        continue
+                    idx = sit.get("IndexNumber")
+                    if idx is None:
+                        continue
+                    try:
+                        snum = int(idx)
+                    except (TypeError, ValueError):
+                        continue
+                    cc = sit.get("ChildCount")
+                    if cc is not None:
+                        try:
+                            if int(cc) <= 0:
+                                continue
+                        except (TypeError, ValueError):
+                            pass
+                    series_by_tmdb[tid]["owned_seasons_set"].add(snum)
+
+        series_out: List[Dict[str, Any]] = []
+        for rec in series_by_tmdb.values():
+            s_set = rec.pop("owned_seasons_set", set())
+            rec["owned_seasons"] = sorted(s_set)
+            series_out.append(rec)
+
+        return list(movies_by_tmdb.values()), series_out, matched_names
+
+    @staticmethod
+    def from_moviepilot(preferred_server: str = "") -> Optional["EmbyLibraryReader"]:
+        """Build an EmbyLibraryReader from MoviePilot v3 MediaServerHelper or SystemConfigOper."""
+        candidates: List[Dict[str, Any]] = []
+        if MediaServerHelper is not None:
+            try:
+                raw = MediaServerHelper().get_configs() or {}
+                for name, item in raw.items():
+                    stype = str(getattr(item, "type", "") or "").lower()
+                    enabled = bool(getattr(item, "enabled", False))
+                    cfg = getattr(item, "config", None) or {}
+                    if stype == "emby" and enabled and isinstance(cfg, dict):
+                        candidates.append(
+                            {
+                                "name": str(getattr(item, "name", None) or name),
+                                "host": cfg.get("host") or "",
+                                "apikey": cfg.get("apikey") or "",
+                                "user": cfg.get("username") or cfg.get("user") or "",
+                            }
+                        )
+            except Exception as exc:
+                logger.debug(f"[SequelCalendar] MediaServerHelper 读取配置失败: {exc}")
+
+        if not candidates and SystemConfigOper is not None and SystemConfigKey is not None:
+            try:
+                raw_list = SystemConfigOper().get(SystemConfigKey.MediaServers) or []
+                for item in raw_list:
+                    if not isinstance(item, dict):
+                        continue
+                    if str(item.get("type") or "").lower() != "emby" or not item.get("enabled"):
+                        continue
+                    cfg = item.get("config") or {}
+                    candidates.append(
+                        {
+                            "name": str(item.get("name") or "EMBY"),
+                            "host": cfg.get("host") or "",
+                            "apikey": cfg.get("apikey") or "",
+                            "user": cfg.get("username") or cfg.get("user") or "",
+                        }
+                    )
+            except Exception as exc:
+                logger.debug(f"[SequelCalendar] SystemConfigOper 读取 MediaServers 失败: {exc}")
+
+        if not candidates:
+            return None
+        chosen = candidates[0]
+        if preferred_server:
+            for c in candidates:
+                if c["name"] == preferred_server:
+                    chosen = c
+                    break
+        reader = EmbyLibraryReader(
+            name=chosen["name"],
+            host=chosen["host"],
+            api_key=chosen["apikey"],
+            user=chosen["user"],
+        )
+        return reader if reader.ready else None

@@ -1,0 +1,549 @@
+"""SQLite persistence store for SequelCalendar TMDB cache, sequel entries, ignore list, and UI state."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+
+class SequelStore:
+    def __init__(self, db_path: Path):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=30)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS tmdb_movie_cache (
+                        tmdb_id INTEGER PRIMARY KEY,
+                        collection_id INTEGER NOT NULL DEFAULT 0,
+                        collection_name TEXT NOT NULL DEFAULT '',
+                        title TEXT NOT NULL DEFAULT '',
+                        release_date TEXT NOT NULL DEFAULT '',
+                        checked_at REAL NOT NULL DEFAULT 0
+                    );
+                    CREATE TABLE IF NOT EXISTS tmdb_collection_cache (
+                        collection_id INTEGER PRIMARY KEY,
+                        name TEXT NOT NULL DEFAULT '',
+                        parts_json TEXT NOT NULL DEFAULT '[]',
+                        checked_at REAL NOT NULL DEFAULT 0
+                    );
+                    CREATE TABLE IF NOT EXISTS tmdb_tv_cache (
+                        tmdb_id INTEGER PRIMARY KEY,
+                        name TEXT NOT NULL DEFAULT '',
+                        original_name TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT '',
+                        poster_path TEXT NOT NULL DEFAULT '',
+                        vote_average REAL NOT NULL DEFAULT 0,
+                        seasons_json TEXT NOT NULL DEFAULT '[]',
+                        checked_at REAL NOT NULL DEFAULT 0
+                    );
+                    CREATE TABLE IF NOT EXISTS sequel_items (
+                        item_key TEXT PRIMARY KEY,
+                        media_type TEXT NOT NULL,
+                        tmdb_id INTEGER NOT NULL,
+                        season_number INTEGER NOT NULL DEFAULT 0,
+                        title TEXT NOT NULL,
+                        season_name TEXT NOT NULL DEFAULT '',
+                        original_title TEXT NOT NULL DEFAULT '',
+                        release_date TEXT NOT NULL DEFAULT '',
+                        year TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT '',
+                        poster_path TEXT NOT NULL DEFAULT '',
+                        vote_average REAL NOT NULL DEFAULT 0,
+                        overview TEXT NOT NULL DEFAULT '',
+                        episode_count INTEGER NOT NULL DEFAULT 0,
+                        collection_name TEXT NOT NULL DEFAULT '',
+                        source_library TEXT NOT NULL DEFAULT '',
+                        source_titles TEXT NOT NULL DEFAULT '',
+                        bucket TEXT NOT NULL DEFAULT 'tbd',
+                        is_ignored INTEGER NOT NULL DEFAULT 0,
+                        is_subscribed INTEGER NOT NULL DEFAULT 0,
+                        subscribe_id INTEGER,
+                        subscribed_at TEXT NOT NULL DEFAULT '',
+                        first_seen_at TEXT NOT NULL DEFAULT '',
+                        updated_at TEXT NOT NULL DEFAULT '',
+                        notified INTEGER NOT NULL DEFAULT 0
+                    );
+                    CREATE INDEX IF NOT EXISTS ix_sequel_bucket ON sequel_items(bucket, is_ignored, is_subscribed);
+                    CREATE INDEX IF NOT EXISTS ix_sequel_date ON sequel_items(release_date);
+                    CREATE TABLE IF NOT EXISTS meta_state (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL DEFAULT ''
+                    );
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    # ---- meta state ----
+    def get_meta(self, key: str, default: str = "") -> str:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT value FROM meta_state WHERE key=?", (key,)).fetchone()
+                return str(row["value"]) if row else default
+            finally:
+                conn.close()
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "INSERT INTO meta_state(key, value) VALUES(?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, str(value)),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def get_meta_json(self, key: str, default: Any = None) -> Any:
+        raw = self.get_meta(key, "")
+        if not raw:
+            return default
+        try:
+            return json.loads(raw)
+        except Exception:
+            return default
+
+    def set_meta_json(self, key: str, data: Any) -> None:
+        self.set_meta(key, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+
+    # ---- TMDB caches ----
+    def get_movie_cache_map(self) -> Dict[int, Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT * FROM tmdb_movie_cache").fetchall()
+                return {int(r["tmdb_id"]): dict(r) for r in rows}
+            finally:
+                conn.close()
+
+    def upsert_movie_cache(self, rec: Dict[str, Any]) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO tmdb_movie_cache(tmdb_id, collection_id, collection_name, title, release_date, checked_at)
+                    VALUES(?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(tmdb_id) DO UPDATE SET
+                        collection_id=excluded.collection_id,
+                        collection_name=excluded.collection_name,
+                        title=excluded.title,
+                        release_date=excluded.release_date,
+                        checked_at=excluded.checked_at
+                    """,
+                    (
+                        int(rec["tmdb_id"]),
+                        int(rec.get("collection_id") or 0),
+                        str(rec.get("collection_name") or ""),
+                        str(rec.get("title") or ""),
+                        str(rec.get("release_date") or ""),
+                        float(rec.get("checked_at") or time.time()),
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def get_collection_cache(self, collection_id: int) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM tmdb_collection_cache WHERE collection_id=?",
+                    (int(collection_id),),
+                ).fetchone()
+                if not row:
+                    return None
+                out = dict(row)
+                try:
+                    out["parts"] = json.loads(out.get("parts_json") or "[]")
+                except Exception:
+                    out["parts"] = []
+                return out
+            finally:
+                conn.close()
+
+    def upsert_collection_cache(self, collection_id: int, name: str, parts: List[Dict[str, Any]]) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO tmdb_collection_cache(collection_id, name, parts_json, checked_at)
+                    VALUES(?, ?, ?, ?)
+                    ON CONFLICT(collection_id) DO UPDATE SET
+                        name=excluded.name,
+                        parts_json=excluded.parts_json,
+                        checked_at=excluded.checked_at
+                    """,
+                    (
+                        int(collection_id),
+                        str(name or ""),
+                        json.dumps(parts, ensure_ascii=False, separators=(",", ":")),
+                        time.time(),
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def get_tv_cache_map(self) -> Dict[int, Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT * FROM tmdb_tv_cache").fetchall()
+                out: Dict[int, Dict[str, Any]] = {}
+                for r in rows:
+                    d = dict(r)
+                    try:
+                        d["seasons"] = json.loads(d.get("seasons_json") or "[]")
+                    except Exception:
+                        d["seasons"] = []
+                    out[int(d["tmdb_id"])] = d
+                return out
+            finally:
+                conn.close()
+
+    def upsert_tv_cache(self, rec: Dict[str, Any]) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO tmdb_tv_cache(
+                        tmdb_id, name, original_name, status, poster_path, vote_average, seasons_json, checked_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(tmdb_id) DO UPDATE SET
+                        name=excluded.name,
+                        original_name=excluded.original_name,
+                        status=excluded.status,
+                        poster_path=excluded.poster_path,
+                        vote_average=excluded.vote_average,
+                        seasons_json=excluded.seasons_json,
+                        checked_at=excluded.checked_at
+                    """,
+                    (
+                        int(rec["tmdb_id"]),
+                        str(rec.get("name") or ""),
+                        str(rec.get("original_name") or ""),
+                        str(rec.get("status") or ""),
+                        str(rec.get("poster_path") or ""),
+                        float(rec.get("vote_average") or 0.0),
+                        json.dumps(rec.get("seasons") or [], ensure_ascii=False, separators=(",", ":")),
+                        float(rec.get("checked_at") or time.time()),
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    # ---- sequel items ----
+    def sync_sequel_items(
+        self,
+        items: List[Dict[str, Any]],
+        active_subscribe_map: Dict[str, int],
+        prune_missing: bool = True,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """
+        Upsert discovered sequel items while preserving user is_ignored / notified / first_seen_at.
+        Removes stale items that are now in Emby (unless ignored or prune_missing=False).
+        Returns (newly_discovered_items, total_active_count).
+        """
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        newly_discovered: List[Dict[str, Any]] = []
+        keep_keys = set()
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                existing = {
+                    str(r["item_key"]): dict(r)
+                    for r in conn.execute("SELECT * FROM sequel_items").fetchall()
+                }
+                for it in items:
+                    key = str(it["item_key"])
+                    keep_keys.add(key)
+                    prev = existing.get(key)
+                    sub_id = active_subscribe_map.get(key)
+                    is_sub = 1 if sub_id is not None else 0
+                    is_ignored = int(prev["is_ignored"]) if prev else 0
+                    first_seen = str(prev["first_seen_at"]) if (prev and prev.get("first_seen_at")) else now_str
+                    notified = int(prev["notified"]) if prev else 0
+                    sub_at = (
+                        str(prev["subscribed_at"])
+                        if (prev and prev.get("subscribed_at") and is_sub)
+                        else (now_str if is_sub else "")
+                    )
+
+                    conn.execute(
+                        """
+                        INSERT INTO sequel_items(
+                            item_key, media_type, tmdb_id, season_number, title, season_name, original_title,
+                            release_date, year, status, poster_path, vote_average, overview, episode_count,
+                            collection_name, source_library, source_titles, bucket,
+                            is_ignored, is_subscribed, subscribe_id, subscribed_at,
+                            first_seen_at, updated_at, notified
+                        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(item_key) DO UPDATE SET
+                            title=excluded.title,
+                            season_name=excluded.season_name,
+                            original_title=excluded.original_title,
+                            release_date=excluded.release_date,
+                            year=excluded.year,
+                            status=excluded.status,
+                            poster_path=excluded.poster_path,
+                            vote_average=excluded.vote_average,
+                            overview=excluded.overview,
+                            episode_count=excluded.episode_count,
+                            collection_name=excluded.collection_name,
+                            source_library=excluded.source_library,
+                            source_titles=excluded.source_titles,
+                            bucket=excluded.bucket,
+                            is_subscribed=excluded.is_subscribed,
+                            subscribe_id=excluded.subscribe_id,
+                            subscribed_at=excluded.subscribed_at,
+                            updated_at=excluded.updated_at
+                        """,
+                        (
+                            key,
+                            str(it["media_type"]),
+                            int(it["tmdb_id"]),
+                            int(it.get("season_number") or 0),
+                            str(it["title"]),
+                            str(it.get("season_name") or ""),
+                            str(it.get("original_title") or ""),
+                            str(it.get("release_date") or ""),
+                            str(it.get("year") or ""),
+                            str(it.get("status") or ""),
+                            str(it.get("poster_path") or ""),
+                            float(it.get("vote_average") or 0.0),
+                            str(it.get("overview") or ""),
+                            int(it.get("episode_count") or 0),
+                            str(it.get("collection_name") or ""),
+                            str(it.get("source_library") or ""),
+                            str(it.get("source_titles") or ""),
+                            str(it.get("bucket") or "tbd"),
+                            is_ignored,
+                            is_sub,
+                            sub_id,
+                            sub_at,
+                            first_seen,
+                            now_str,
+                            notified,
+                        ),
+                    )
+                    if prev is None and not is_ignored and not is_sub:
+                        newly_discovered.append(dict(it))
+
+                if prune_missing:
+                    stale_keys = [
+                        k for k, r in existing.items() if k not in keep_keys and not int(r.get("is_ignored") or 0)
+                    ]
+                    if stale_keys:
+                        conn.executemany("DELETE FROM sequel_items WHERE item_key=?", [(k,) for k in stale_keys])
+
+                conn.commit()
+                total_cnt = conn.execute("SELECT count(*) FROM sequel_items WHERE is_ignored=0").fetchone()[0]
+                return newly_discovered, int(total_cnt)
+            finally:
+                conn.close()
+
+    def mark_notified(self, item_keys: Iterable[str]) -> None:
+        keys = [(str(k),) for k in item_keys if k]
+        if not keys:
+            return
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.executemany("UPDATE sequel_items SET notified=1 WHERE item_key=?", keys)
+                conn.commit()
+            finally:
+                conn.close()
+
+    def get_item(self, item_key: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM sequel_items WHERE item_key=?", (str(item_key),)).fetchone()
+                return dict(row) if row else None
+            finally:
+                conn.close()
+
+    def set_ignored(self, item_key: str, ignored: bool) -> bool:
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    "UPDATE sequel_items SET is_ignored=? WHERE item_key=?",
+                    (1 if ignored else 0, str(item_key)),
+                )
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                conn.close()
+
+    def set_subscribed(self, item_key: str, subscribe_id: Optional[int]) -> bool:
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    "UPDATE sequel_items SET is_subscribed=1, subscribe_id=?, subscribed_at=?, is_ignored=0 WHERE item_key=?",
+                    (subscribe_id, now_str, str(item_key)),
+                )
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                conn.close()
+
+    def refresh_subscribe_flags(self, active_subscribe_map: Dict[str, int]) -> int:
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        changed = 0
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT item_key, is_subscribed, subscribe_id, subscribed_at FROM sequel_items"
+                ).fetchall()
+                for r in rows:
+                    k = str(r["item_key"])
+                    sid = active_subscribe_map.get(k)
+                    new_sub = 1 if sid is not None else 0
+                    if int(r["is_subscribed"] or 0) != new_sub or r["subscribe_id"] != sid:
+                        sub_at = str(r["subscribed_at"] or "") or (now_str if new_sub else "")
+                        conn.execute(
+                            "UPDATE sequel_items SET is_subscribed=?, subscribe_id=?, subscribed_at=? WHERE item_key=?",
+                            (new_sub, sid, sub_at, k),
+                        )
+                        changed += 1
+                conn.commit()
+            finally:
+                conn.close()
+        return changed
+
+    def get_counts(self) -> Dict[str, int]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT bucket, is_ignored, is_subscribed, media_type, count(*) AS cnt "
+                    "FROM sequel_items GROUP BY bucket, is_ignored, is_subscribed, media_type"
+                ).fetchall()
+            finally:
+                conn.close()
+        counts = {
+            "total": 0,
+            "upcoming": 0,
+            "released": 0,
+            "tbd": 0,
+            "subscribed": 0,
+            "ignored": 0,
+            "movie": 0,
+            "tv": 0,
+        }
+        for r in rows:
+            cnt = int(r["cnt"])
+            ign = int(r["is_ignored"] or 0)
+            sub = int(r["is_subscribed"] or 0)
+            bkt = str(r["bucket"] or "tbd")
+            mt = str(r["media_type"] or "")
+            if ign:
+                counts["ignored"] += cnt
+                continue
+            counts["total"] += cnt
+            if mt in ("movie", "tv"):
+                counts[mt] += cnt
+            if sub:
+                counts["subscribed"] += cnt
+            if bkt in ("upcoming", "released", "tbd"):
+                counts[bkt] += cnt
+        return counts
+
+    def get_library_counts(self) -> Dict[str, int]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT source_library, count(*) AS cnt FROM sequel_items "
+                    "WHERE is_ignored=0 GROUP BY source_library"
+                ).fetchall()
+            finally:
+                conn.close()
+        return {str(r["source_library"]): int(r["cnt"]) for r in rows if r["source_library"]}
+
+    def query_items(
+        self,
+        tab: str = "all",
+        media_type: str = "all",
+        library: str = "all",
+        page: int = 1,
+        page_size: int = 12,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        where: List[str] = []
+        params: List[Any] = []
+        if tab == "ignored":
+            where.append("is_ignored = 1")
+        else:
+            where.append("is_ignored = 0")
+            if tab == "upcoming":
+                where.append("bucket = 'upcoming'")
+            elif tab == "released":
+                where.append("bucket = 'released'")
+            elif tab == "tbd":
+                where.append("bucket = 'tbd'")
+            elif tab == "subscribed":
+                where.append("is_subscribed = 1")
+
+        if media_type in ("movie", "tv"):
+            where.append("media_type = ?")
+            params.append(media_type)
+        if library and library != "all":
+            where.append("source_library = ?")
+            params.append(library)
+
+        where_sql = " WHERE " + " AND ".join(where) if where else ""
+        if tab == "released":
+            order_sql = "ORDER BY is_subscribed ASC, release_date DESC, vote_average DESC, title ASC"
+        elif tab == "tbd":
+            order_sql = "ORDER BY is_subscribed ASC, vote_average DESC, updated_at DESC, title ASC"
+        else:
+            order_sql = (
+                "ORDER BY "
+                "CASE bucket WHEN 'upcoming' THEN 0 WHEN 'released' THEN 1 ELSE 2 END ASC, "
+                "CASE WHEN bucket='upcoming' THEN release_date ELSE '' END ASC, "
+                "CASE WHEN bucket='released' THEN release_date ELSE '' END DESC, "
+                "vote_average DESC, title ASC"
+            )
+
+        offset = max(0, (max(1, int(page)) - 1) * max(1, int(page_size)))
+        with self._lock:
+            conn = self._connect()
+            try:
+                total = int(conn.execute(f"SELECT count(*) FROM sequel_items{where_sql}", params).fetchone()[0])
+                rows = conn.execute(
+                    f"SELECT * FROM sequel_items{where_sql} {order_sql} LIMIT ? OFFSET ?",
+                    params + [int(page_size), offset],
+                ).fetchall()
+                return [dict(r) for r in rows], total
+            finally:
+                conn.close()

@@ -99,3 +99,5 @@
 - **2026-12-25 (`v1.5.11`)**：在「刮削与翻译 → AI 模型」下拉项新增 `gemini-2.5-pro`、`gemini-2.5-flash`，并从 `DEPRECATED_GEMINI_PREFIXES` 移除 `gemini-2.5`（补齐单元测试）。实测当前用户新建免费 Gemini API Key 调用 `gemini-2.5-pro`/`gemini-2.5-flash` 返回 `404`（不再对新用户开放），`gemini-3.5-flash-lite` 返回 `429`，`gemini-4-hydrogen` 可正常返回译文。
 - **2026-12-25 (`v1.5.12`)**：为 Gemini 翻译新增 `503 UNAVAILABLE` / `429 RESOURCE_EXHAUSTED` 自动秒切兜底（`gemini-4-hydrogen` ↔ `gemini-3.5-flash` 互为备选，两路均失败再降级免费 Google 翻译），并在设置页下拉项补充 `gemini-3.5-flash`，新增 3 项自动秒切回归单元测试。
 - **2026-12-25 (`v1.5.13`)**：1) 升级 `is_cleanable_watch_subfolder`：整理完或扫描到不含视频文件且无真实子目录的残留目录（即便残留封面图/NFO/字幕/txt/torrent 等非视频文件）自动删除（历史批量清理每轮上限 50 个防风控，严格保护含视频或真实子目录的文件夹）；2) 修复 `scan_watch_dirs` 对 `depth >= 2` 且已扫完/达 3 层深度上限的目录未进 6 小时跳过缓存导致反复重扫旧目录的问题；3) 扫描汇总日志接入 MP 主 `logger`；新增 2 项回归单测。
+
+- **2026-12-26 (`SequelCalendar v1.0.0`)**：新增个人 Emby 专属「续集日历」插件（`plugins.v3/sequelcalendar/`），默认追踪 7 个影视动画栏目（外语影片/外语剧集/日韩剧集/华语电影/华语剧集/动画电影/动画剧集），支持 TMDB 电影系列续集与剧集/动画新季探测、SQLite 分层缓存、多维筛选、忽略/恢复与手动点击加入 MP 订阅（绝不自动订阅）。
