@@ -1,4 +1,4 @@
-"""SQLite persistence store for SequelCalendar TMDB cache, sequel entries, ignore list, and UI state."""
+"""SQLite persistence store for SequelCalendar TMDB cache, sequel entries, ignore list, and run logs."""
 from __future__ import annotations
 
 import json
@@ -85,8 +85,54 @@ class SequelStore:
                         key TEXT PRIMARY KEY,
                         value TEXT NOT NULL DEFAULT ''
                     );
+                    CREATE TABLE IF NOT EXISTS run_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        ts TEXT NOT NULL,
+                        level TEXT NOT NULL DEFAULT 'INFO',
+                        message TEXT NOT NULL
+                    );
                     """
                 )
+                conn.commit()
+            finally:
+                conn.close()
+
+    # ---- run logs ----
+    def append_log(self, message: str, level: str = "INFO") -> None:
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        lvl = str(level or "INFO").upper()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "INSERT INTO run_logs(ts, level, message) VALUES(?, ?, ?)",
+                    (ts, lvl, str(message)),
+                )
+                conn.execute(
+                    "DELETE FROM run_logs WHERE id NOT IN (SELECT id FROM run_logs ORDER BY id DESC LIMIT 400)"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def list_logs(self, limit: int = 200) -> List[Dict[str, Any]]:
+        lim = max(1, min(400, int(limit or 200)))
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT id, ts, level, message FROM run_logs ORDER BY id DESC LIMIT ?",
+                    (lim,),
+                ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def clear_logs(self) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM run_logs")
                 conn.commit()
             finally:
                 conn.close()
@@ -264,11 +310,6 @@ class SequelStore:
         active_subscribe_map: Dict[str, int],
         prune_missing: bool = True,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        """
-        Upsert discovered sequel items while preserving user is_ignored / notified / first_seen_at.
-        Removes stale items that are now in Emby (unless ignored or prune_missing=False).
-        Returns (newly_discovered_items, total_active_count).
-        """
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         newly_discovered: List[Dict[str, Any]] = []
         keep_keys = set()
@@ -493,11 +534,12 @@ class SequelStore:
 
     def query_items(
         self,
-        tab: str = "all",
+        tab: str = "calendar",
         media_type: str = "all",
         library: str = "all",
+        search: str = "",
         page: int = 1,
-        page_size: int = 12,
+        page_size: int = 24,
     ) -> Tuple[List[Dict[str, Any]], int]:
         where: List[str] = []
         params: List[Any] = []
@@ -520,6 +562,11 @@ class SequelStore:
         if library and library != "all":
             where.append("source_library = ?")
             params.append(library)
+        kw = str(search or "").strip()
+        if kw:
+            like = f"%{kw}%"
+            where.append("(title LIKE ? OR original_title LIKE ? OR source_titles LIKE ? OR collection_name LIKE ?)")
+            params.extend([like, like, like, like])
 
         where_sql = " WHERE " + " AND ".join(where) if where else ""
         if tab == "released":

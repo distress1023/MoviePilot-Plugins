@@ -1,13 +1,14 @@
-"""MoviePilot v3 Plugin: SequelCalendar (续集日历) — Track upcoming & missing sequels for your Emby libraries with manual click-to-subscribe."""
+"""MoviePilot v3 Plugin: SequelCalendar (续集日历) — Vue 3 Federation Poster Calendar with manual click-to-subscribe and live run logs."""
 from __future__ import annotations
 
 import threading
+import urllib.parse
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from apscheduler.triggers.cron import CronTrigger
-from fastapi import Body
+from fastapi import Body, Query
 
 from app.chain.subscribe import SubscribeChain
 from app.db.subscribe_oper import SubscribeOper
@@ -18,17 +19,27 @@ from app.schemas.types import MediaSource, MediaType, NotificationType
 from .emby_reader import DEFAULT_TRACKED_LIBRARIES, EmbyLibraryReader
 from .scanner import SequelScanner, build_active_subscribe_map
 from .store import SequelStore
-from .ui import PAGE_SIZE, build_calendar_page
+
+
+def _proxy_poster(poster_path: str) -> str:
+    p = str(poster_path or "").strip()
+    if not p:
+        return ""
+    if p.startswith(("http://", "https://")):
+        raw = p
+    else:
+        raw = f"https://image.tmdb.org/t/p/w342{p if p.startswith('/') else '/' + p}"
+    return f"/api/v1/system/img/1?imgurl={urllib.parse.quote(raw, safe='')}&cache=true"
 
 
 class SequelCalendar(_PluginBase):
     plugin_name = "续集日历"
     plugin_desc = (
         "面向个人 Emby 媒体库的专属影视续集日历：自动追踪库内电影系列续集与剧集/动画新季，"
-        "按上映倒计时可视化展示；绝不擅自自动订阅，仅在您点击卡片「点击订阅」后加入 MoviePilot 订阅。"
+        "2:3 海报墙按月份时间轴呈现并内置实时日志；仅在您点击「订阅」后才加入 MoviePilot 订阅。"
     )
     plugin_icon = "mdi-calendar-star"
-    plugin_version = "1.0.0"
+    plugin_version = "1.1.0"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "sequelcalendar_"
@@ -58,6 +69,17 @@ class SequelCalendar(_PluginBase):
             data_dir = Path(self.get_data_path())
             self._store = SequelStore(data_dir / "sequel_calendar.db")
         return self._store
+
+    def _log(self, msg: str, level: str = "INFO") -> None:
+        store = self._ensure_store()
+        store.append_log(msg, level=level)
+        lvl = level.upper()
+        if lvl == "ERROR":
+            logger.error(f"[SequelCalendar] {msg}")
+        elif lvl == "WARN":
+            logger.warning(f"[SequelCalendar] {msg}")
+        else:
+            logger.info(f"[SequelCalendar] {msg}")
 
     def init_plugin(self, config: Optional[dict] = None) -> None:
         self._stop_event.clear()
@@ -94,7 +116,7 @@ class SequelCalendar(_PluginBase):
                 self.start_scan_async(force_refresh_tmdb=False)
 
         logger.info(
-            f"[SequelCalendar] 初始化完成 | enabled={self._enabled} | libraries={self._libraries} | 手动点击订阅模式"
+            f"[SequelCalendar] v{self.plugin_version} 初始化完成 | enabled={self._enabled} | libraries={self._libraries}"
         )
 
     def get_state(self) -> bool:
@@ -124,34 +146,115 @@ class SequelCalendar(_PluginBase):
     def get_command() -> List[Dict[str, Any]]:
         return []
 
+    @staticmethod
+    def get_render_mode() -> Tuple[str, Optional[str]]:
+        return "vue", "dist/assets"
+
+    def get_form(self) -> Tuple[Optional[List[dict]], Dict[str, Any]]:
+        return None, self._current_config_dict()
+
+    def get_page(self) -> Optional[List[dict]]:
+        return None
+
     def get_api(self) -> List[Dict[str, Any]]:
         return [
             {
-                "path": "/action",
-                "endpoint": self.handle_action,
+                "path": "/config",
+                "endpoint": self.get_config_api,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取续集日历配置与可用 Emby 栏目",
+            },
+            {
+                "path": "/config",
+                "endpoint": self.set_config_api,
                 "methods": ["POST"],
                 "auth": "bear",
-                "summary": "续集日历交互操作（筛选、扫描、手动订阅、忽略/恢复）",
+                "summary": "保存续集日历配置",
+            },
+            {
+                "path": "/items",
+                "endpoint": self.get_items_api,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "分页查询续集日历条目与统计",
+            },
+            {
+                "path": "/logs",
+                "endpoint": self.get_logs_api,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "读取实时运行日志",
+            },
+            {
+                "path": "/logs/clear",
+                "endpoint": self.clear_logs_api,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "清空插件运行日志",
+            },
+            {
+                "path": "/subscribe",
+                "endpoint": self.subscribe_api,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "手动点击加入 MoviePilot 订阅",
+            },
+            {
+                "path": "/ignore",
+                "endpoint": self.ignore_api,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "忽略或恢复单条续集",
+            },
+            {
+                "path": "/scan",
+                "endpoint": self.scan_api,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "启动后台 Emby 续集扫描",
+            },
+            {
+                "path": "/stop",
+                "endpoint": self.stop_scan_api,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "停止当前后台扫描",
+            },
+            {
+                "path": "/sync_subscribes",
+                "endpoint": self.sync_subscribes_api,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "同步 MoviePilot 现有订阅状态",
             },
             {
                 "path": "/status",
                 "endpoint": self.get_status_api,
                 "methods": ["GET"],
                 "auth": "apikey",
-                "summary": "读取续集日历统计与扫描进度",
-            },
-            {
-                "path": "/scan",
-                "endpoint": self.trigger_scan_api,
-                "methods": ["POST"],
-                "auth": "apikey",
-                "summary": "触发一次后台续集扫描",
+                "summary": "读取续集日历状态汇总",
             },
         ]
 
     # ------------------------------------------------------------------
-    # Config Form (Settings Page)
+    # Config APIs
     # ------------------------------------------------------------------
+    def _current_config_dict(self) -> Dict[str, Any]:
+        return {
+            "enabled": self._enabled,
+            "run_once": False,
+            "notify_new": self._notify_new,
+            "libraries": list(self._libraries or DEFAULT_TRACKED_LIBRARIES),
+            "only_newer_movies": self._only_newer_movies,
+            "only_newer_seasons": self._only_newer_seasons,
+            "ignore_specials": self._ignore_specials,
+            "cron": self._cron,
+            "min_vote": self._min_vote,
+            "max_workers": self._max_workers,
+            "emby_server": self._emby_server,
+        }
+
     def _available_emby_libraries(self) -> List[str]:
         seen: List[str] = list(DEFAULT_TRACKED_LIBRARIES)
         for x in self._libraries:
@@ -168,225 +271,58 @@ class SequelCalendar(_PluginBase):
             pass
         return seen
 
-    def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
-        lib_options = self._available_emby_libraries()
-        form = [
-            {
-                "component": "VForm",
-                "content": [
-                    {
-                        "component": "VAlert",
-                        "props": {
-                            "type": "info",
-                            "variant": "tonal",
-                            "class": "mb-4",
-                            "text": (
-                                "本插件仅扫描您在下方勾选的 Emby 媒体库并生成专属「续集日历」，"
-                                "绝不会擅自自动创建订阅；您可以在插件详情页（查看数据）中查看上映倒计时，"
-                                "仅在手动点击「点击订阅」按钮后才会正式加入 MoviePilot 订阅。"
-                            ),
-                        },
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VSwitch",
-                                        "props": {"model": "enabled", "label": "启用续集日历"},
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VSwitch",
-                                        "props": {"model": "run_once", "label": "保存后立即扫描一次"},
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VSwitch",
-                                        "props": {"model": "notify_new", "label": "发现新续集时推送提醒（不自动订阅）"},
-                                    }
-                                ],
-                            },
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12},
-                                "content": [
-                                    {
-                                        "component": "VSelect",
-                                        "props": {
-                                            "model": "libraries",
-                                            "label": "监控的 Emby 媒体库（默认已选 7 个影视动画栏目）",
-                                            "items": lib_options,
-                                            "multiple": True,
-                                            "chips": True,
-                                            "closable-chips": True,
-                                            "hint": "只扫描选中的 Emby 栏目，自动排除其他媒体库",
-                                            "persistent-hint": True,
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VSwitch",
-                                        "props": {
-                                            "model": "only_newer_movies",
-                                            "label": "电影仅追更新续集（跳过更早的前传/老片）",
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VSwitch",
-                                        "props": {
-                                            "model": "only_newer_seasons",
-                                            "label": "剧集仅追高于库内最高季的新季",
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VSwitch",
-                                        "props": {
-                                            "model": "ignore_specials",
-                                            "label": "忽略剧集特别篇 (S00)",
-                                        },
-                                    }
-                                ],
-                            },
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VCronField",
-                                        "props": {
-                                            "model": "cron",
-                                            "label": "定时扫描周期 (Cron)",
-                                            "placeholder": "30 4 * * *",
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VTextField",
-                                        "props": {
-                                            "model": "min_vote",
-                                            "label": "最低 TMDB 评分过滤（0 为不过滤）",
-                                            "type": "number",
-                                            "placeholder": "0",
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VTextField",
-                                        "props": {
-                                            "model": "max_workers",
-                                            "label": "TMDB 查询并发数（1-8）",
-                                            "type": "number",
-                                            "placeholder": "4",
-                                        },
-                                    }
-                                ],
-                            },
-                        ],
-                    },
-                ],
-            }
-        ]
-        defaults = {
-            "enabled": True,
-            "run_once": False,
-            "notify_new": True,
-            "libraries": list(DEFAULT_TRACKED_LIBRARIES),
-            "only_newer_movies": True,
-            "only_newer_seasons": True,
-            "ignore_specials": True,
-            "cron": "30 4 * * *",
-            "min_vote": 0,
-            "max_workers": 4,
-            "emby_server": "",
+    def get_config_api(self) -> Dict[str, Any]:
+        return {
+            "success": True,
+            "data": {
+                "config": self._current_config_dict(),
+                "available_libraries": self._available_emby_libraries(),
+                "default_libraries": list(DEFAULT_TRACKED_LIBRARIES),
+                "version": self.plugin_version,
+            },
         }
-        return form, defaults
 
-    # ------------------------------------------------------------------
-    # Calendar Data Page & Interactive Actions
-    # ------------------------------------------------------------------
-    def _get_view_state(self) -> Dict[str, Any]:
-        store = self._ensure_store()
-        raw = store.get_meta_json("view_state", {}) or {}
-        state = {"tab": "all", "media_type": "all", "library": "all", "page": 1}
-        if isinstance(raw, dict):
-            if raw.get("tab") in ("all", "upcoming", "released", "tbd", "subscribed", "ignored"):
-                state["tab"] = raw["tab"]
-            if raw.get("media_type") in ("all", "movie", "tv"):
-                state["media_type"] = raw["media_type"]
-            if isinstance(raw.get("library"), str) and raw["library"]:
-                state["library"] = raw["library"]
+    def set_config_api(self, payload: dict = Body(default={})) -> Dict[str, Any]:
+        if not isinstance(payload, dict):
+            return {"success": False, "message": "配置参数无效"}
+        cfg = self._current_config_dict()
+        for k in (
+            "enabled",
+            "notify_new",
+            "only_newer_movies",
+            "only_newer_seasons",
+            "ignore_specials",
+        ):
+            if k in payload:
+                cfg[k] = bool(payload[k])
+        if isinstance(payload.get("libraries"), list) and payload["libraries"]:
+            cfg["libraries"] = [str(x).strip() for x in payload["libraries"] if str(x).strip()]
+        if "cron" in payload:
+            cfg["cron"] = str(payload.get("cron") or "30 4 * * *").strip()
+        if "min_vote" in payload:
             try:
-                state["page"] = max(1, int(raw.get("page") or 1))
+                cfg["min_vote"] = max(0.0, min(10.0, float(payload.get("min_vote") or 0)))
             except (TypeError, ValueError):
-                state["page"] = 1
-        return state
+                pass
+        if "max_workers" in payload:
+            try:
+                cfg["max_workers"] = max(1, min(8, int(payload.get("max_workers") or 4)))
+            except (TypeError, ValueError):
+                pass
+        if "emby_server" in payload:
+            cfg["emby_server"] = str(payload.get("emby_server") or "").strip()
 
-    def _set_notice(self, text: str, ntype: str = "info") -> None:
-        store = self._ensure_store()
-        if not text:
-            store.set_meta_json("ui_notice", {})
-        else:
-            store.set_meta_json(
-                "ui_notice",
-                {"text": text, "type": ntype, "ts": datetime.now().strftime("%H:%M:%S")},
-            )
+        run_now = bool(payload.get("run_now", False))
+        self.update_config(cfg)
+        self.init_plugin(cfg)
+        self._log(f"配置已保存（监控 {len(self._libraries)} 个 Emby 栏目）")
+        if run_now:
+            self.start_scan_async(force_refresh_tmdb=False)
+        return {"success": True, "message": "配置已保存", "data": self._current_config_dict()}
 
+    # ------------------------------------------------------------------
+    # Data & Action APIs
+    # ------------------------------------------------------------------
     def _live_subscribe_map(self) -> Dict[str, int]:
         try:
             subs = SubscribeOper().list() or []
@@ -395,71 +331,83 @@ class SequelCalendar(_PluginBase):
             logger.debug(f"[SequelCalendar] 读取 MP 订阅列表失败: {exc}")
             return {}
 
-    def get_page(self) -> List[dict]:
+    def get_items_api(
+        self,
+        tab: str = Query(default="calendar"),
+        media_type: str = Query(default="all"),
+        library: str = Query(default="all"),
+        search: str = Query(default=""),
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=30, ge=6, le=120),
+    ) -> Dict[str, Any]:
         store = self._ensure_store()
-        view = self._get_view_state()
-        counts = store.get_counts()
-        lib_counts = store.get_library_counts()
-        items, total_filtered = store.query_items(
-            tab=view["tab"],
-            media_type=view["media_type"],
-            library=view["library"],
-            page=view["page"],
-            page_size=PAGE_SIZE,
+        items, total = store.query_items(
+            tab=tab,
+            media_type=media_type,
+            library=library,
+            search=search,
+            page=page,
+            page_size=page_size,
         )
-        # If current page exceeded total after filtering/ignoring, pull page 1
-        if not items and total_filtered > 0 and view["page"] > 1:
-            view["page"] = 1
-            store.set_meta_json("view_state", view)
-            items, total_filtered = store.query_items(
-                tab=view["tab"],
-                media_type=view["media_type"],
-                library=view["library"],
-                page=1,
-                page_size=PAGE_SIZE,
-            )
+        for it in items:
+            it["poster_url"] = _proxy_poster(str(it.get("poster_path") or ""))
+        progress = dict(self._progress) if self._progress.get("running") else {"running": False}
+        return {
+            "success": True,
+            "data": {
+                "items": items,
+                "total": total,
+                "page": page,
+                "page_size": page_size,
+                "counts": store.get_counts(),
+                "library_counts": store.get_library_counts(),
+                "tracked_libraries": list(self._libraries),
+                "progress": progress,
+                "last_summary": store.get_meta_json("last_summary", None),
+                "version": self.plugin_version,
+            },
+        }
 
-        last_summary = store.get_meta_json("last_summary", None)
-        notice = store.get_meta_json("ui_notice", None)
-        progress = dict(self._progress) if self._progress.get("running") else store.get_meta_json("scan_progress", None)
-        if progress and progress.get("running") and not self._progress.get("running"):
-            progress = None
+    def get_logs_api(self, limit: int = Query(default=200, ge=10, le=400)) -> Dict[str, Any]:
+        store = self._ensure_store()
+        return {
+            "success": True,
+            "data": {
+                "logs": store.list_logs(limit=limit),
+                "progress": dict(self._progress) if self._progress.get("running") else {"running": False},
+            },
+        }
 
-        return build_calendar_page(
-            counts=counts,
-            lib_counts=lib_counts,
-            tracked_libraries=self._libraries,
-            items=items,
-            total_filtered=total_filtered,
-            view=view,
-            progress=progress,
-            last_summary=last_summary,
-            notice=notice,
-        )
+    def clear_logs_api(self) -> Dict[str, Any]:
+        store = self._ensure_store()
+        store.clear_logs()
+        self._log("日志已清空")
+        return {"success": True, "message": "日志已清空"}
 
-    def subscribe_item(self, item_key: str) -> Tuple[bool, str]:
+    def subscribe_item(self, item_key: str) -> Tuple[bool, str, Optional[int]]:
         """Explicitly subscribe one sequel item ONLY when triggered by user click."""
         store = self._ensure_store()
         item = store.get_item(item_key)
         if not item:
-            return False, "未找到对应的续集条目，请先刷新页面"
+            return False, "未找到对应的续集条目，请刷新后再试", None
 
         is_tv = str(item.get("media_type") or "") == "tv"
         mtype = MediaType.TV if is_tv else MediaType.MOVIE
         season = int(item.get("season_number") or 0) if is_tv else None
         if is_tv and (season is None or season <= 0):
-            return False, "该剧集季号无效，无法创建订阅"
+            return False, "该剧集季号无效，无法创建订阅", None
 
         title = str(item.get("title") or "")
         year = str(item.get("year") or "")
         tmdb_id = int(item["tmdb_id"])
         display_name = f"《{title}》第 {season} 季" if is_tv else f"《{title}》"
 
-        # Check live MP subscribe first so we never create duplicates
         live_map = self._live_subscribe_map()
         if item_key in live_map:
-            store.set_subscribed(item_key, live_map[item_key])
-            return True, f"{display_name} 已在 MoviePilot 订阅列表中，已同步状态。"
+            sid = live_map[item_key]
+            store.set_subscribed(item_key, sid)
+            self._log(f"{display_name} 已在 MoviePilot 订阅列表中，已同步状态")
+            return True, f"{display_name} 已在 MoviePilot 订阅列表中", sid
 
         try:
             sub_id, err_msg = SubscribeChain().add(
@@ -474,84 +422,50 @@ class SequelCalendar(_PluginBase):
                 exist_ok=True,
             )
         except Exception as exc:
-            logger.error(f"[SequelCalendar] 创建订阅异常 ({display_name}): {exc}")
-            return False, f"订阅 {display_name} 失败：{exc}"
+            self._log(f"手动订阅 {display_name} 失败：{exc}", level="ERROR")
+            return False, f"订阅 {display_name} 失败：{exc}", None
 
         if sub_id:
             store.set_subscribed(item_key, int(sub_id))
-            logger.info(f"[SequelCalendar] 用户手动订阅成功: {display_name} (subscribe_id={sub_id})")
-            return True, f"已成功将 {display_name} 加入 MoviePilot 订阅！"
-        return False, f"添加 {display_name} 订阅失败：{err_msg or '未知错误'}"
+            self._log(f"已手动订阅 {display_name}（订阅 ID: {sub_id}）", level="SUCCESS")
+            return True, f"已将 {display_name} 加入 MoviePilot 订阅", int(sub_id)
+        self._log(f"手动订阅 {display_name} 未成功：{err_msg or '未知错误'}", level="WARN")
+        return False, f"添加 {display_name} 订阅失败：{err_msg or '未知错误'}", None
 
-    def handle_action(self, payload: dict = Body(default={})) -> Dict[str, Any]:
+    def subscribe_api(self, payload: dict = Body(default={})) -> Dict[str, Any]:
+        key = str((payload or {}).get("key") or "").strip()
+        ok, msg, sid = self.subscribe_item(key)
+        return {"success": ok, "message": msg, "subscribe_id": sid}
+
+    def ignore_api(self, payload: dict = Body(default={})) -> Dict[str, Any]:
         store = self._ensure_store()
-        data = payload if isinstance(payload, dict) else {}
-        action = str(data.get("action") or "").strip()
-
-        if action == "filter":
-            view = self._get_view_state()
-            if data.get("tab") in ("all", "upcoming", "released", "tbd", "subscribed", "ignored"):
-                view["tab"] = data["tab"]
-            if data.get("media_type") in ("all", "movie", "tv"):
-                view["media_type"] = data["media_type"]
-            if isinstance(data.get("library"), str) and data["library"]:
-                view["library"] = data["library"]
-            if "page" in data:
-                try:
-                    view["page"] = max(1, int(data["page"]))
-                except (TypeError, ValueError):
-                    view["page"] = 1
-            store.set_meta_json("view_state", view)
-            return {"success": True, "message": "已切换筛选视图"}
-
-        if action == "subscribe":
-            key = str(data.get("key") or "").strip()
-            ok, msg = self.subscribe_item(key)
-            self._set_notice(msg, "success" if ok else "error")
-            return {"success": ok, "message": msg}
-
-        if action == "ignore":
-            key = str(data.get("key") or "").strip()
-            item = store.get_item(key)
-            if item and store.set_ignored(key, True):
-                self._set_notice(f"已忽略《{item['title']}》，后续扫描不再提醒（可在「已忽略」中随时恢复）。", "info")
-                return {"success": True, "message": "已忽略"}
+        key = str((payload or {}).get("key") or "").strip()
+        ignored = bool((payload or {}).get("ignored", True))
+        item = store.get_item(key)
+        if not item:
             return {"success": False, "message": "未找到目标条目"}
+        store.set_ignored(key, ignored)
+        name = f"《{item['title']}》" + (f" S{int(item['season_number']):02d}" if item.get("media_type") == "tv" else "")
+        self._log(f"{'已忽略' if ignored else '已恢复显示'} {name}")
+        return {"success": True, "message": f"{'已忽略' if ignored else '已恢复'} {name}"}
 
-        if action == "restore":
-            key = str(data.get("key") or "").strip()
-            item = store.get_item(key)
-            if item and store.set_ignored(key, False):
-                self._set_notice(f"已恢复显示《{item['title']}》。", "success")
-                return {"success": True, "message": "已恢复"}
-            return {"success": False, "message": "未找到目标条目"}
+    def scan_api(self, payload: dict = Body(default={})) -> Dict[str, Any]:
+        force = bool((payload or {}).get("force", False))
+        started = self.start_scan_async(force_refresh_tmdb=force)
+        if started:
+            return {"success": True, "started": True, "message": "已启动后台 Emby 扫描"}
+        return {"success": True, "started": False, "message": "已有扫描任务正在运行中"}
 
-        if action == "scan":
-            started = self.start_scan_async(force_refresh_tmdb=False)
-            if started:
-                self._set_notice("已在后台启动 Emby 续集日历扫描，可稍后点击「刷新进度」查看实时结果。", "info")
-            else:
-                self._set_notice("当前已有扫描任务正在运行中，请稍候点击「刷新进度」。", "warning")
-            return {"success": True, "started": started}
+    def stop_scan_api(self) -> Dict[str, Any]:
+        self._stop_event.set()
+        self._log("用户手动请求停止扫描", level="WARN")
+        return {"success": True, "message": "已发送停止信号"}
 
-        if action == "stop_scan":
-            self._stop_event.set()
-            self._set_notice("已发送停止扫描请求，将在当前批次完成后停止。", "warning")
-            return {"success": True}
-
-        if action == "sync_subscribes":
-            changed = store.refresh_subscribe_flags(self._live_subscribe_map())
-            self._set_notice(f"已与 MoviePilot 订阅列表同步完成（更新 {changed} 条状态）。", "success")
-            return {"success": True, "changed": changed}
-
-        if action == "dismiss_notice":
-            self._set_notice("")
-            return {"success": True}
-
-        if action == "refresh":
-            return {"success": True}
-
-        return {"success": False, "message": f"未知操作: {action}"}
+    def sync_subscribes_api(self) -> Dict[str, Any]:
+        store = self._ensure_store()
+        changed = store.refresh_subscribe_flags(self._live_subscribe_map())
+        self._log(f"已与 MoviePilot 订阅列表同步状态（更新 {changed} 条）")
+        return {"success": True, "changed": changed, "message": f"订阅状态已同步（更新 {changed} 条）"}
 
     def get_status_api(self) -> Dict[str, Any]:
         store = self._ensure_store()
@@ -559,6 +473,7 @@ class SequelCalendar(_PluginBase):
             "success": True,
             "data": {
                 "enabled": self._enabled,
+                "version": self.plugin_version,
                 "libraries": self._libraries,
                 "counts": store.get_counts(),
                 "library_counts": store.get_library_counts(),
@@ -567,12 +482,8 @@ class SequelCalendar(_PluginBase):
             },
         }
 
-    def trigger_scan_api(self) -> Dict[str, Any]:
-        started = self.start_scan_async(force_refresh_tmdb=False)
-        return {"success": True, "started": started}
-
     # ------------------------------------------------------------------
-    # Scanning Orchestration (Background + Scheduled)
+    # Scanning Orchestration
     # ------------------------------------------------------------------
     def start_scan_async(self, force_refresh_tmdb: bool = False) -> bool:
         if self._scan_lock.locked():
@@ -599,18 +510,19 @@ class SequelCalendar(_PluginBase):
             store.set_meta_json("scan_progress", prog)
 
         try:
+            self._log(
+                f"开始扫描 Emby 媒体库（目标栏目：{', '.join(self._libraries)}，{'强制刷新 TMDB' if force_refresh_tmdb else '智能缓存增量'}）"
+            )
             _on_progress({"running": True, "stage": "正在读取 Emby 媒体库...", "done": 0, "total": 1})
             reader = EmbyLibraryReader.from_moviepilot(self._emby_server)
             if not reader:
                 err = "未检测到已启用的 Emby 媒体服务器配置，请先在 MoviePilot 系统设置中启用 Emby。"
-                logger.warning(f"[SequelCalendar] {err}")
-                self._set_notice(err, "error")
+                self._log(err, level="ERROR")
                 return {"error": err}
 
             movies, series_list, matched_libs = reader.load_libraries_snapshot(self._libraries)
-            logger.info(
-                f"[SequelCalendar] Emby 读取完成: 命中栏目={matched_libs}, "
-                f"电影={len(movies)}, 剧集={len(series_list)}"
+            self._log(
+                f"Emby 读取完成：命中 {len(matched_libs)} 个栏目（{', '.join(matched_libs)}），电影 {len(movies)} 部，剧集 {len(series_list)} 部"
             )
 
             live_subs = self._live_subscribe_map()
@@ -631,14 +543,8 @@ class SequelCalendar(_PluginBase):
 
             new_items = summary.pop("new_items", [])
             store.set_meta_json("last_summary", summary)
-            logger.info(
-                f"[SequelCalendar] 扫描完成: 续集总数={summary['sequels_total']}, "
-                f"新增={summary['newly_discovered']}, 耗时={summary['elapsed_sec']}s"
-            )
 
-            # Optional notification ONLY (never auto-subscribe)
             if send_notify and self._notify_new and new_items and not summary.get("aborted"):
-                # Don't spam on very first full index build (when >20 newly discovered at once), send concise summary
                 lines: List[str] = []
                 for it in new_items[:8]:
                     is_tv = it.get("media_type") == "tv"
@@ -647,26 +553,20 @@ class SequelCalendar(_PluginBase):
                     lines.append(f"• {name}（{rdate}）[{it.get('source_library') or ''}]")
                 if len(new_items) > 8:
                     lines.append(f"• … 共发现 {len(new_items)} 部新续集/新季")
-                lines.append("\n👉 请打开 MoviePilot「续集日历」插件查看并手动点击订阅。")
+                lines.append("\n👉 请打开 MoviePilot「续集日历」查看并手动点击订阅。")
                 try:
                     self.post_message(
                         mtype=NotificationType.Plugin,
-                        title=f"📅 续集日历发现 {len(new_items)} 部新续集/新季",
+                        title=f"续集日历发现 {len(new_items)} 部新续集/新季",
                         text="\n".join(lines),
                     )
                     store.mark_notified([it["item_key"] for it in new_items])
                 except Exception as exc:
                     logger.debug(f"[SequelCalendar] 发送提醒通知失败: {exc}")
 
-            self._set_notice(
-                f"扫描完成（用时 {summary['elapsed_sec']} 秒）：追踪 {summary['movies_scanned']} 部电影 / "
-                f"{summary['series_scanned']} 部剧集，发现 {summary['sequels_total']} 条续集/新季（本次新增 {summary['newly_discovered']} 条）。",
-                "success",
-            )
             return summary
         except Exception as exc:
-            logger.error(f"[SequelCalendar] 扫描异常: {exc}")
-            self._set_notice(f"扫描异常：{exc}", "error")
+            self._log(f"扫描过程异常：{exc}", level="ERROR")
             return {"error": str(exc)}
         finally:
             self._progress = {"running": False}

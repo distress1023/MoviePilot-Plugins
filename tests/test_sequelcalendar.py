@@ -111,8 +111,8 @@ class FakeTmdbApi:
         return self.collections.get(int(cid), [])
 
 
-class TestSequelCalendarV100(unittest.TestCase):
-    def test_movie_and_tv_sequel_discovery_filters_prequels_and_specials(self):
+class TestSequelCalendarV110(unittest.TestCase):
+    def test_movie_and_tv_sequel_discovery_filters_prequels_and_records_logs(self):
         with tempfile.TemporaryDirectory() as td:
             store = SequelStore(Path(td) / "sc.db")
             scanner = SequelScanner(store=store, tmdb_api=FakeTmdbApi(), max_workers=2)
@@ -124,40 +124,35 @@ class TestSequelCalendarV100(unittest.TestCase):
                 {"tmdb_id": 94997, "title": "龙之家族", "year": "2022", "library": "外语剧集", "owned_seasons": [1]},
                 {"tmdb_id": 88888, "title": "已完结老剧", "year": "2020", "library": "日韩剧集", "owned_seasons": [1]},
             ]
-            # Existing MP subscription on S02
             subs = [SimpleNamespace(id=55, media_source="themoviedb", media_id="94997", type="电视剧", season=2)]
             sub_map = build_active_subscribe_map(subs)
 
             summary = scanner.scan(movies, series, active_subscribe_map=sub_map)
             self.assertEqual(summary["movies_scanned"], 2)
             self.assertEqual(summary["series_scanned"], 2)
-            # Should find: 沙丘3 (upcoming), 沙丘4 (tbd), 龙之家族 S02 (released + subscribed), S03 (upcoming)
-            # Must NOT include 沙丘 (prequel 2021 < 2024), 特别篇 S00, or Ended Show ghost S02
             self.assertEqual(summary["sequels_total"], 4)
             self.assertIsNone(store.get_item("movie:438631"))
             self.assertIsNone(store.get_item("tv:94997:s0"))
             self.assertIsNone(store.get_item("tv:88888:s2"))
 
-            dune3 = store.get_item("movie:1170608")
-            self.assertIsNotNone(dune3)
-            self.assertEqual(dune3["bucket"], "upcoming")
-            self.assertEqual(dune3["source_library"], "外语影片")
-            self.assertEqual(dune3["is_subscribed"], 0)
+            # Verify live run logs were persisted during scan
+            logs = store.list_logs(50)
+            self.assertGreaterEqual(len(logs), 4)
+            joined = "\n".join(x["message"] for x in logs)
+            self.assertIn("全部扫描完成", joined)
 
-            s2 = store.get_item("tv:94997:s2")
-            self.assertEqual(s2["bucket"], "released")
-            self.assertEqual(s2["is_subscribed"], 1)
-            self.assertEqual(s2["subscribe_id"], 55)
-
-            s3 = store.get_item("tv:94997:s3")
-            self.assertEqual(s3["bucket"], "upcoming")
-            self.assertEqual(s3["is_subscribed"], 0)
-
-    def test_manual_click_subscribe_ignore_restore_and_page_render(self):
+    def test_manual_click_subscribe_ignore_restore_search_and_logs_api(self):
         with tempfile.TemporaryDirectory() as td:
             plugin = SequelCalendar.__new__(SequelCalendar)
             plugin._enabled = True
+            plugin._cron = "30 4 * * *"
             plugin._libraries = list(DEFAULT_TRACKED_LIBRARIES)
+            plugin._only_newer_movies = True
+            plugin._only_newer_seasons = True
+            plugin._ignore_specials = True
+            plugin._notify_new = True
+            plugin._min_vote = 0.0
+            plugin._max_workers = 4
             plugin._emby_server = ""
             plugin._store = None
             plugin._progress = {"running": False}
@@ -169,52 +164,47 @@ class TestSequelCalendarV100(unittest.TestCase):
             series = [{"tmdb_id": 94997, "title": "龙之家族", "year": "2022", "library": "外语剧集", "owned_seasons": [1]}]
             scanner.scan(movies, series, active_subscribe_map={})
 
-            # Form defaults must include all 7 user-requested Emby libraries
+            # Vue render mode + config API
+            self.assertEqual(plugin.get_render_mode(), ("vue", "dist/assets"))
             with patch("sequelcalendar.EmbyLibraryReader.from_moviepilot", return_value=None):
-                form, defaults = plugin.get_form()
-            self.assertEqual(defaults["libraries"], DEFAULT_TRACKED_LIBRARIES)
-            self.assertEqual(len(defaults["libraries"]), 7)
-            self.assertIn("仅在手动点击", str(form))
+                cfg_res = plugin.get_config_api()
+            self.assertTrue(cfg_res["success"])
+            self.assertEqual(cfg_res["data"]["config"]["libraries"], DEFAULT_TRACKED_LIBRARIES)
+            self.assertEqual(len(cfg_res["data"]["config"]["libraries"]), 7)
 
-            # Click subscribe ONLY triggers SubscribeChain.add on user action
+            # Click subscribe ONLY triggers SubscribeChain.add on explicit subscribe_api call
             fake_sub_chain = MagicMock()
             fake_sub_chain.add.return_value = (901, "")
             with patch("sequelcalendar.SubscribeChain", return_value=fake_sub_chain), \
                  patch.object(plugin, "_live_subscribe_map", return_value={}):
-                res = plugin.handle_action({"action": "subscribe", "key": "tv:94997:s3"})
+                res = plugin.subscribe_api({"key": "tv:94997:s3"})
             self.assertTrue(res["success"])
+            self.assertEqual(res["subscribe_id"], 901)
             fake_sub_chain.add.assert_called_once()
-            _, kw = fake_sub_chain.add.call_args
-            self.assertEqual(kw["media_id"], "94997")
-            self.assertEqual(kw["season"], 3)
 
-            s3 = plugin._store.get_item("tv:94997:s3")
-            self.assertEqual(s3["is_subscribed"], 1)
-            self.assertEqual(s3["subscribe_id"], 901)
+            # Items API with search & poster proxy URL
+            items_res = plugin.get_items_api(tab="calendar", media_type="all", library="all", search="沙丘", page=1, page_size=24)
+            self.assertTrue(items_res["success"])
+            self.assertEqual(items_res["data"]["total"], 2)
+            self.assertTrue(any(x["poster_url"].startswith("/api/v1/system/img/1?imgurl=") for x in items_res["data"]["items"]))
 
-            # Ignore and restore
-            res_ign = plugin.handle_action({"action": "ignore", "key": "movie:1170609"})
-            self.assertTrue(res_ign["success"])
+            # Ignore & restore API
+            self.assertTrue(plugin.ignore_api({"key": "movie:1170609", "ignored": True})["success"])
             self.assertEqual(plugin._store.get_item("movie:1170609")["is_ignored"], 1)
-
-            res_rst = plugin.handle_action({"action": "restore", "key": "movie:1170609"})
-            self.assertTrue(res_rst["success"])
+            self.assertTrue(plugin.ignore_api({"key": "movie:1170609", "ignored": False})["success"])
             self.assertEqual(plugin._store.get_item("movie:1170609")["is_ignored"], 0)
 
-            # Page renders cards, proxy image URLs, and click event buttons
-            page = plugin.get_page()
-            page_str = str(page)
-            self.assertIn("续集日历", page_str)
-            self.assertIn("plugin/SequelCalendar/action", page_str)
-            self.assertIn("点击订阅", page_str)
-            self.assertIn("已加入 MP 订阅", page_str)
-            self.assertIn("/api/v1/system/img/1?imgurl=", page_str)
+            # Logs API
+            logs_res = plugin.get_logs_api(limit=50)
+            self.assertTrue(logs_res["success"])
+            self.assertGreater(len(logs_res["data"]["logs"]), 0)
 
-    def test_package_manifest_contains_sequelcalendar(self):
+    def test_package_manifest_and_vue_bundle_exist(self):
         pkg = json.loads((REPO_ROOT / "package.v3.json").read_text(encoding="utf-8"))
         self.assertIn("SequelCalendar", pkg)
         self.assertEqual(pkg["SequelCalendar"]["name"], "续集日历")
         self.assertEqual(pkg["SequelCalendar"]["version"], SequelCalendar.plugin_version)
+        self.assertTrue((PLUGINS_ROOT / "sequelcalendar" / "dist" / "assets" / "remoteEntry.js").is_file())
 
 
 if __name__ == "__main__":

@@ -573,6 +573,29 @@ class Cloud115Watcher:
             return _StorageChainOperAdapter(storagechain)
         return None
 
+    def configure_cleanup(self, enabled, clean_junk, preserve):
+        self.cleanup_enabled = bool(enabled)
+        self.cleanup_junk = bool(clean_junk)
+        self.cleanup_preserve = {str(PurePosixPath(x)) for x in preserve if x}
+
+    @staticmethod
+    def safe_residue(entries, clean_junk):
+        """Unknown entries, subfolders and any video (even a small one) block deletion."""
+        if entries is None:
+            return False
+        for item in entries:
+            name = str(getattr(item, "name", "") or "").strip().lower()
+            if getattr(item, "type", None) != "file" or not name or is_video_file(name):
+                return False
+            if name in SYSTEM_JUNK_FILES:
+                continue
+            if not clean_junk or Path(name).suffix not in (
+                {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".nfo", ".txt",
+                 ".torrent", ".url", ".lnk", ".html", ".htm", ".mht", ".mhtml"} | set(SUB_EXTS)
+            ):
+                return False
+        return True
+
     def scan_watch_dirs(
         self,
         storagechain: Any,
@@ -615,6 +638,15 @@ class Cloud115Watcher:
         if not isinstance(skip_cache, dict):
             skip_cache = self._load_persisted_skip_cache()
             self._empty_dir_skip_cache = skip_cache
+        cleanup = getattr(self, "cleanup_enabled", False)
+        if cleanup:
+            # Earlier versions cached pending removals for six hours, including ancestors.
+            migration = "cleanup_cache_v2:" + storage_name
+            if not self._get_state(migration):
+                skip_cache = {k: ts for k, ts in skip_cache.items() if not k.startswith(storage_name + ":")}
+                self._empty_dir_skip_cache = skip_cache
+                self._save_persisted_skip_cache(skip_cache)
+                self._set_state(migration, "1")
         now_ts = time.time()
         # Prune expired cache entries (6h TTL)
         pruned = [k for k, ts in skip_cache.items() if now_ts - ts > 21600]
@@ -708,7 +740,7 @@ class Cloud115Watcher:
                         dname = (entry.name or "").strip().lower()
                         if dname in exclude_set or dname.startswith("."):
                             continue
-                        if depth < max_depth:
+                        if depth < max_depth or (cleanup and depth == max_depth and dname == "extrafanart"):
                             _dkey = f'{storage_name}:{entry.fileid or entry.path}'
                             if _dkey not in skip_cache:
                                 child_dirs.append((entry, depth + 1, False))
@@ -717,10 +749,35 @@ class Cloud115Watcher:
                 if child_dirs and not aborted:
                     stack.extend(reversed(child_dirs))
 
+                if cleanup and not is_root and not aborted:
+                    path = str(PurePosixPath(cur_dir.path))
+                    # Do not cache collection roots or folders still awaiting a cleanup pass.
+                    if path in self.cleanup_preserve or not cur_dir.fileid:
+                        continue
+                    files = [e for e in entries if e.type != "dir"]
+                    dirs = [e for e in entries if e.type == "dir"]
+                    if (found_in_dir or self.safe_residue(files, self.cleanup_junk)) and (
+                        not dirs or len(dirs) == len(child_dirs)
+                    ):
+                        if is_cleanable_watch_subfolder(cur_dir.name, [], self.cleanup_junk):
+                            self.last_cleanable_dirs.append((cur_dir, entries))
+                        continue
+                    if has_subdirs:
+                        continue
                 if not is_root and not found_in_dir and not aborted:
-                    if is_cleanable_watch_subfolder(cur_dir.name, entries, clean_junk=True):
+                    if not cleanup and is_cleanable_watch_subfolder(cur_dir.name, entries, clean_junk=True):
                         self.last_cleanable_dirs.append((cur_dir, entries))
                     if (not has_subdirs) or (depth >= 2 and not child_dirs):
                         skip_cache[f'{storage_name}:{cur_dir.fileid or cur_dir.path}'] = now_ts
                         self._save_persisted_skip_cache(skip_cache)
+        if cleanup:
+            # Bottom-up. A parent is eligible only if every child is eligible too.
+            ready = set()
+            queue = []
+            for folder, entries in sorted(self.last_cleanable_dirs,
+                                          key=lambda pair: -len(PurePosixPath(pair[0].path).parts)):
+                if all(str(e.fileid) in ready for e in entries if e.type == "dir"):
+                    ready.add(str(folder.fileid))
+                    queue.append((folder, entries))
+            self.last_cleanable_dirs = queue
         return candidates
