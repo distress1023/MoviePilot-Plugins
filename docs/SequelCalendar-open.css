@@ -1,0 +1,35 @@
+/* SequelCalendar open v1 - begin */
+.v-overlay.v-dialog[aria-label="续集日历"]:has(
+  > .v-overlay__content > .v-card > .mt-5 > .initial-loading-container .wave-loader,
+  > .v-overlay__content > .v-card > button[hidden][data-native-dialog-close] + .v-card-text.pa-0:empty,
+  > .v-overlay__content > .v-card > .v-card-text.pa-0 > [data-testid="remote-component-loading"]
+) > .v-overlay__content {
+  visibility: hidden !important;
+  opacity: 0 !important;
+  transition: none !important;
+}
+.v-overlay.v-dialog[aria-label="续集日历"]:has(
+  > .v-overlay__content > .v-card > .mt-5 > .initial-loading-container .wave-loader,
+  > .v-overlay__content > .v-card > button[hidden][data-native-dialog-close] + .v-card-text.pa-0:empty,
+  > .v-overlay__content > .v-card > .v-card-text.pa-0 > [data-testid="remote-component-loading"]
+)::after {
+  content: "正在打开续集日历…";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: max-content;
+  height: max-content;
+  padding: 0 0 10px;
+  color: #faf8ff;
+  background: linear-gradient(90deg, transparent, #bb9bff, transparent) center bottom / 100% 2px no-repeat;
+  font: 500 14px/1.6 system-ui, sans-serif;
+  text-shadow: 0 1px 6px #120d24;
+  letter-spacing: .06em;
+  pointer-events: none;
+  animation: mp-sc-open-hint 150ms ease-out 450ms both;
+}
+@keyframes mp-sc-open-hint {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+/* SequelCalendar open v1 - end */
