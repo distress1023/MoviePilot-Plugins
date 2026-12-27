@@ -549,7 +549,7 @@ class SequelStore:
                             str(it.get("year") or ""),
                             str(it.get("status") or ""),
                             str(it.get("poster_path") or ""),
-                            float(it.get("vote_average") or 0.0),
+                            round(float(it.get("vote_average") or 0.0), 1),
                             str(it.get("overview") or ""),
                             int(it.get("episode_count") or 0),
                             str(it.get("collection_name") or ""),

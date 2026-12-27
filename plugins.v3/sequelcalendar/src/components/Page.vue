@@ -13,6 +13,10 @@
             追踪 {{ lastSummary.movies_scanned || 0 }} 电影 · {{ lastSummary.series_scanned || 0 }} 剧集
             <span class="sc-dot">·</span>
             上次同步 {{ shortTime(lastSummary.finished_at) }}
+            <template v-if="graphCoverage && !graphCoverage.complete && graphCoverage.total > 0">
+              <span class="sc-dot">·</span>
+              <span class="sc-cov-hint">衍生索引 {{ graphCoverage.percent }}%（余项下轮续查）</span>
+            </template>
           </template>
           <template v-else>
             仅手动点击后才加入 MoviePilot 订阅
@@ -345,7 +349,9 @@
             <div class="sc-modal-actions">
               <button v-if="detailItem.family_key" class="sc-btn sc-btn-ghost sc-btn-lg"
                 :disabled="!!busyKey" @click="toggleFamily(detailItem, !detailItem.family_muted)">
-                {{ detailItem.family_muted ? '恢复整个系列/宇宙' : '忽略整个系列/宇宙' }}
+                {{ detailItem.family_muted
+                  ? `恢复《${detailItem.family_name || '系列'}》`
+                  : `忽略《${detailItem.family_name || '系列'}》全部` }}
               </button>
               <button
                 v-if="!detailItem.is_subscribed && !detailItem.is_ignored && !detailItem.family_muted"
@@ -410,7 +416,8 @@ const emit = defineEmits(['action', 'switch', 'close'])
 const rootEl = ref(null)
 const results = ref(null)
 const showStats = ref(false)
-const version = ref('1.4.0')
+const version = ref('1.4.1')
+const graphCoverage = ref(null)
 const activeTab = ref('upcoming')
 const filterType = ref('all')
 const filterLibrary = ref('all')
@@ -664,6 +671,8 @@ async function refresh() {
     }
     trackedLibraries.value = d.tracked_libraries || []
     lastSummary.value = d.last_summary || null
+    graphCoverage.value = d.graph_coverage || null
+    if (d.version) version.value = d.version
     updateProgress(d)
   } catch {
     if (!disposed && id === epoch) {

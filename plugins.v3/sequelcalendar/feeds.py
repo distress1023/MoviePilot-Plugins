@@ -18,6 +18,31 @@ LABELS = {"anime": "动画关联", "spinoff": "衍生影视", "universe": "同�
 DEFAULTS = {"anime": True, "spinoff": True, "universe": True, "premiere": True,
             "future_days": 90, "per_library": 20, "show_undated": False}
 
+_MAIN_LANGS = {"zh", "cn", "yue", "cmn", "en", "ja", "ko"}
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_UNTITLED_RE = re.compile(r"^\s*untitled(?:\b|\s)", re.I)
+_BROADCAST_SLOT_RE = re.compile(
+    r"(?:周末连续剧|週末連續劇|水木连续剧|水木連續劇|月火连续剧|月火連續劇|金土连续剧|金土連續劇|"
+    r"日日连续剧|日日連續劇|日曜剧场|日曜劇場|木曜剧场|木曜劇場|火曜剧场|火曜劇場|土曜剧场|土曜劇場|"
+    r"月九|晨间剧|晨間劇|朝ドラ|大河剧|大河劇|连续电视小说|連續電視小說|电视小说|電視小說|"
+    r"programming block|time slot|television block|"
+    r"saturday[- ]sunday drama|monday[- ]tuesday drama|wednesday[- ]thursday drama|friday[- ]saturday drama|"
+    r"\b(?:tvn|jtbc|sbs|kbs|mbc|ocn|ena|tbs|fuji tv|nhk)\b.*drama)",
+    re.I,
+)
+
+
+def has_cjk(text: str) -> bool:
+    return bool(_CJK_RE.search(str(text or "")))
+
+
+def is_untitled_placeholder(title: str) -> bool:
+    return bool(_UNTITLED_RE.match(str(title or "")))
+
+
+def is_broadcast_slot_label(label: str) -> bool:
+    return bool(label and _BROADCAST_SLOT_RE.search(str(label)))
+
 
 def settings(values):
     opts = dict(DEFAULTS)
@@ -62,43 +87,91 @@ def card(kind, data, today):
         return None
     day = data.get("first_air_date" if tv else "release_date")
     day = day if valid_day(day) else ""
+    # Treat "Untitled ..." placeholders as undated so they stay in background watch rather than polluting the wall.
+    if is_untitled_placeholder(title):
+        day = ""
     return {
         "item_key": f"tv:{tid}:s1" if tv else f"movie:{tid}", "media_type": kind,
         "tmdb_id": tid, "season_number": 1 if tv else 0, "title": title,
         "original_title": data.get("original_name" if tv else "original_title") or "",
+        "original_language": str(data.get("original_language") or "").strip().lower(),
         "release_date": day, "year": day[:4], "poster_path": str(data.get("poster_path") or "").strip(),
         "bucket": ("upcoming" if day > today.isoformat() else "released") if day else "tbd",
-        "vote_average": float(data.get("vote_average") or 0), "vote_count": int(data.get("vote_count") or 0),
+        "vote_average": round(float(data.get("vote_average") or 0), 1), "vote_count": int(data.get("vote_count") or 0),
         "popularity": float(data.get("popularity") or 0), "overview": (data.get("overview") or "")[:600],
         "source_library": classify(kind, data),
     }
 
 
-def premieres(pool, excluded, today, days, cap):
-    start, end = (today - timedelta(days=14)).isoformat(), (today + timedelta(days=days)).isoformat()
-    accepted, counts = {}, {}
+def premieres(pool, excluded, today, days, cap, recent_cap=None):
+    """
+    Build dated premieres per library with separate quotas for upcoming (future) vs recent (last 14d):
+    - Upcoming future releases get full `cap` quota per library and NEVER require vote_count >= 1.
+    - Recent released titles (today - 14d .. today) get a separate smaller `recent_cap` quota and require vote_count >= 1
+      so newly aired low-engagement shorts cannot crowd out upcoming major releases.
+    """
+    today_str = today.isoformat()
+    start = (today - timedelta(days=14)).isoformat()
+    end = (today + timedelta(days=days)).isoformat()
+    rec_limit = max(4, cap // 3) if recent_cap is None else max(0, int(recent_cap))
+
+    accepted = {}
+    up_counts, rec_counts = {}, {}
     for kind, data in sorted(pool, key=lambda entry: -float(entry[1].get("popularity") or 0)):
         it = card(kind, data, today)
-        if not it or not it["poster_path"] or not start <= it["release_date"] <= end:
+        if not it or not it["poster_path"] or not it["release_date"] or not start <= it["release_date"] <= end:
             continue
         key, lib = (kind, it["tmdb_id"]), it["source_library"]
-        if key in excluded or key in accepted or counts.get(lib, 0) >= cap:
+        if key in excluded or key in accepted:
             continue
+
+        is_future = it["release_date"] > today_str
+        if is_future:
+            if up_counts.get(lib, 0) >= cap:
+                continue
+            # Filter ultra-obscure non-main-language future entries without Chinese title when popularity is tiny
+            lang = it.get("original_language") or ""
+            pop = float(it.get("popularity") or 0)
+            if not has_cjk(it["title"]) and lang and lang not in _MAIN_LANGS and pop < 5.0:
+                continue
+            up_counts[lib] = up_counts.get(lib, 0) + 1
+        else:
+            if rec_counts.get(lib, 0) >= rec_limit:
+                continue
+            if int(it.get("vote_count") or 0) < 1:
+                continue
+            rec_counts[lib] = rec_counts.get(lib, 0) + 1
+
+        it.pop("original_language", None)
         it.update(rel_type="premiere", relation_label="新片定档", source_titles="TMDB 新片定档")
         accepted[key] = it
-        counts[lib] = counts.get(lib, 0) + 1
     return list(accepted.values())
 
 
-WIKI = """SELECT DISTINCT ?id ?group ?movie ?tv WHERE {
+WIKI_SPINOFF = """SELECT DISTINCT ?id ?group ?movie ?tv WHERE {
  hint:Query hint:optimizer "None" .
  VALUES ?id { %s }
  ?s wdt:%s ?id .
- %s
+ ?s (wdt:P4969|^wdt:P144) ?t .
  FILTER(?s != ?t)
  OPTIONAL { ?t wdt:P4947 ?movie }
  OPTIONAL { ?t wdt:P4983 ?tv }
  FILTER(BOUND(?movie) || BOUND(?tv))
+}"""
+
+WIKI_UNIVERSE = """SELECT DISTINCT ?id ?group ?glabelZh ?glabelEn ?movie ?tv WHERE {
+ hint:Query hint:optimizer "None" .
+ VALUES ?id { %s }
+ ?s wdt:%s ?id .
+ ?s wdt:P179 ?group . ?t wdt:P179 ?group .
+ FILTER(?s != ?t)
+ FILTER NOT EXISTS { ?group wdt:P31/wdt:P279* wd:Q2155186 }
+ FILTER NOT EXISTS { ?group wdt:P31/wdt:P279* wd:Q1191252 }
+ OPTIONAL { ?t wdt:P4947 ?movie }
+ OPTIONAL { ?t wdt:P4983 ?tv }
+ FILTER(BOUND(?movie) || BOUND(?tv))
+ OPTIONAL { ?group rdfs:label ?glabelZh . FILTER(LANG(?glabelZh) = "zh") }
+ OPTIONAL { ?group rdfs:label ?glabelEn . FILTER(LANG(?glabelEn) = "en") }
 }"""
 
 
@@ -116,24 +189,39 @@ def wiki_batches(pending, universe):
 def wiki_query(kind, ids, relation):
     if not 50 <= len(set(ids)) <= 80:
         raise ValueError("Wikidata expects a batch of library IDs")
-    clause = ("?s wdt:P179 ?group . ?t wdt:P179 ?group ." if relation == "universe"
-              else "?s (wdt:P4969|^wdt:P144) ?t .")
-    return WIKI % (" ".join(f'"{int(n)}"' for n in ids),
-                   "P4947" if kind == "movie" else "P4983", clause)
+    vals = " ".join(f'"{int(n)}"' for n in ids)
+    prop = "P4947" if kind == "movie" else "P4983"
+    tmpl = WIKI_UNIVERSE if relation == "universe" else WIKI_SPINOFF
+    return tmpl % (vals, prop)
 
 
 def parse_wiki(payload, ids):
     result = {n: [] for n in ids}
+    seen = {n: set() for n in ids}
     for row in payload["results"]["bindings"]:
         source = row["id"]["value"]
         if not source.isdigit() or int(source) not in result:
             continue
+        src_id = int(source)
         group = row.get("group", {}).get("value", "").split("/")[-1]
+        group_clean = group if re.fullmatch(r"Q\d+", group) else ""
+        glabel_zh = str((row.get("glabelZh") or {}).get("value") or "").strip()
+        glabel_en = str((row.get("glabelEn") or {}).get("value") or "").strip()
+        gname = glabel_zh or glabel_en
+        if is_broadcast_slot_label(glabel_zh) or is_broadcast_slot_label(glabel_en):
+            continue
         for kind in ("movie", "tv"):
             target = row.get(kind, {}).get("value", "")
             if target.isdigit() and int(target) > 0:
-                result[int(source)].append({"kind": kind, "id": int(target),
-                                            "group": group if re.fullmatch(r"Q\d+", group) else ""})
+                tid = int(target)
+                dedup_key = (kind, tid, group_clean)
+                if dedup_key in seen[src_id]:
+                    continue
+                seen[src_id].add(dedup_key)
+                edge = {"kind": kind, "id": tid, "group": group_clean}
+                if gname:
+                    edge["group_name"] = gname
+                result[src_id].append(edge)
     return result
 
 
@@ -191,7 +279,6 @@ def anime_match(edge, kind, hits):
     return next(iter(good)) if len(good) == 1 else None
 
 
-
 def identity(it):
     return it["media_type"], int(it["tmdb_id"])
 
@@ -203,8 +290,10 @@ class Extensions:
         self.log, self.progress, self.stopped, self.today = log, progress, stopped, today
         self.now = time.time()
         self.failed = set()
-        self.detail_budget = 80
-        self.match_budget = 32
+        self.detail_budget = 120
+        self.match_budget = 36
+        self._cov_cached = 0
+        self._cov_total = 0
 
     def warn(self, source, exc):
         if source not in self.failed:
@@ -216,30 +305,40 @@ class Extensions:
     @staticmethod
     def request(method, url, **params):
         from app.runtime.settings import get_runtime_setting
-        res = requests.request(method, url, proxies=get_runtime_setting("PROXY") or None,
-                               headers={"User-Agent": "MoviePilot-SequelCalendar/1.4 (https://github.com/distress1023/MoviePilot-Plugins)"},
-                               timeout=(5, 16), **params)
-        res.raise_for_status()
-        data = res.json()
-        if data.get("errors"):
-            raise ValueError("incomplete result")
-        return data
+        headers = {"User-Agent": "MoviePilot-SequelCalendar/1.4 (https://github.com/distress1023/MoviePilot-Plugins)"}
+        proxies = get_runtime_setting("PROXY") or None
+        for attempt in range(2):
+            res = requests.request(method, url, proxies=proxies, headers=headers, timeout=(5, 16), **params)
+            if res.status_code == 429 and attempt == 0:
+                try:
+                    wait_s = min(15.0, max(2.0, float(res.headers.get("Retry-After") or 8)))
+                except (TypeError, ValueError):
+                    wait_s = 8.0
+                time.sleep(wait_s)
+                continue
+            res.raise_for_status()
+            data = res.json()
+            if data.get("errors"):
+                raise ValueError("incomplete result")
+            return data
+        raise RuntimeError("rate limited")
 
     def graph(self, source, kind, seeds, all_ids, cache):
-        prefix = f"{source}:{kind}:"
+        # Bump universe cache prefix to v2 so legacy broadcast-slot polluted P179 entries auto-refresh cleanly.
+        prefix = f"universe_v2:{kind}:" if source == "universe" else f"{source}:{kind}:"
         key = lambda tid: prefix + str(tid)
         checked = lambda tid: cache.get(key(tid), (0, []))[0]
         pending = sorted((n for n in seeds if self.now - checked(n) >= 30 * DAY), key=checked)
         anime = source == "anime"
         name = "AniList" if anime else "Wikidata"
         if pending and name not in self.failed:
-            # A slow SPARQL batch must not block all remaining IDs on the next scan.
             cursor_key = "cursor:" + prefix
             cursor = int(self.store.get_meta(cursor_key, "0"))
             if cursor in pending:
                 offset = pending.index(cursor)
                 pending = pending[offset:] + pending[:offset]
-            batches = ([pending[i:i+4] for i in range(0, min(len(pending), 24), 4)] if anime
+            # 3 aliased AniList lookups per batch with 6.5s pacing keeps well below 30 req/min
+            batches = ([pending[i:i+3] for i in range(0, min(len(pending), 24), 3)] if anime
                        else wiki_batches(pending[:420], all_ids))
             try:
                 for ids in batches:
@@ -247,8 +346,6 @@ class Extensions:
                         return
                     if anime:
                         delay = getattr(self, "next_anime", 0) - time.monotonic()
-                        # Four aliased lookups may use four quota units. Keep the
-                        # combined movie/TV rate below 30 per minute and allow stop.
                         while delay > 0:
                             if self.stopped():
                                 return
@@ -256,7 +353,7 @@ class Extensions:
                             delay = self.next_anime - time.monotonic()
                         payload = self.request("POST", "https://graphql.anilist.co",
                                                json=anime_query([seeds[n] for n in ids]))
-                        self.next_anime = time.monotonic() + 8.2
+                        self.next_anime = time.monotonic() + 6.5
                         rows = {n: anime_edges(seeds[n], payload["data"][f"a{i}"]["media"])
                                 for i, n in enumerate(ids)}
                     else:
@@ -271,12 +368,18 @@ class Extensions:
                     self.progress(LABELS[source], len(seeds) - len(pending), len(seeds))
             except Exception as exc:
                 if pending:
-                    self.store.set_meta(cursor_key, str(pending[(4 if anime else 70) % len(pending)]))
+                    self.store.set_meta(cursor_key, str(pending[(3 if anime else 70) % len(pending)]))
                 self.warn(name, exc)
             suffix = "，余项分批续查" if pending else ""
             self.log(f"{LABELS[source]} {kind} 关系缓存 {len(seeds)-len(pending)}/{len(seeds)}{suffix}")
+
+        self._cov_total += len(seeds)
+        self._cov_cached += max(0, len(seeds) - len(pending))
+
         for n, seed in seeds.items():
             for edge in cache.get(key(n), (0, []))[1]:
+                if source == "universe" and is_broadcast_slot_label(edge.get("group_name") or ""):
+                    continue
                 yield source, seed, edge
 
     def resolve(self, edge, cache):
@@ -310,7 +413,6 @@ class Extensions:
         def stamp(pair):
             return cache.get("%s:%s" % pair, (0, None))[0]
 
-        # Split a cold-start budget fairly among anime, direct spin-offs and universes.
         groups = [[p for p in targets if targets[p][0] == src] for src in ("anime", "spinoff", "universe")]
         order = [p for group in zip_longest(*groups) for p in group if p]
         pending = []
@@ -318,7 +420,6 @@ class Extensions:
             ts, prior = cache.get("%s:%s" % pair, (0, None))
             if prior and self.now - ts >= DAY and (not prior["release_date"] or not prior["poster_path"]):
                 pending.append(pair)
-        # Reserve a share of each scan for previously undated works.
         priority = set(sorted(pending, key=stamp)[:self.detail_budget // 3])
         misses = 0
         for pair in sorted(order, key=lambda p: (p not in priority, stamp(p))):
@@ -337,7 +438,6 @@ class Extensions:
                 try:
                     data = self.tmdb.get_info(MediaType.TV if kind == "tv" else MediaType.MOVIE, tid)
                     if not data or int(data.get("id") or 0) != tid:
-                        # Deleted or merged TMDB IDs are not a reason to stop the whole queue.
                         misses += 1
                         self.store.cache_put("enrichment_cache", {retry_key: True})
                         if misses >= 3:
@@ -357,16 +457,38 @@ class Extensions:
             if not it:
                 continue
             it = dict(it)
-            if it["release_date"]:
+            if is_untitled_placeholder(it.get("title") or ""):
+                it["release_date"] = ""
+                it["bucket"] = "tbd"
+            elif it["release_date"]:
                 it["bucket"] = "upcoming" if it["release_date"] > self.today.isoformat() else "released"
+            # Filter obscure foreign-language remakes from P144 (already released, 0 votes, no CJK title, non-main lang)
+            orig_lang = str(it.pop("original_language", "") or "").lower()
+            title_str = str(it.get("title") or "")
+            non_main_lang = (bool(orig_lang) and orig_lang not in _MAIN_LANGS) or (not orig_lang and bool(re.search(r"[\u00c0-\u024f]", title_str)))
+            if (
+                source == "spinoff"
+                and it["bucket"] == "released"
+                and int(it.get("vote_count") or 0) == 0
+                and not has_cjk(title_str)
+                and non_main_lang
+            ):
+                continue
+
+            it["vote_average"] = round(float(it.get("vote_average") or 0), 1)
             group = edge.get("group")
+            group_name = str(edge.get("group_name") or "").strip()
             family = ("wd:" + group if source == "universe" and group else
                       group or seed["family"])
+            fam_label = group_name if (source == "universe" and group_name) else seed["title"]
             label = "同宇宙" if source == "universe" else ("衍生剧" if kind == "tv" else "衍生电影")
             if source == "anime":
                 label = {"MOVIE": "动画剧场版", "OVA": "OVA", "SPECIAL": "动画番外"}.get(edge["format"], "关联动画")
-            it.update(rel_type=source, family_key=family, family_name=seed["title"],
-                      relation_label=label, source_titles=f"源自《{seed['title']}》")
+            src_txt = f"源自《{seed['title']}》"
+            if source == "universe" and group_name and group_name != seed["title"]:
+                src_txt = f"源自《{seed['title']}》· {group_name}"
+            it.update(rel_type=source, family_key=family, family_name=fam_label,
+                      relation_label=label, source_titles=src_txt)
             yield it
 
     def related(self, movies, shows, owned, excluded, live):
@@ -374,6 +496,9 @@ class Extensions:
         cache = self.store.cache_rows("enrichment_cache")
         movie_map = self.store.get_movie_cache_map()
         targets = {}
+        self._cov_cached = 0
+        self._cov_total = 0
+
         for source in ("spinoff", "anime", "universe"):
             if not self.opts[source]:
                 continue
@@ -399,57 +524,91 @@ class Extensions:
                     pair = self.resolve(edge, cache)
                     if pair and pair not in excluded:
                         targets.setdefault(pair, (src, seed, edge))
-        # Reserve unresolved details too so Discover cannot claim a known relation.
         excluded.update(targets)
         rows = list(self.hydrate(targets, cache))
         if self.stopped():
             return []
         new, _ = self.store.sync_sequel_items(rows, live, origin="related", preserve_flags=True,
                                                prune_missing=not self.failed)
-        self.log(f"衍生图谱落盘 {len(rows)} 条，候选 {len(targets)} 条，未补齐的详情下轮继续")
+
+        cov_pct = int(round(self._cov_cached * 100 / self._cov_total)) if self._cov_total > 0 else 100
+        pending_details = max(0, len(targets) - len(rows))
+        coverage = {
+            "cached": self._cov_cached,
+            "total": self._cov_total,
+            "percent": min(100, cov_pct),
+            "candidates": len(targets),
+            "hydrated": len(rows),
+            "pending_details": pending_details,
+            "complete": (self._cov_cached >= self._cov_total) and (pending_details == 0),
+        }
+        self.store.set_meta_json("graph_coverage", coverage)
+        self.log(
+            f"衍生图谱落盘 {len(rows)} 条，候选 {len(targets)} 条（图谱索引 {self._cov_cached}/{self._cov_total} · {coverage['percent']}%）"
+        )
         return new
 
     def discover(self, excluded, live):
         cache = self.store.cache_rows("premiere_cache")
         pool = []
         days = self.opts["future_days"]
-        start, end = self.today - timedelta(days=14), self.today + timedelta(days=days)
+        tomorrow = self.today + timedelta(days=1)
+        future_end = self.today + timedelta(days=days)
+        recent_start = self.today - timedelta(days=14)
+        windows = [
+            ("upcoming", tomorrow, future_end, {}),
+            ("recent", recent_start, self.today, {"vote_count.gte": 1}),
+        ]
+
         for kind in ("movie", "tv"):
             api = self.tmdb.discover_movies if kind == "movie" else self.tmdb.discover_tvs
             field = "primary_release_date" if kind == "movie" else "first_air_date"
             queries = [{}, {"with_genres": "16"}, {"with_original_language": "zh"}]
             if kind == "tv":
                 queries += [{"with_original_language": lang} for lang in ("ja", "ko")]
-            for query in queries:
-                pages = min(5, 1 + self.opts["per_library"] // 20)
-                for page in range(1, pages+1):
-                    if self.stopped():
-                        return
-                    key = f"{kind}:{days}:{query}:{page}"
-                    stamp, hits = cache.get(key, (0, []))
-                    if date.fromtimestamp(stamp) != self.today and "TMDB Discover" not in self.failed:
-                        try:
-                            result = api({**query, "page": page, "sort_by": "popularity.desc",
-                                          "include_adult": "false", "without_genres": "10763,10764,10766,10767",
-                                          field+".gte": start.isoformat(), field+".lte": end.isoformat()})
-                            if result is None or (not result and (hits or (page == 1 and not query))):
-                                raise ConnectionError()
-                            hits = [{k: v for k, v in row.items() if k in {
-                                "id", "title", "name", "original_title", "original_name", "overview", "poster_path",
-                                "genre_ids", "original_language", "origin_country", "first_air_date", "release_date",
-                                "vote_average", "vote_count", "popularity", "adult"}} for row in result]
-                            self.store.cache_put("premiere_cache", {key: hits})
-                        except Exception as exc:
-                            self.warn("TMDB Discover", exc)
-                    pool.extend((kind, row) for row in hits)
-                    if len(hits) < 20:
-                        break
+            for wname, wstart, wend, extra in windows:
+                pages = (min(4, 1 + self.opts["per_library"] // 20) if wname == "upcoming" else 1)
+                for query in queries:
+                    for page in range(1, pages + 1):
+                        if self.stopped():
+                            return
+                        key = f"v2:{wname}:{kind}:{days}:{query}:{page}"
+                        stamp, hits = cache.get(key, (0, []))
+                        if date.fromtimestamp(stamp) != self.today and "TMDB Discover" not in self.failed:
+                            try:
+                                req_params = {
+                                    **query,
+                                    **extra,
+                                    "page": page,
+                                    "sort_by": "popularity.desc",
+                                    "include_adult": "false",
+                                    "without_genres": "10763,10764,10766,10767",
+                                    field + ".gte": wstart.isoformat(),
+                                    field + ".lte": wend.isoformat(),
+                                }
+                                result = api(req_params)
+                                if result is None or (not result and (hits or (page == 1 and not query and wname == "upcoming"))):
+                                    raise ConnectionError()
+                                hits = [{k: v for k, v in row.items() if k in {
+                                    "id", "title", "name", "original_title", "original_name", "overview", "poster_path",
+                                    "genre_ids", "original_language", "origin_country", "first_air_date", "release_date",
+                                    "vote_average", "vote_count", "popularity", "adult"}} for row in result]
+                                self.store.cache_put("premiere_cache", {key: hits})
+                            except Exception as exc:
+                                self.warn("TMDB Discover", exc)
+                        pool.extend((kind, row) for row in hits)
+                        if len(hits) < 20:
+                            break
         rows = premieres(pool, excluded, self.today, days, self.opts["per_library"])
         if self.stopped():
             return
         self.store.sync_sequel_items(rows, live, origin="premiere", preserve_flags=True,
                                      prune_missing="TMDB Discover" not in self.failed)
-        self.log(f"新片定档落盘 {len(rows)} 条，七库去重，时间范围 {start} 至 {end}")
+        up_cnt = sum(1 for r in rows if r["bucket"] == "upcoming")
+        rec_cnt = len(rows) - up_cnt
+        self.log(
+            f"新片定档落盘 {len(rows)} 条（未来定档 {up_cnt} + 近期热播 {rec_cnt}），七库去重，时间范围 {recent_start} 至 {future_end}"
+        )
 
     def run(self, movies, shows, owned, live):
         self.store.remove_owned_extras(owned)
@@ -464,7 +623,6 @@ class Extensions:
                 self.log(f"开始{stage}阶段")
                 self.progress(stage, 0, 1)
                 if stage == "衍生图谱":
-                    # Existing relations must still be hydrated and rechecked.
                     excluded = set(owned) | {identity(it) for it in self.store.snapshot()["items"] if it["origin"] == "sequel"}
                     alerts = self.related(movies, shows, owned, excluded, live)
                 else:

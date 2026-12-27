@@ -38,7 +38,7 @@ class SequelCalendar(_PluginBase):
     plugin_name = "续集日历"
     plugin_desc = "追踪 Emby 正统续集、动画关联与衍生宇宙，按月精选新片定档。只有手动点击订阅才会创建订阅。"
     plugin_icon = "mdi-calendar-star"
-    plugin_version = "1.4.0"
+    plugin_version = "1.4.1"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "sequelcalendar_"
@@ -428,7 +428,8 @@ class SequelCalendar(_PluginBase):
                          and options.get(r["rel_type"], True)]
         libs = list(dict.fromkeys([*DEFAULT_TRACKED_LIBRARIES, *self._libraries]))
         data.update(version=self.plugin_version, tracked_libraries=libs, options=options,
-                    progress=dict(self._progress), syncing=syncing)
+                    progress=dict(self._progress), syncing=syncing,
+                    graph_coverage=store.get_meta_json("graph_coverage", None))
         return {"success": True, "data": data}
 
     def get_detail_api(self, key: str = Query(...)) -> Dict[str, Any]:

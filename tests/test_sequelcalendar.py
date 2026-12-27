@@ -247,7 +247,7 @@ class TestCalendarPerformance(unittest.TestCase):
         self.assertNotIn("poster_url", data["items"][0])
         self.assertEqual(self.plugin.get_detail_api("movie:1")["data"]["overview"], "单独读取简介")
         self.assertFalse(self.plugin.get_detail_api("missing")["success"])
-        self.assertEqual(data["version"], "1.4.0")
+        self.assertEqual(data["version"], "1.4.1")
 
     def test_progress_lightweight_and_single_reader_per_request(self):
         with patch.object(self.store, "_connect", wraps=self.store._connect) as connect:
@@ -464,15 +464,15 @@ class TestCalendarPerformance(unittest.TestCase):
                 self.assertEqual(chain.return_value.add.call_args.kwargs["media_id"], str(n))
 
     def test_partial_failure_cache_ttl_and_seven_library_dedup(self):
-        from datetime import date
+        from datetime import date, timedelta
         from sequelcalendar.feeds import Extensions
         tmdb = MagicMock()
         log = MagicMock()
         def make():
             return Extensions(self.store, tmdb, {"universe": False}, log, MagicMock(), lambda: False, date.today())
-        movie = dict(id=8, title="新作", release_date=date.today().isoformat(), poster_path="/x")
+        movie = dict(id=8, title="新作", release_date=(date.today() + timedelta(days=5)).isoformat(), poster_path="/x", popularity=10)
         tmdb.discover_movies.return_value = [movie, dict(movie, id=1), dict(movie, id=51), dict(movie, id=190)]
-        tmdb.discover_tvs.return_value = [dict(movie, id=51, name="同号剧", first_air_date=date.today().isoformat())]
+        tmdb.discover_tvs.return_value = [dict(movie, id=51, name="同号剧", first_air_date=(date.today() + timedelta(days=5)).isoformat())]
         tmdb.get_info.return_value = dict(movie, id=190)
         movies = [dict(title=f"源 {n}", tmdb_id=n, library="华语电影") for n in range(50, 105)]
         shows = [dict(title="动画", tmdb_id=7, library="动画剧集", year=2024)]
@@ -489,7 +489,7 @@ class TestCalendarPerformance(unittest.TestCase):
             self.assertEqual(self.store.get_item("tv:51:s1")["origin"], "premiere")
             self.assertEqual(self.store.get_item("movie:190")["origin"], "related")
             self.assertEqual(self.store.get_item("movie:8")["origin"], "premiere")
-            self.assertNotIn("vote_count.gte", tmdb.discover_movies.call_args.args[0])
+            self.assertTrue(any("vote_count.gte" not in c.args[0] for c in tmdb.discover_movies.call_args_list))
             tmdb.discover_movies.reset_mock()
             make().run(movies, shows, owned | {("movie", 8)}, {})
             self.assertIsNone(self.store.get_item("movie:8"))
@@ -522,21 +522,77 @@ class TestCalendarPerformance(unittest.TestCase):
         self.assertEqual(self.store.missing_vote_families(), {"collection:10"})
 
     def test_daily_premiere_cache_and_future_window(self):
-        from datetime import date
+        from datetime import date, timedelta
         from sequelcalendar.feeds import Extensions, settings
         self.assertEqual(settings({})["future_days"], 90)
         self.assertEqual(settings({"future_days": 555})["future_days"], 365)
         tmdb = MagicMock()
-        item = dict(id=300, title="新作", name="新作", release_date=date.today().isoformat(),
-                    first_air_date=date.today().isoformat(), poster_path="/p")
+        fut = (date.today() + timedelta(days=10)).isoformat()
+        item = dict(id=300, title="新作", name="新作", release_date=fut,
+                    first_air_date=fut, poster_path="/p", popularity=10)
         tmdb.discover_movies.return_value = tmdb.discover_tvs.return_value = [item]
         for ignored in range(2):
             ext = Extensions(self.store, tmdb, {}, MagicMock(), MagicMock(), lambda: False, date.today())
             ext.discover(set(), {})
-        self.assertEqual(tmdb.discover_movies.call_count, 3)
-        self.assertEqual(tmdb.discover_tvs.call_count, 5)
+        self.assertEqual(tmdb.discover_movies.call_count, 6)
+        self.assertEqual(tmdb.discover_tvs.call_count, 10)
         self.assertEqual(self.store.get_item("tv:300:s1")["season_number"], 1)
 
+
+    def test_v141_broadcast_slot_filter_real_family_name_and_split_premiere_quota(self):
+        from datetime import date
+        from sequelcalendar.feeds import Extensions, card, parse_wiki, premieres, wiki_query
+
+        # 1. Wikidata universe query filters broadcast slots (Q2155186) and fetches labels
+        q = wiki_query("tv", list(range(1, 55)), "universe")
+        self.assertIn("wd:Q2155186", q)
+        self.assertIn("?glabelZh", q)
+        parsed = parse_wiki({
+            "results": {
+                "bindings": [
+                    {
+                        "id": {"value": "10"},
+                        "group": {"value": "http://www.wikidata.org/entity/Q30020017"},
+                        "glabelZh": {"value": "TvN週末連續劇"},
+                        "glabelEn": {"value": "tvN Saturday-Sunday Drama"},
+                        "tv": {"value": "261980"},
+                    },
+                    {
+                        "id": {"value": "10"},
+                        "group": {"value": "http://www.wikidata.org/entity/Q642878"},
+                        "glabelZh": {"value": "漫威电影宇宙"},
+                        "glabelEn": {"value": "Marvel Cinematic Universe"},
+                        "movie": {"value": "524434"},
+                    },
+                ]
+            }
+        }, [10])
+        self.assertEqual(len(parsed[10]), 1)
+        self.assertEqual(parsed[10][0]["id"], 524434)
+        self.assertEqual(parsed[10][0]["group_name"], "漫威电影宇宙")
+
+        # 2. Untitled placeholder turns undated & vote_average rounds to 1 decimal
+        u_card = card("movie", {"id": 999, "title": "Untitled X-Men Film", "release_date": "2028-05-04", "poster_path": "/p.jpg", "vote_average": 7.782}, date(2027, 1, 1))
+        self.assertEqual(u_card["release_date"], "")
+        self.assertEqual(u_card["bucket"], "tbd")
+        self.assertEqual(u_card["vote_average"], 7.8)
+
+        # 3. Premieres separate upcoming vs recent quotas: high-pop recent releases cannot crowd out upcoming future hits,
+        # and recent 0-vote shorts are filtered while future 0-vote releases are preserved.
+        today = date(2027, 1, 10)
+        pool = [
+            ("movie", {"id": 1, "title": "近期热片1", "release_date": "2027-01-05", "popularity": 900, "vote_count": 50, "poster_path": "/a.jpg", "original_language": "en"}),
+            ("movie", {"id": 2, "title": "近期热片2", "release_date": "2027-01-06", "popularity": 800, "vote_count": 20, "poster_path": "/b.jpg", "original_language": "en"}),
+            ("movie", {"id": 3, "title": "近期0票短片", "release_date": "2027-01-08", "popularity": 700, "vote_count": 0, "poster_path": "/c.jpg", "original_language": "en"}),
+            ("movie", {"id": 4, "title": "未来大片", "release_date": "2027-02-20", "popularity": 12, "vote_count": 0, "poster_path": "/d.jpg", "original_language": "en"}),
+            ("movie", {"id": 5, "title": "Untitled Future", "release_date": "2027-02-22", "popularity": 99, "vote_count": 0, "poster_path": "/e.jpg", "original_language": "en"}),
+        ]
+        rows = premieres(pool, set(), today, 90, cap=1, recent_cap=1)
+        ids = {r["tmdb_id"] for r in rows}
+        self.assertIn(4, ids)       # future 0-vote hit preserved even when cap=1 and recent has higher pop!
+        self.assertIn(1, ids)       # top voted recent hit kept
+        self.assertNotIn(3, ids)    # recent 0-vote short blocked
+        self.assertNotIn(5, ids)    # Untitled placeholder blocked
 
 if __name__ == "__main__":
     unittest.main()
