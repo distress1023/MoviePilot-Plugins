@@ -1,6 +1,7 @@
 """MoviePilot v3 Plugin: SequelCalendar (续集日历) — Vue 3 Federation Poster Calendar with manual click-to-subscribe and live run logs."""
 from __future__ import annotations
 
+import math
 import threading
 import time
 import urllib.parse
@@ -38,7 +39,7 @@ class SequelCalendar(_PluginBase):
     plugin_name = "续集日历"
     plugin_desc = "追踪 Emby 正统续集、动画关联与衍生宇宙，按月精选新片定档。只有手动点击订阅才会创建订阅。"
     plugin_icon = "mdi-calendar-star"
-    plugin_version = "1.4.4"
+    plugin_version = "1.5.0"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "sequelcalendar_"
@@ -60,11 +61,11 @@ class SequelCalendar(_PluginBase):
         self._emby_server: str = ""
         self._store: Optional[SequelStore] = None
         self._scan_lock = threading.Lock()
+        self._lifecycle = threading.RLock()
         self._sub_lock = threading.Lock()
         self._lib_lock = threading.Lock()
         self._library_cache = (None, 0.0, [])
         self._stop_event = threading.Event()
-        self._scan_thread: Optional[threading.Thread] = None
         self._progress: Dict[str, Any] = {"running": False}
         self._last_sub_sync_ts: float = 0.0
 
@@ -101,7 +102,6 @@ class SequelCalendar(_PluginBase):
             )
 
     def init_plugin(self, config: Optional[dict] = None) -> None:
-        self._stop_event.clear()
         self._ensure_store()
         if config is None:
             config = {}
@@ -144,7 +144,8 @@ class SequelCalendar(_PluginBase):
         return self._enabled
 
     def stop_service(self) -> None:
-        self._stop_event.set()
+        with self._lifecycle:
+            self._stop_event.set()
 
     def get_service(self) -> List[Dict[str, Any]]:
         if not self._enabled or not self._cron:
@@ -335,34 +336,47 @@ class SequelCalendar(_PluginBase):
     def set_config_api(self, payload: dict = Body(default={})) -> Dict[str, Any]:
         if not isinstance(payload, dict):
             return {"success": False, "message": "配置参数无效"}
+        with self._lifecycle:
+            if self._scan_lock.locked():
+                return {"success": False, "message": "正在扫描，请结束后再保存设置"}
+            return self._save_config(payload)
+
+    def _save_config(self, payload):
         cfg = self._current_config_dict()
-        for k in (
-            "enabled",
-            "notify_new",
-            "only_newer_movies",
-            "only_newer_seasons",
-            "ignore_specials",
-        ):
-            if k in payload:
-                cfg[k] = bool(payload[k])
-        if isinstance(payload.get("libraries"), list) and payload["libraries"]:
-            cfg["libraries"] = [str(x).strip() for x in payload["libraries"] if str(x).strip()]
+        previous = cfg.copy()
+        switches = [k for k, v in cfg.items() if isinstance(v, bool) and k != "run_once"]
+        for k in switches + ["run_now", "force_refresh"]:
+            if k in payload and type(payload[k]) is not bool:
+                return {"success": False, "message": "开关值无效，请刷新设置"}
+        cfg.update({k: payload[k] for k in switches if k in payload})
+        limits = {"future_days": (1, 365), "movie_past_days": (14, 365), "tv_past_days": (14, 365),
+                  "per_library": (1, 100), "min_vote": (0, 10), "max_workers": (1, 8)}
+        for k, (lo, hi) in limits.items():
+            if k not in payload:
+                continue
+            try:
+                value = float(payload[k])
+                if (isinstance(payload[k], bool) or not math.isfinite(value) or not lo <= value <= hi
+                        or (k != "min_vote" and not value.is_integer())):
+                    raise ValueError
+                cfg[k] = value if k == "min_vote" else int(value)
+            except (TypeError, ValueError, OverflowError):
+                return {"success": False, "message": f"请检查输入范围（{lo}–{hi}）"}
+        if "libraries" in payload:
+            libs = payload["libraries"]
+            if not isinstance(libs, list) or not libs or not all(isinstance(x, str) and x.strip() for x in libs):
+                return {"success": False, "message": "至少选择一个有效的媒体库"}
+            cfg["libraries"] = list(dict.fromkeys(x.strip() for x in libs))
         if "cron" in payload:
-            cfg["cron"] = str(payload.get("cron") or "30 4 * * *").strip()
-        if "min_vote" in payload:
             try:
-                cfg["min_vote"] = max(0.0, min(10.0, float(payload.get("min_vote") or 0)))
-            except (TypeError, ValueError):
-                pass
-        if "max_workers" in payload:
-            try:
-                cfg["max_workers"] = max(1, min(8, int(payload.get("max_workers") or 4)))
-            except (TypeError, ValueError):
-                pass
+                cfg["cron"] = str(payload["cron"]).strip()
+                CronTrigger.from_crontab(cfg["cron"])
+            except (ValueError, TypeError):
+                return {"success": False, "message": "请填写有效的五段式 Cron 表达式"}
         if "emby_server" in payload:
             cfg["emby_server"] = str(payload.get("emby_server") or "").strip()
 
-        cfg.update(settings({**cfg, **payload}))
+        cfg.update(settings(cfg))
         run_now = bool(payload.get("run_now", False))
         force_refresh = bool(payload.get("force_refresh", False))
         self.update_config(cfg)
@@ -370,9 +384,11 @@ class SequelCalendar(_PluginBase):
         self._log(
             f"配置已保存（监控 {len(self._libraries)} 个 Emby 栏目，电影仅追续集={'开' if self._only_newer_movies else '关'}，剧集仅追新季={'开' if self._only_newer_seasons else '关'}）"
         )
-        if run_now:
-            self.start_scan_async(force_refresh_tmdb=force_refresh)
-        return {"success": True, "message": "配置已保存", "data": self._current_config_dict()}
+        scan_rules = ("only_newer_movies", "only_newer_seasons", "ignore_specials", "min_vote", "libraries",
+                      "movie_past_days", "tv_past_days", "future_days", "per_library")
+        changed = any(previous.get(k) != cfg.get(k) for k in scan_rules)
+        started = (run_now or (changed and self._enabled)) and self.start_scan_async(force_refresh_tmdb=force_refresh)
+        return {"success": True, "started": started, "message": "配置已保存，正在刷新日历" if started else "配置已保存", "data": self._current_config_dict()}
 
     # ------------------------------------------------------------------
     # Data & Action APIs
@@ -384,7 +400,7 @@ class SequelCalendar(_PluginBase):
                 return None
             return build_active_subscribe_map(subs)
         except Exception as exc:
-            logger.debug(f"[SequelCalendar] 读取 MP 订阅列表失败: {exc}")
+            logger.debug(f"[SequelCalendar] 读取 MP 订阅列表失败: {type(exc).__name__}")
             return None
 
     def _sync_flags(self):
@@ -428,8 +444,7 @@ class SequelCalendar(_PluginBase):
                          and options.get(r["rel_type"], True)]
         libs = list(dict.fromkeys([*DEFAULT_TRACKED_LIBRARIES, *self._libraries]))
         data.update(version=self.plugin_version, tracked_libraries=libs, options=options,
-                    progress=dict(self._progress), syncing=syncing,
-                    graph_coverage=store.get_meta_json("graph_coverage", None))
+                    progress=dict(self._progress), syncing=syncing)
         return {"success": True, "data": data}
 
     def get_detail_api(self, key: str = Query(...)) -> Dict[str, Any]:
@@ -546,6 +561,8 @@ class SequelCalendar(_PluginBase):
         if not item:
             return False, "未找到对应的续集条目，请刷新后再试", None
 
+        if item.get("is_ignored") or (item.get("family_key") and store.is_muted(item["family_key"])):
+            return False, "请先恢复被忽略的作品或系列", None
         is_tv = str(item.get("media_type") or "") == "tv"
         mtype = MediaType.TV if is_tv else MediaType.MOVIE
         season = int(item.get("season_number") or 0) if is_tv else None
@@ -567,7 +584,7 @@ class SequelCalendar(_PluginBase):
             return True, f"{display_name} 已在 MoviePilot 订阅列表中", sid
 
         try:
-            sub_id, err_msg = SubscribeChain().add(
+            sub_id, _ = SubscribeChain().add(
                 title=title,
                 year=year,
                 mtype=mtype,
@@ -579,24 +596,28 @@ class SequelCalendar(_PluginBase):
                 exist_ok=True,
             )
         except Exception as exc:
-            self._log(f"手动订阅 {display_name} 失败：{exc}", level="ERROR")
-            return False, f"订阅 {display_name} 失败：{exc}", None
+            self._log(f"手动订阅 {display_name} 失败：{type(exc).__name__}", level="ERROR")
+            return False, f"订阅 {display_name} 失败，请稍后重试", None
 
         if sub_id:
             store.set_subscribed(item_key, int(sub_id))
             self._last_sub_sync_ts = time.time()
             self._log(f"已手动订阅 {display_name}（订阅 ID: {sub_id}）", level="SUCCESS")
             return True, f"已将 {display_name} 加入 MoviePilot 订阅", int(sub_id)
-        self._log(f"手动订阅 {display_name} 未成功：{err_msg or '未知错误'}", level="WARN")
-        return False, f"添加 {display_name} 订阅失败：{err_msg or '未知错误'}", None
+        self._log(f"手动订阅 {display_name} 未成功：请检查 MoviePilot 订阅设置", level="WARN")
+        return False, f"添加 {display_name} 订阅失败：请检查 MoviePilot 订阅设置", None
 
     def subscribe_api(self, payload: dict = Body(default={})) -> Dict[str, Any]:
-        key = str((payload or {}).get("key") or "").strip()
+        if not isinstance(payload, dict) or not isinstance(payload.get("key"), str) or not payload["key"].strip():
+            return {"success": False, "message": "参数无效，请刷新日历后重试"}
+        key = payload["key"].strip()
         with self._sub_lock:
             ok, msg, sid = self.subscribe_item(key)
         return {"success": ok, "message": msg, "subscribe_id": sid}
 
     def family_api(self, payload: dict = Body(default={})) -> Dict[str, Any]:
+        if not isinstance(payload, dict) or type(payload.get("ignored", False)) is not bool:
+            return {"success": False, "message": "参数无效，请刷新日历后重试"}
         store = self._ensure_store()
         if payload.get("ignored") is False:
             key = str(payload.get("family_key") or "")
@@ -610,18 +631,23 @@ class SequelCalendar(_PluginBase):
         return {"success": True, "message": f"已忽略《{name}》所在系列或宇宙"}
 
     def ignore_api(self, payload: dict = Body(default={})) -> Dict[str, Any]:
+        if not isinstance(payload, dict) or type(payload.get("ignored", False)) is not bool:
+            return {"success": False, "message": "参数无效，请刷新日历后重试"}
         store = self._ensure_store()
         key = str((payload or {}).get("key") or "").strip()
         ignored = bool((payload or {}).get("ignored", True))
         item = store.get_item(key)
         if not item:
             return {"success": False, "message": "未找到目标条目"}
-        store.set_ignored(key, ignored)
+        if not store.set_ignored(key, ignored):
+            return {"success": False, "message": "条目已更新，请刷新日历"}
         name = f"《{item['title']}》" + (f" S{int(item['season_number']):02d}" if item.get("media_type") == "tv" else "")
         self._log(f"{'已忽略' if ignored else '已恢复显示'} {name}")
         return {"success": True, "message": f"{'已忽略' if ignored else '已恢复'} {name}"}
 
     def scan_api(self, payload: dict = Body(default={})) -> Dict[str, Any]:
+        if not isinstance(payload, dict) or type(payload.get("force", False)) is not bool:
+            return {"success": False, "message": "参数无效，请刷新日历后重试"}
         force = bool((payload or {}).get("force", False))
         started = self.start_scan_async(force_refresh_tmdb=force)
         if started:
@@ -629,7 +655,10 @@ class SequelCalendar(_PluginBase):
         return {"success": True, "started": False, "message": "已有扫描任务正在运行中"}
 
     def stop_scan_api(self) -> Dict[str, Any]:
-        self._stop_event.set()
+        with self._lifecycle:
+            if not self._scan_lock.locked():
+                return {"success": False, "message": "当前没有扫描任务"}
+            self._stop_event.set()
         self._log("用户手动请求停止扫描", level="WARN")
         return {"success": True, "message": "已发送停止信号"}
 
@@ -662,26 +691,49 @@ class SequelCalendar(_PluginBase):
     # ------------------------------------------------------------------
     # Scanning Orchestration
     # ------------------------------------------------------------------
+    def _claim_scan(self):
+        # Reserve synchronously, before the worker can be scheduled or stopped.
+        with self._lifecycle:
+            if not self._scan_lock.acquire(blocking=False):
+                return False
+            self._stop_event.clear()
+            self._progress = {"running": True, "stage": "准备扫描", "done": 0, "total": 1}
+            return True
+
     def start_scan_async(self, force_refresh_tmdb: bool = False) -> bool:
-        if self._scan_lock.locked():
+        if not self._claim_scan():
             return False
-        self._stop_event.clear()
-
-        def _worker() -> None:
-            self.run_scan_sync(force_refresh_tmdb=force_refresh_tmdb, send_notify=False)
-
-        t = threading.Thread(target=_worker, name="sequel_calendar_scan", daemon=True)
-        self._scan_thread = t
-        t.start()
+        try:
+            t = threading.Thread(target=self._execute_scan, args=(force_refresh_tmdb, False),
+                                 name="sequel_calendar_scan", daemon=True)
+            t.start()
+        except Exception:
+            self._progress = {"running": False, "error": True}
+            self._scan_lock.release()
+            raise
         return True
 
     def run_scan_sync(self, force_refresh_tmdb: bool = False, send_notify: bool = True) -> Dict[str, Any]:
-        if not self._scan_lock.acquire(blocking=False):
+        if not self._claim_scan():
             return {"skipped": True, "reason": "already_running"}
+        return self._execute_scan(force_refresh_tmdb, send_notify)
 
-        store = self._ensure_store()
-        self._stop_event.clear()
+    def _execute_scan(self, force_refresh_tmdb, send_notify):
+        try:
+            store = self._ensure_store()
+            summary = self._scan_body(store, force_refresh_tmdb, send_notify)
+            self._progress = {"running": False, "aborted": bool(summary.get("aborted")),
+                              "error": bool(summary.get("error"))}
+            store.set_meta_json("scan_progress", self._progress)
+            return summary
+        finally:
+            if self._progress.get("running"):
+                self._progress = {"running": False, "error": True}
+            self._scan_lock.release()
 
+    def _scan_body(self, store, force_refresh_tmdb, send_notify):
+        if self._stop_event.is_set():
+            return {"aborted": True}
         persisted_at = 0.0
 
         def _on_progress(prog: Dict[str, Any]) -> None:
@@ -708,7 +760,11 @@ class SequelCalendar(_PluginBase):
             original_get = reader._get_json
 
             def checked_get(path, params=None):
+                if self._stop_event.is_set():
+                    raise InterruptedError()
                 result = original_get(path, params)
+                if path.startswith("Shows/") and not isinstance((result or {}).get("Items"), list):
+                    raise RuntimeError("Emby 合并季读取不完整")
                 if params and "StartIndex" in params and not isinstance((result or {}).get("Items"), list):
                     raise RuntimeError("Emby 分页读取不完整，保留上次日历")
                 return result
@@ -769,16 +825,12 @@ class SequelCalendar(_PluginBase):
                     )
                     store.mark_notified([it["item_key"] for it in new_items])
                 except Exception as exc:
-                    logger.debug(f"[SequelCalendar] 发送提醒通知失败: {exc}")
+                    logger.debug(f"[SequelCalendar] 发送提醒通知失败: {type(exc).__name__}")
 
             return summary
         except Exception as exc:
+            if self._stop_event.is_set():
+                return {"aborted": True}
             reason = f"扫描过程异常（{type(exc).__name__}），请检查 Emby 与 TMDB 状态"
             self._log(reason, level="ERROR")
             return {"error": reason}
-        finally:
-            self._progress = {"running": False}
-            try:
-                store.set_meta_json("scan_progress", {"running": False})
-            finally:
-                self._scan_lock.release()

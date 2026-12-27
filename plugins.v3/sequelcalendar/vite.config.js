@@ -44,6 +44,29 @@ export default defineConfig({
         }
       },
     },
+    {
+      // MP's federation loader does not await stylesheet links. Install the already
+      // scoped, minified component CSS before setup so even a cold mount has dimensions.
+      name: 'sequel-atomic-styles',
+      enforce: 'post',
+      generateBundle(_, bundle) {
+        const entry = bundle['assets/remoteEntry.js']
+        for (const name of ['Page', 'Config']) {
+          const files = Object.keys(bundle).filter(k => k.startsWith('assets/__federation_expose_' + name + '-'))
+          const chunk = bundle[files.find(k => k.endsWith('.js'))]
+          const css = files.find(k => k.endsWith('.css'))
+          const link = JSON.stringify([css?.split('/').pop()])
+          if (!chunk || !css || !entry?.code.includes(link)) this.error('Missing scoped styles for ' + name)
+          const id = JSON.stringify('sc-style-' + css.split('/').pop())
+          const text = JSON.stringify(String(bundle[css].source))
+          chunk.code = 'if(typeof document!=="undefined"&&!document.getElementById(' + id + ')){' +
+            'const s=document.createElement("style");s.id=' + id + ';s.textContent=' + text +
+            ';document.head.appendChild(s)}\n' + chunk.code
+          entry.code = entry.code.replace(link, '[]')
+          delete bundle[css]
+        }
+      },
+    },
   ],
   build: {
     target: 'esnext',

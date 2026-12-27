@@ -56,6 +56,7 @@ class SequelStore:
         with self.reader() as db:
             rev = self.get_meta("revision", "0", conn=db)
             summary = self.get_meta_json("last_summary", conn=db)
+            coverage = self.get_meta_json("graph_coverage", conn=db)
             muted = dict(db.execute("SELECT family_key, name FROM muted_families"))
             rows = db.execute("""
                 SELECT item_key, media_type, tmdb_id, season_number, title, original_title,
@@ -64,7 +65,7 @@ class SequelStore:
                        origin, rel_type, relation_label, family_key, family_name, vote_count, popularity, digital_date
                 FROM sequel_items ORDER BY rowid
             """).fetchall()
-        return {"revision": rev, "last_summary": summary, "muted": muted, "items": [dict(r) for r in rows]}
+        return {"revision": rev, "graph_coverage": coverage, "last_summary": summary, "muted": muted, "items": [dict(r) for r in rows]}
 
     def _init_db(self) -> None:
         with self._lock:
@@ -223,6 +224,8 @@ class SequelStore:
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                     (key, str(value)),
                 )
+                if key in ("last_summary", "graph_coverage"):
+                    self._touch(conn)
                 conn.commit()
             finally:
                 conn.close()
@@ -423,6 +426,10 @@ class SequelStore:
             finally:
                 conn.close()
 
+    def is_muted(self, key):
+        with self.reader() as db:
+            return db.execute("SELECT 1 FROM muted_families WHERE family_key=?", (key,)).fetchone() is not None
+
     def mute_family(self, key, name, muted):
         if not key:
             return False
@@ -444,6 +451,7 @@ class SequelStore:
         with self._lock:
             conn = self._connect()
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 stale = [(r["item_key"],) for r in conn.execute(
                     "SELECT item_key, media_type, tmdb_id FROM sequel_items WHERE origin!='sequel'"
                 ) if (r["media_type"], r["tmdb_id"]) in owned]
@@ -470,6 +478,7 @@ class SequelStore:
         with self._lock:
             conn = self._connect()
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 existing = {
                     str(r["item_key"]): dict(r)
                     for r in conn.execute("SELECT * FROM sequel_items").fetchall()
@@ -666,6 +675,7 @@ class SequelStore:
         with self._lock:
             conn = self._connect()
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 rows = conn.execute(
                     "SELECT item_key, is_subscribed, subscribe_id, subscribed_at FROM sequel_items"
                 ).fetchall()
@@ -674,7 +684,7 @@ class SequelStore:
                     sid = active_subscribe_map.get(k)
                     new_sub = 1 if sid is not None else 0
                     if int(r["is_subscribed"] or 0) != new_sub or r["subscribe_id"] != sid:
-                        sub_at = str(r["subscribed_at"] or "") or (now_str if new_sub else "")
+                        sub_at = (str(r["subscribed_at"] or "") or now_str) if new_sub else ""
                         conn.execute(
                             "UPDATE sequel_items SET is_subscribed=?, subscribe_id=?, subscribed_at=? WHERE item_key=?",
                             (new_sub, sid, sub_at, k),

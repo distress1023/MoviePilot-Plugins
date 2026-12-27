@@ -16,7 +16,7 @@ except ImportError:  # pragma: no cover
     MediaType = None
 
 from .store import SequelStore, valid_day
-from .feeds import Extensions
+from .feeds import Extensions, is_untitled_placeholder
 
 
 def _parse_iso_date(s: str) -> Optional[date]:
@@ -189,7 +189,7 @@ class SequelScanner:
                 return None
             tid = int(s["tmdb_id"])
             info = tmdb.get_info(MediaType.TV if MediaType else None, tid)
-            if not info or not isinstance(info, dict):
+            if not isinstance(info, dict) or not isinstance(info.get("seasons"), list):
                 return {
                     "tmdb_id": tid,
                     "name": s.get("title") or "",
@@ -249,8 +249,8 @@ class SequelScanner:
                         if rec:
                             if rec.pop("_miss", False):
                                 miss_count += 1
-                                if int(rec["tmdb_id"]) in tv_cache:
-                                    continue
+                                # Keep stale data, never negative-cache a transient outage.
+                                continue
                             pending.append(rec)
                             tv_cache[int(rec["tmdb_id"])] = rec
                             fetched_tvs += 1
@@ -360,7 +360,7 @@ class SequelScanner:
                 return None
             tid = int(m["tmdb_id"])
             info = tmdb.get_info(MediaType.MOVIE if MediaType else None, tid)
-            if not info or not isinstance(info, dict):
+            if not isinstance(info, dict) or "belongs_to_collection" not in info:
                 return {
                     "tmdb_id": tid,
                     "collection_id": 0,
@@ -399,8 +399,8 @@ class SequelScanner:
                         if rec:
                             if rec.pop("_miss", False):
                                 miss_count += 1
-                                if int(rec["tmdb_id"]) in movie_cache:
-                                    continue
+                                # Keep stale data, never negative-cache a transient outage.
+                                continue
                             pending.append(rec)
                             movie_cache[int(rec["tmdb_id"])] = rec
                             fetched_movies += 1
@@ -472,8 +472,8 @@ class SequelScanner:
                 except Exception:
                     raw_parts = []
                 parts = []
-                if not raw_parts and cached_col:
-                    parts = cached_col.get("parts") or []
+                if not raw_parts:
+                    parts = (cached_col or {}).get("parts") or []
                     miss_count += 1
                 for p in raw_parts:
                     if not isinstance(p, dict) or not p.get("id"):
@@ -516,7 +516,7 @@ class SequelScanner:
                 pid = int(part["id"])
                 if pid in owned_movie_ids:
                     continue
-                rdate = str(part.get("release_date") or "").strip()
+                rdate = "" if is_untitled_placeholder(part.get("title") or "") else str(part.get("release_date") or "").strip()
                 rdt = _parse_iso_date(rdate)
                 if only_newer_movies and max_owned_date is not None and rdt is not None:
                     if rdt <= max_owned_date:
@@ -554,10 +554,13 @@ class SequelScanner:
         movie_found_cnt = len(discovered)
         discovered.update(tv_discovered)
 
+        aborted = aborted or _stopped()
+        if miss_count and not aborted:
+            self._log(f"TMDB 有 {miss_count} 次读取不完整，保留上轮未命中条目", level="WARN")
         newly_discovered, total_active = self.store.sync_sequel_items(
             list(discovered.values()),
             active_subscribe_map=active_subscribe_map,
-            prune_missing=not aborted,
+            prune_missing=not aborted and not miss_count,
             preserve_flags=preserve_flags,
         )
         if early_new:

@@ -1,6 +1,8 @@
+import { fitWindow, windowSize, resizeWindow } from '../src/components/window.js'
+import { validNumber } from '../src/components/numbers.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { savedSize, selectItems, slicePremiereBench, posterUrl, badgeInfo } from '../src/components/calendar.js'
+import { selectItems, slicePremiereBench, posterUrl, badgeInfo } from '../src/components/calendar.js'
 
 const rows = [
   ['B', 'movie', '外语影片', 'released', 0, 0, '2025-01-01', 6],
@@ -15,9 +17,6 @@ const select = (tab = 'calendar', type = 'all', library = 'all', search = '', so
   selectItems(rows, tab, type, library, search, sort)
 const order = (...args) => select(...args).list.map(r => r.title).join('')
 
-test('savedSize defaults to 0 (all virtual scroll) unless 50 or 100', () => {
-  assert.deepEqual([null, '', ' ', '0', '100', '50', 'NaN'].map(savedSize), [0, 0, 0, 0, 100, 50, 0])
-})
 test('counts ignore exactly one facet', () => {
   const r = select('upcoming', 'tv', '外语剧集')
   assert.deepEqual(r.tabs, { total: 1, premiere: 0, upcoming: 1, released: 0, tbd: 0, ignored: 1, subscribed: 0 })
@@ -128,5 +127,64 @@ test('three facets agree under every relation, search and score combination', ()
         }
       }
     }
+  }
+})
+
+test('restoring dismissed items refunds the right slot even under title and family search', () => {
+  const rows = ['A', 'B', 'C'].map((title, i) => ({
+    title, family_name: '星际', origin: 'premiere', item_key: title, source_library: '动画电影',
+    media_type: 'movie', bucket: 'released', is_ignored: !i, release_date: '2026-11-18', poster_path: '/p',
+  }))
+  const run = (search, scope = 'recent') => {
+    const r = selectItems(rows, 'premiere', 'all', 'all', search, 'smart',
+      { today: '2026-12-01', premiereScope: scope, dismissed: new Set(['A']) })
+    const sliced = slicePremiereBench(r.list, 1, 0, r.dismissed)
+    assert.equal(r.premiereScopes[scope], sliced.visible.length + sliced.benchRemaining)
+    assert.equal(r.types.all, r.list.length)
+    return sliced.visible.map(x => x.title)
+  }
+  assert.deepEqual(run('星际'), [])
+  assert.deepEqual(run('B'), ['B'])
+  rows[0].is_ignored = false
+  assert.deepEqual(run('', 'all'), ['A'])
+})
+
+test('window edges preserve their opposite anchor and respect a shrinking viewport', () => {
+  const start = { left: 125.5, top: 78, w: 900, h: 580 }
+  for (const dir of ['n', 'w', 's', 'e', 'se']) {
+    const r = resizeWindow({ ...start, dir }, 25, 16, 1440, 820)
+    assert.equal(r.w, start.w + (dir.includes('e') ? 25 : dir === 'w' ? -25 : 0))
+    assert.equal(r.h, start.h + (dir.includes('s') ? 16 : dir === 'n' ? -16 : 0))
+    assert.equal(r.left, start.left + (dir === 'w' ? 25 : 0))
+    assert.equal(r.top, start.top + (dir === 'n' ? 16 : 0))
+  }
+  for (const [w,h] of [[390,640],[770,480],[1280,720],[1440,820],[1536,864],[1920,960],[2560,1320]]) {
+    const r = fitWindow({ ...start, left: 3000, top: -800 },w,h)
+    assert.ok(r.left >= 0 && r.top >= 0 && r.left+r.w <= w && r.top+r.h <= h)
+    assert.ok(windowSize({ w: Infinity, h: 600 },w,h).w === windowSize(null,w,h).w)
+  }
+  assert.equal(windowSize({ w: 1000, h: 460 },1440,820).h, 460)
+})
+
+test('blank, non-finite and fractional counts cannot be saved', () => {
+  for (const n of ['', null, NaN, Infinity, 1.2, -1, 9]) assert.equal(validNumber('max_workers', n), false)
+  assert.ok(validNumber('min_vote', 7.5))
+  assert.ok(validNumber('movie_past_days', 14))
+  assert.ok(!validNumber('tv_past_days', 13))
+})
+
+test('all premiere facets agree under scoring, muted families and bench overflow', () => {
+  const pool = Array.from({length: 140}, (_, i) => ({
+    item_key: String(i), title: 'A' + i, origin: 'premiere', release_date: i%4 ? '2026-12-01':'2027-01-02',
+    poster_path: '/a', family_muted: i%7 === 0, is_ignored: i%13 === 0, vote_average: i%10, vote_count: i,
+    media_type: i%2 ? 'tv':'movie', source_library: i%2 ? '华语剧集':'动画电影',
+  }))
+  for (const scope of ['upcoming','recent','all']) for (const minRating of [0,7.5]) {
+    const r = selectItems(pool,'premiere','all','all','','smart',{today:'2026-12-27',minRating,premiereScope:scope})
+    const s = slicePremiereBench(r.list, 8)
+    assert.equal(r.premiereScopes[scope],s.visible.length+s.benchRemaining)
+    assert.equal(r.tabs.premiere,r.premiereScopes.all)
+    assert.equal(r.types.movie+r.types.tv,r.list.length)
+    assert.equal(Object.values(r.libraries).reduce((a,b)=>a+b,0),r.list.length)
   }
 })

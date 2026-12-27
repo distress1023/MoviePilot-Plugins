@@ -17,11 +17,7 @@ function matcher(search) {
     while (pat[j] === '%') ++j
     return j === pat.length
   }
-  return item => like(item.title) || like(item.original_title) || like(item.source_titles) || like(item.collection_name)
-}
-
-export function savedSize(value) {
-  return ['0', '50', '100'].includes(value) ? Number(value) : 0
+  return item => like(item.title) || like(item.original_title) || like(item.source_titles) || like(item.collection_name) || like(item.family_name)
 }
 
 const rank = { upcoming: 0, released: 1, tbd: 2 }
@@ -75,9 +71,11 @@ export function selectItems(rows, tab, type, library, search, sort, opts = {}) {
   const libraries = Object.create(null)
   const premiereScopes = { all: 0, upcoming: 0, recent: 0 }
   const list = []
+  const dismissed = Object.create(null)
   const day = opts.today
   const boundary = offset => new Date(Date.parse(day) + offset * 86400000).toISOString().slice(0, 10)
-  const moviePast = Math.max(365, Number(opts.movie_past_days || 120))
+  // The backend verifies delayed theatrical releases against the selected window.
+  const moviePast = 365
   const tvPast = Number(opts.tv_past_days || 90)
   const earliestMovie = day && boundary(-moviePast)
   const earliestTv = day && boundary(-tvPast)
@@ -107,6 +105,10 @@ export function selectItems(rows, tab, type, library, search, sort, opts = {}) {
     const lib = library === 'all' || library === row.source_library
 
     if (media && lib) {
+      if (ignored && fresh && bucket === 'released' && opts.dismissed?.has(row.item_key)) {
+        const key = row.source_library || '_all'
+        dismissed[key] = (dismissed[key] || 0) + 1
+      }
       if (ignored) {
         tabs.ignored++
       } else {
@@ -131,24 +133,22 @@ export function selectItems(rows, tab, type, library, search, sort, opts = {}) {
     if (media && row.source_library) libraries[row.source_library] = (libraries[row.source_library] || 0) + 1
     if (media && lib) list.push(bucket === row.bucket ? row : { ...row, bucket })
   }
-  return { tabs, types, libraries, premiereScopes, list: list.sort(comparator(tab, sort, pScope)) }
+  return { tabs, types, libraries, premiereScopes, dismissed, list: list.sort(comparator(tab, sort, pScope)) }
 }
 
 /**
  * Apply over-fetch bench slicing to recent premiere backfill items:
  * Shows up to `limit` per library without immediately shifting in replacements when the user ignores cards in-session.
  */
-export function slicePremiereBench(items, perLibrary = 20, extra = 0, dismissedInSession = 0) {
+export function slicePremiereBench(items, perLibrary = 20, extra = 0, dismissedInSession = {}) {
   const capPerLib = Math.max(1, Number(perLibrary || 20)) + Math.max(0, Number(extra || 0))
-  const isMap = dismissedInSession && typeof dismissedInSession === 'object'
-  const globalDismissed = isMap ? 0 : Math.max(0, Number(dismissedInSession || 0))
   const counts = Object.create(null)
   const visible = []
   let benchRemaining = 0
   for (const it of items) {
     if (it.origin === 'premiere' && it.bucket === 'released') {
       const lib = it.source_library || '_all'
-      const dismissed = isMap ? Math.max(0, Number(dismissedInSession[lib] || 0)) : globalDismissed
+      const dismissed = Math.max(0, Number(dismissedInSession[lib] || 0))
       const effectiveCap = Math.max(0, capPerLib - dismissed)
       const cur = counts[lib] || 0
       if (cur >= effectiveCap) {

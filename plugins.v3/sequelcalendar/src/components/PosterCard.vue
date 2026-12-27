@@ -1,11 +1,16 @@
 <template>
   <article
-    class="sc-card"
+    class="sc-card" tabindex="0" :aria-label="title"
+    @keydown.enter.self.prevent="emit('detail')"
     :class="{ subscribed: item.is_subscribed, ignored: item.is_ignored || item.family_muted }"
     @click="emit('detail')"
   >
     <!-- 2:3 电影海报画框（零 backdrop-filter 锁死 60fps 滚动） -->
-    <div class="sc-poster-frame" :data-title="item.title">
+    <div class="sc-poster-frame">
+      <div v-if="!src || broken === src" class="sc-cover">
+        <v-icon icon="mdi-filmstrip" size="30" />
+        <span>{{ title }}</span>
+      </div>
       <img
         v-if="src && src !== broken"
         :src="src"
@@ -137,27 +142,22 @@ const src = computed(() => posterUrl(props.item, small))
   border-radius: 12px;
   overflow: hidden;
   background: linear-gradient(155deg, rgba(64, 52, 98, 0.72), rgba(18, 22, 36, 0.92));
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
   transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-              border-color 0.22s ease,
-              box-shadow 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+                          box-shadow 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.sc-poster-frame::before {
-  content: attr(data-title);
-  position: absolute;
-  inset: 20% 10%;
-  display: grid;
-  place-items: center;
-  text-align: center;
-  font-size: 13px;
-  color: rgba(236, 231, 255, 0.85);
-  overflow: hidden;
-  overflow-wrap: anywhere;
+.sc-cover {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; padding: 14px; gap: 12px; color: #c5bce1; text-align: center;
+  background: radial-gradient(ellipse at 18% 6%,#a698d539,transparent 68%),linear-gradient(145deg,#2b263f,#191824);
 }
+.sc-cover span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere }
+.sc-poster-frame::after { content: ''; position: absolute; inset: 0; pointer-events: none; border-radius: inherit; box-shadow: inset 0 0 0 1px #ffffff16,inset 0 1px 0 #ffffff0d }
+.sc-card:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; border-radius: 12px }
+.sc-card:hover .sc-poster-frame::after { box-shadow: inset 0 0 0 1px #e7daffa1 }
 .sc-card:hover .sc-poster-frame {
-  transform: translateY(-4px);
-  border-color: rgba(167, 139, 250, 0.48);
+  transform: translateY(-2px);
   box-shadow: 0 14px 30px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(167, 139, 250, 0.16);
 }
 
@@ -171,7 +171,7 @@ const src = computed(() => posterUrl(props.item, small))
   transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .sc-card:hover .sc-poster-img {
-  transform: scale(1.035);
+  transform: scale(1.024);
 }
 
 /* 左上角唯一暗透时间胶囊（无 backdrop-filter，靠高质感暗底+1px微光边保 60fps） */
@@ -189,10 +189,10 @@ const src = computed(() => posterUrl(props.item, small))
   line-height: 1.25;
   font-variant-numeric: tabular-nums;
   color: rgba(255, 255, 255, 0.92);
-  background: rgba(12, 12, 18, 0.78);
+  background: rgba(13, 12, 22, 0.84);
   border: 1px solid rgba(255, 255, 255, 0.13);
 }
-.sc-date-pill.is-soon::before {
+.sc-date-pill.tone-digital::before, .sc-date-pill.is-soon::before {
   content: "";
   width: 6px;
   height: 6px;
@@ -204,6 +204,7 @@ const src = computed(() => posterUrl(props.item, small))
   background: #f87171;
   box-shadow: 0 0 8px #ef4444;
 }
+.sc-date-pill.tone-digital::before { background: #72e4d0; box-shadow: 0 0 7px #40e2cb80 }
 .sc-date-pill.tone-digital {
   color: #67e8f9;
   background: rgba(8, 38, 48, 0.86);
@@ -237,7 +238,7 @@ const src = computed(() => posterUrl(props.item, small))
   justify-content: space-between;
   gap: 6px;
   padding: 10px 10px 8px;
-  background: linear-gradient(to top, rgba(10, 10, 16, 0.9) 0%, rgba(10, 10, 16, 0.36) 55%, transparent 100%);
+  background: linear-gradient(to top, #080813ef,#0909189c 36%,#0b091c33 68%,transparent);
   transition: opacity 0.2s ease;
   pointer-events: none;
 }
@@ -278,7 +279,9 @@ const src = computed(() => posterUrl(props.item, small))
 /* 桌面端 Hover 平滑浮现操作栏 */
 .sc-hover-actions {
   position: absolute;
-  inset: auto 8px 8px 8px;
+  inset: auto 0 0;
+  padding: 22px 8px 8px;
+  background: linear-gradient(transparent,#080812ba);
   display: flex;
   gap: 6px;
   opacity: 0;
@@ -302,7 +305,7 @@ const src = computed(() => posterUrl(props.item, small))
   height: 31px;
   border-radius: 8px;
   border: 1px solid rgba(167, 139, 250, 0.42);
-  background: rgba(139, 92, 246, 0.88);
+  background: #c6b3ff;
   color: #fff;
   font-size: 12px;
   font-weight: 600;
@@ -314,8 +317,9 @@ const src = computed(() => posterUrl(props.item, small))
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
   transition: background-color 0.16s ease, transform 0.1s ease;
 }
+.sc-btn-sub:not(.is-restore) { color: #211930; box-shadow: inset 0 1px 0 #ffffff52 }
 .sc-btn-sub:hover:not(:disabled) {
-  background: #8b5cf6;
+  background: #e3d7ff; color: #20152f;
 }
 .sc-btn-sub:active:not(:disabled) {
   transform: scale(0.97);
@@ -404,7 +408,7 @@ const src = computed(() => posterUrl(props.item, small))
   font-size: 11.5px;
   line-height: 16px;
   min-height: 16px;
-  color: rgba(255, 255, 255, 0.48);
+  color: #aaa6b7;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;

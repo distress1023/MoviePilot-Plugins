@@ -238,6 +238,86 @@ class TestCalendarPerformance(unittest.TestCase):
         ]
         self.store.sync_sequel_items(self.items, {})
 
+    def test_reserved_scan_stops_before_worker_and_cannot_be_started_twice(self):
+        plugin = self.plugin
+        plugin._lifecycle = threading.RLock()
+        plugin._scan_lock = threading.Lock()
+        plugin._stop_event = threading.Event()
+        with patch("sequelcalendar.threading.Thread") as worker:
+            self.assertTrue(plugin.start_scan_async())
+            self.assertFalse(plugin.start_scan_async())
+            self.assertTrue(plugin.run_scan_sync()["skipped"])
+            self.assertFalse(plugin.set_config_api({"enabled": False})["success"])
+            self.assertTrue(plugin.stop_scan_api()["success"])
+            call = worker.call_args.kwargs
+            self.assertTrue(call["target"](*call["args"])["aborted"])
+            self.assertFalse(plugin._scan_lock.locked())
+            self.assertFalse(plugin.stop_scan_api()["success"])
+            worker.return_value.start.side_effect = RuntimeError()
+            with self.assertRaises(RuntimeError):
+                plugin.start_scan_async()
+            self.assertFalse(plugin._scan_lock.locked())
+
+    def test_invalid_actions_never_mutate_or_trigger_subscription(self):
+        plugin = self.plugin
+        with patch("sequelcalendar.SubscribeChain") as chain:
+            self.assertFalse(plugin.scan_api({"force": "false"})["success"])
+            self.assertFalse(plugin.family_api({"ignored": "false"})["success"])
+            self.assertFalse(plugin.ignore_api({"key": "movie:2", "ignored": "false"})["success"])
+            self.assertEqual(self.store.get_item("movie:2")["is_ignored"], 0)
+            self.store.set_ignored("movie:2", True)
+            self.assertFalse(plugin.subscribe_api({"key": "movie:2"})["success"])
+            self.assertFalse(plugin.subscribe_api({"key": []})["success"])
+            chain.assert_not_called()
+
+    def test_invalid_config_and_rule_refresh(self):
+        plugin = self.plugin
+        plugin._scan_lock = threading.Lock()
+        plugin._lifecycle = threading.RLock()
+        plugin._notify_new = plugin._ignore_specials = True
+        plugin._only_newer_movies = plugin._only_newer_seasons = True
+        plugin._cron, plugin._min_vote, plugin._max_workers, plugin._extras = "30 4 * * *", 0, 4, {}
+        with patch.object(plugin, "update_config") as write, patch.object(plugin, "start_scan_async", return_value=True) as start:
+            for values in [{"max_workers": ""}, {"min_vote": float("nan")}, {"per_library": 101},
+                           {"libraries": [" "]}, {"tv_past_days": 8}, {"enabled": "false"}]:
+                self.assertFalse(plugin.set_config_api(values)["success"])
+            write.assert_not_called()
+            self.assertTrue(plugin.set_config_api({"only_newer_movies": False})["started"])
+            self.assertFalse(plugin._only_newer_movies)
+            start.assert_called_once()
+
+    def test_partial_tmdb_results_and_cancellation_never_clear_calendar(self):
+        scanner = SequelScanner(store=self.store, tmdb_api=FakeTmdbApi(), max_workers=1)
+        scanner.scan([{"tmdb_id": 9999999, "title": "缺失", "library": "外语影片"}], [], {})
+        self.assertIsNotNone(self.store.get_item("movie:1"))
+        self.assertNotIn(9999999, self.store.get_movie_cache_map())
+        self.assertTrue(scanner.scan([], [], {}, should_stop=lambda: True)["aborted"])
+        self.assertIsNotNone(self.store.get_item("movie:2"))
+
+    def test_recent_runtime_festival_window_and_quota_backoff(self):
+        from datetime import date
+        from sequelcalendar.feeds import premieres, retry_delay
+        data = dict(id=11, title="Movie", release_date="2026-08-01", runtime=90,
+                    poster_path="/p", vote_count=100, vote_average=8, original_language="en")
+        def select(tag, runtime):
+            return premieres([("movie", dict(data, runtime=runtime), tag)], set(), date(2026,12,1), 90,
+                             cap=1, movie_past_days=30)
+        self.assertFalse(select("", 90))
+        self.assertFalse(select("recent_pop", 30))
+        self.assertEqual(select("recent_pop", 90)[0]["tmdb_id"], 11)
+        self.assertGreaterEqual(retry_delay({"Retry-After": "120"}, 0), 120)
+        self.assertGreaterEqual(retry_delay({"Retry-After": "Thu, 01 Jan 1970 00:02:00 GMT"}, 0), 120)
+        self.assertGreaterEqual(retry_delay({"X-RateLimit-Reset": "200"}, 10), 190)
+
+    def test_cached_digital_date_survives_exhausted_budget(self):
+        from datetime import date
+        from sequelcalendar.feeds import Extensions
+        ex = Extensions(self.store, MagicMock(), {}, MagicMock(), MagicMock(), lambda: False, date.today())
+        ex.digital_budget = 0
+        ex._enrich_digital_dates(self.items, {"digital:movie:2": (ex.now, "2026-03-01")})
+        self.assertEqual(self.items[1]["digital_date"], "2026-03-01")
+        ex.tmdb.get_info.assert_not_called()
+
     def test_snapshot_contains_ignored_and_does_not_ship_synopses(self):
         self.store.set_ignored("movie:2", True)
         data = self.plugin.get_snapshot_api()["data"]
@@ -247,7 +327,13 @@ class TestCalendarPerformance(unittest.TestCase):
         self.assertNotIn("poster_url", data["items"][0])
         self.assertEqual(self.plugin.get_detail_api("movie:1")["data"]["overview"], "单独读取简介")
         self.assertFalse(self.plugin.get_detail_api("missing")["success"])
-        self.assertEqual(data["version"], "1.4.4")
+        self.assertEqual(data["version"], "1.5.0")
+
+    def test_snapshot_includes_coverage_in_the_same_read(self):
+        self.store.set_meta_json("graph_coverage", {"cached": 45})
+        with patch.object(self.store, "_connect", wraps=self.store._connect) as connect:
+            self.assertEqual(self.plugin.get_snapshot_api()["data"]["graph_coverage"]["cached"], 45)
+            self.assertEqual(connect.call_count, 1)
 
     def test_progress_lightweight_and_single_reader_per_request(self):
         with patch.object(self.store, "_connect", wraps=self.store._connect) as connect:

@@ -28,7 +28,7 @@
 | 插件 | 目录 | 当前版本 | 备注 |
 | :--- | :--- | :---: | :--- |
 | **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.15`** | 115 同名换新、旧版回收重试、无视频目录自下而上清理与入口保护，保留 Gemini 自动切换及 ED2K 定制 |
-| **续集日历 (`SequelCalendar`)** | `plugins.v3/sequelcalendar` | **`v1.4.4`** | 双轨新片补漏、衍生图谱、Apple TV+ 暗紫玻璃海报墙、无抖动自由拖动与四向缩放、仅手动点击订阅 |
+| **续集日历 (`SequelCalendar`)** | `plugins.v3/sequelcalendar` | **`v1.5.0`** | 双轨新片补漏、衍生图谱、曜石紫虚拟海报墙、四边缩放与统一设置页、仅手动点击订阅 |
 | **站点自动签到 (`CustomSiteLogin`)** | `plugins.v3/customsitelogin` | **`v2.0.2`** | 已移除颠影；色花堂恢复 MP CookieCloud 并兼容 `.org`/`.net` |
 | **EmbyRating** | `plugins.v3/embyrating` | **`v1.1.0`** | Emby API 直连双评分库 |
 | **Ed2kFileNotify** | `plugins.v3/ed2kfilenotify` | **`v1.0.0`** | 本地文件 eD2k 链接与通知 |
@@ -54,7 +54,7 @@
 
 ---
 
-## 三点五、续集日历（`SequelCalendar v1.4.4`）架构与维护规范
+## 三点五、续集日历（`SequelCalendar v1.5.0`）架构与维护规范
 
 - **定位与红线**：个人 Emby 媒体库专属续集日历。**严禁自动创建 MoviePilot 订阅**——定时任务仅增量扫描并可选推送提醒，**必须仅在用户手动点击卡片/详情页「订阅」按钮后**，才通过 `POST /plugin/SequelCalendar/subscribe` 调用 `SubscribeChain().add()`。
 - **默认监控的 7 个 Emby 栏目**：`外语影片`、`外语剧集`、`日韩剧集`、`华语电影`、`华语剧集`、`动画电影`、`动画剧集`（自动排除综艺纪录片/B站视频/演唱会/成人库）。
@@ -68,7 +68,7 @@
 - **前端改动构建要求**（容器与 fnOS 宿主机均无 Node.js）：
   - 修改 `src/` 后，需在有 Node.js 的本机（Windows 下用 `npm.cmd install && npm.cmd run build`）编译生成 `dist/assets/`（含 `remoteEntry.js`），切勿提交 `node_modules/` 与 `package-lock.json`。
   - 同步到 `/config/local_plugins/JavOrganizer/plugins.v3/sequelcalendar`、`/config/plugin-repo/plugins.v3/sequelcalendar`、`/app/app/plugins/sequelcalendar`，并更新两处 `package.v3.json`（保留 `YingdianSign`），提示用户浏览器 `Ctrl + F5` 强刷加载新联邦 JS。
-- **单元测试与专项交接文档**：全仓当前共 **118 项后端单测**（`tests/test_sequelcalendar*.py` 等）+ **8 项前端单测**（`npm.cmd test`）；提交推送运行 `docker exec moviepilot-v3 bash /config/local_plugins/sync_javorganizer_github.sh "<msg>"`。Codex 全面核查与界面美化专案规范见 `docs/CODEX_SEQUELCALENDAR_REVIEW_AND_UI.md`。
+- **单元测试与专项交接文档**：全仓当前共 **125 项后端单测**（`tests/test_sequelcalendar*.py` 等）+ **11 项前端单测**（`npm.cmd test`）；提交推送运行 `docker exec moviepilot-v3 bash /config/local_plugins/sync_javorganizer_github.sh "<msg>"`。Codex 全面核查与界面美化专案规范见 `docs/CODEX_SEQUELCALENDAR_REVIEW_AND_UI.md`。
 
 ---
 
@@ -168,3 +168,14 @@
   - 修复 `slicePremiereBench` 忽略计数全局扣减导致跨栏目误藏卡片的 Bug（改为按 `source_library` 独立记录，并允许清空至 0 不误顶第 21 张）。
   - 修复 `新片定档 → 全部` 下近期补漏分组头计数与候补总数不一致、`PerfStats.vue` 残留旧选择器（`.sc-poster`/`.sc-pill`/`.sc-select`）导致海报数恒为 `0/0` 以及位置遮挡缩放手柄、`toggleFamily` 缺少 `busyKey` 防连点锁、`Config.vue` 卸载未清理 `setTimeout` 等问题。
 - **验证**：前端 `node --test tests/calendar.test.js` 8/8 通过，Vite 重新构建并同步至仓库、`/config/plugin-repo` 与 `/app/app/plugins/sequelcalendar`；后端 118/118 单测全绿，热重载无报错。
+
+### 2026-12-27（SequelCalendar `v1.5.0` — Codex）
+
+- **基线与范围** 从 `403121d` 上的 v1.4.4 升级。只修改续集日历与发版资料。保留 Emby 跨目录合并季号回退，`emby_reader.py` 与 `3b69504` 字节相同。仍只有用户点击卡片或详情订阅，才通过订阅接口加入 MoviePilot。未触发生产订阅、手动扫描或容器重启。
+- **宿主兼容** 旧版固定、最大化和还原混用内联宽度与宿主事件，缩小视口会越界，窄窗还会解除内滚动。现由 Page 和 Config 在 setup 同步发出 `layout`，所有宽度变更均走同一通道。只在移动时固定定位与坐标，保留半像素原点，支持四边及右下角缩放、最大化还原、记忆尺寸。挂载时锁定外层滚动，关闭时恢复被改过的样式与监听器。未给宿主写 transform。联邦组件在执行 setup 前安装同包的作用域样式，避免独立 CSS 慢加载造成无样式首帧。
+- **海报墙与一致性** 固定行高、二分选行、滚动跨出缓冲区时同帧重算，新列数缩短长列表时修正末端范围。卡片无背景模糊和可见性跳过。移除旧分页偏好与多余监听。候补按本次忽略的作品键、所在栏目和当前条件计数，切栏目不丢失，恢复后返还名额，清空后仍能加载更多。分组头在各排序下显示已展与候补总数。详情只合并简介，解决响应到达后清空海报的问题。补充失效图片占位、键盘焦点管理、Esc 优先关闭、浮层外点击与滚动隔离。
+- **数据与并发** 修复并发点击扫描与停止信号丢失、设置保存中断任务、系列重复点击、错误状态误报成功和无效数值保存。启用状态变更过滤规则或时间窗口后刷新扫描结果。SQLite 读改写事务前置，覆盖进度与列表共用读取快照，摘要变化同步 revision。TMDB 缺失与取消时保留上次记录，不将临时失败缓存为空。电影近期查询同时约束发行窗口与首映日期，影展延迟发行仅对近期查询放宽至一年，未来按热度且不限票数。保留七栏目门禁、数字版、档期拦截和系列名称。429 兼容秒数与 HTTP 日期，保留服务端冷却期限，等待可中断。
+- **界面** 曜石紫统一顶栏、排期头、海报暗角、筛选预设、栏目边缘、加载动画、日志级别、详情氛围光和设置卡片。设置使用自定义开关、栏目胶囊、数字步进器、固定底栏和失败重试。无外部字体与 CDN 依赖。
+- **验证** Windows `npm.cmd test` 11/11，`npm.cmd run build` 成功。后端专项 32/32，全仓预检 125/125，待发布文件脱敏检查通过。专项在启用 ResourceWarning 后没有未关闭连接告警。独立跟踪 115 测试时发现 `javorganizer/cloud115.py` 有未关闭 SQLite 连接，本轮保持该插件原样，另案处理。
+- **浏览器验证边界** 隔离 Chrome 加载实际联邦产物，模拟 MP 宿主、脱敏库内 1,566 条有日期和海报路径的条目、本地替代图片。1280×720、1440×820、1536×864、1920×960、2560×1320 各测 1.25 与 1.5 设备像素比，另测窄屏。桌面 7–8 列，外层无额外纵向滚动，四边拖拉、缩放还原、重新打开与设置返回通过。1536×864、1.25 倍下已上映 1,242 条，75 次滚动与跳转观测无空白，最多挂载 56 张，连续滚动帧间隔中位 16.7 ms、P95 16.8 ms。未测真实图片代理、原生系统 DPI 切换或生产浏览器主题，不将样本视为所有环境帧率保证。
+- **部署** 19:56:54 MP 日志确认热加载 v1.5.0 并注册定时服务，未见相关 ERROR。仓库、市场和运行目录一致，市场保留 YingdianSign，MediaTidy 未变。旧页面若仍缓存联邦入口可 Ctrl + F5。

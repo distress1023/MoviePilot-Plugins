@@ -15,7 +15,7 @@ const size = ref('')
 const clicks = ref('等待筛选或搜索')
 const scroll = ref('等待滚动')
 const samples = []
-let root, frame, lastMove = 0, lastFrame = 0, paint, pending, settle
+let observer, root, frame, lastMove = 0, lastFrame = 0, paint, pending, settle
 function dimensions() {
   const images = [...root.querySelectorAll('.sc-poster-img')]
   const loaded = images.filter(i => i.complete && i.naturalWidth > 0).length
@@ -30,8 +30,8 @@ function settled() {
 function onControl(event) {
   const field = event.target
   const type = field.matches('.sc-search-input') ? '搜索' :
-    field.closest('.sc-seg-btn, .sc-lib-pill, .sc-sub-btn, .sc-pop-pill, .sc-search-clear, .sc-bench-btn') ? '切换' :
-      field.matches('.sc-sort-select') ? '排序' : ''
+    field.closest('.sc-seg-btn, .sc-lib-pill, .sc-sub-btn, .sc-pop-pill, .sc-presets button, .sc-search-clear, .sc-bench-btn') ? '切换' :
+      field.matches('.sc-slider, .sc-pop-num') ? '筛选' : field.matches('.sc-sort-select') ? '排序' : ''
   if (!type || (event.type === 'click') !== (type === '切换')) return
   const start = event.timeStamp
   cancelAnimationFrame(paint)
@@ -63,6 +63,7 @@ function report() {
 }
 function onScroll(event) {
   if (event.target !== root && !event.target.classList.contains('sc-results')) return
+  if (performance.now() - lastMove > 300) samples.length = 0
   lastMove = performance.now()
   if (!frame) frame = requestAnimationFrame(sample)
   clearTimeout(pending)
@@ -71,12 +72,17 @@ function onScroll(event) {
 onMounted(() => {
   root = panel.value.parentElement
   dimensions()
+  observer = new ResizeObserver(settled)
+  observer.observe(root)
+  root.addEventListener('error', settled, true)
   root.addEventListener('click', onControl, true)
   root.addEventListener('input', onControl, true)
   root.addEventListener('scroll', onScroll, true)
   root.addEventListener('load', settled, true)
 })
 onUnmounted(() => {
+  observer?.disconnect()
+  root.removeEventListener('error', settled, true)
   cancelAnimationFrame(frame)
   cancelAnimationFrame(paint)
   clearTimeout(settle)
@@ -92,6 +98,8 @@ onUnmounted(() => {
 .sc-stats {
   position: absolute;
   right: 26px;
+  max-width: calc(100% - 46px);
+  border: 1px solid #fff2;
   bottom: 14px;
   display: grid;
   gap: 3px;

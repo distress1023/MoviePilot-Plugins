@@ -5,7 +5,7 @@
       <div v-if="row.head" class="sc-month-header" :style="{ top: row.y + 'px' }">
         <span v-if="row.head.monthNum" class="sc-month-num">{{ row.head.monthNum }}</span>
         <span v-else class="sc-group-dot" :class="'dot-' + row.head.tone" />
-        <span class="sc-month-meta">{{ row.head.title }}</span>
+        <span class="sc-month-meta" :title="row.head.title">{{ row.head.title }}</span>
         <span class="sc-month-cnt">{{ row.head.countText }}</span>
       </div>
 
@@ -90,75 +90,56 @@ const visible = computed(() => {
   return rows.slice(lo, last)
 })
 
-let frame = 0, observer, results, root, lastViewH = 0
-function measure(forceRange = false) {
-  frame = 0
+let observer, results, lastViewH = 0, wallOffset = 0
+function measure(force = false) {
   if (!wall.value || !results) return
-  const nextW = wall.value.clientWidth
-  // 过渡/隐藏瞬间跳过 0 宽，避免列表高度归零引发闪烁
-  if (nextW < 100) return
-  const widthChanged = nextW !== width.value
-  if (widthChanged) width.value = nextW
-  const viewport = getComputedStyle(results).overflowY === 'visible' ? root : results
-  if (!viewport) return
-  const top = viewport.getBoundingClientRect().top - wall.value.getBoundingClientRect().top
-  const height = viewport.clientHeight
-  if (height < 40) return
-  const heightChanged = height !== lastViewH
-  lastViewH = height
-  const buffer = Math.max(540, height * 0.9)
-  if (
-    forceRange ||
-    widthChanged ||
-    heightChanged ||
-    to.value === 0 ||
-    top < from.value + buffer / 2 ||
-    top + height > to.value - buffer / 2
-  ) {
+  const w = wall.value.clientWidth, height = results.clientHeight
+  if (w < 100 || height < 40) return
+  const resized = w !== width.value || height !== lastViewH
+  if (resized || force) {
+    wallOffset = wall.value.offsetTop
+    width.value = w
+    lastViewH = height
+  }
+  const buffer = Math.max(540, height * .95)
+  // Clamp before the next Vue patch when new columns shorten the wall at scroll end.
+  const top = Math.min(results.scrollTop - wallOffset, Math.max(0, layout.value.height - height))
+  if (force || resized || top < from.value + buffer / 2 || top + height > to.value - buffer / 2) {
     from.value = top - buffer
     to.value = top + height + buffer
   }
 }
-function requestMeasure() {
-  if (!frame) frame = requestAnimationFrame(() => measure(false))
+function onScroll() {
+  // Native scroll events are frame-aligned. Another rAF would leave an empty frame on a jump.
+  const top = results.scrollTop - wallOffset
+  const buffer = Math.max(270, lastViewH * .475)
+  if (top < from.value + buffer || top + lastViewH > to.value - buffer) measure(true)
 }
-watch(() => props.groups, () => {
-  if (frame) {
-    cancelAnimationFrame(frame)
-    frame = 0
-  }
-  measure(true)
-}, { flush: 'post' })
+watch(() => props.groups, () => measure(true), { flush: 'post' })
 onMounted(() => {
   results = wall.value.parentElement
-  root = results.closest('.sc-root')
   measure(true)
-  observer = new ResizeObserver(requestMeasure)
+  observer = new ResizeObserver(() => measure())
   observer.observe(results)
-  for (const element of [root, results]) {
-    if (element) element.addEventListener('scroll', requestMeasure, { passive: true })
-  }
+  results.addEventListener('scroll', onScroll, { passive: true })
 })
 onUnmounted(() => {
   observer?.disconnect()
-  cancelAnimationFrame(frame)
-  for (const element of [root, results]) {
-    if (element) element.removeEventListener('scroll', requestMeasure)
-  }
+  results?.removeEventListener('scroll', onScroll)
 })
 </script>
 
 <style scoped>
 .sc-groups { position: relative; overflow-anchor: none; }
 .sc-month-header, .sc-grid { position: absolute; left: 0; right: 0; }
-.sc-grid { display: grid; column-gap: 16px; }
+.sc-grid { display: grid; grid-auto-rows: 100%; column-gap: 16px; }
 
 /* 杂志级月份排期标头 + 紫光渐隐分割线 */
 .sc-month-header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
-  padding: 2px 2px 10px;
+  padding: 0 2px 7px;
   white-space: nowrap;
 }
 .sc-month-header::after {
@@ -168,14 +149,14 @@ onUnmounted(() => {
   right: 0;
   bottom: 0;
   height: 1px;
-  background: linear-gradient(90deg, rgba(167, 139, 250, 0.42) 0%, rgba(255, 255, 255, 0.07) 48%, transparent 100%);
+  background: linear-gradient(90deg, #b29af587 0%, #b291ff29 25%, #ffffff0c 64%, transparent 100%);
 }
 .sc-month-num {
-  font-size: 26px;
-  font-weight: 300;
+  font-size: 29px;
+  font-weight: 530;
   letter-spacing: -0.04em;
   line-height: 1;
-  color: rgba(255, 255, 255, 0.94);
+  color: #d7caff;
   font-variant-numeric: tabular-nums;
 }
 .sc-month-meta {
@@ -188,7 +169,7 @@ onUnmounted(() => {
 .sc-month-cnt {
   margin-left: auto;
   font-size: 11.5px;
-  color: rgba(255, 255, 255, 0.42);
+  color: #aaa5ba;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }

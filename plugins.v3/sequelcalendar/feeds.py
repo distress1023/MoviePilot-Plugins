@@ -92,6 +92,21 @@ def extract_digital_release_date(info: dict) -> str:
     return min(found) if found else ""
 
 
+def retry_delay(headers, now, attempt=0):
+    """Never shorten server cooldowns. Long waits resume on the next scan."""
+    from email.utils import parsedate_to_datetime
+    raw = str(headers.get("Retry-After", "")).strip()
+    try:
+        seconds = int(raw) if raw.isdecimal() else parsedate_to_datetime(raw).timestamp() - now
+    except (ValueError, TypeError, OverflowError):
+        seconds = 60
+    try:
+        reset = int(headers.get("X-RateLimit-Reset") or 0) - now
+    except (TypeError, ValueError):
+        reset = 0
+    return max(7 * 2**attempt, seconds + 1, reset + 1)
+
+
 def settings(values):
     opts = dict(DEFAULTS)
     for key, default in DEFAULTS.items():
@@ -107,7 +122,7 @@ def settings(values):
                 else:
                     lo, hi = 1, 100
                 opts[key] = max(lo, min(hi, int(raw)))
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, OverflowError):
                 pass
     return opts
 
@@ -141,7 +156,7 @@ def card(kind, data, today):
         return None
     day = data.get("first_air_date" if tv else "release_date")
     day = day if valid_day(day) else ""
-    if is_untitled_placeholder(title):
+    if is_untitled_placeholder(title) or is_untitled_placeholder(data.get("original_title") or ""):
         day = ""
     return {
         "item_key": f"tv:{tid}:s1" if tv else f"movie:{tid}", "media_type": kind,
@@ -157,11 +172,13 @@ def card(kind, data, today):
     }
 
 
-def _passes_recent_gate(it: dict) -> bool:
+def _passes_recent_gate(it: dict, runtime=None) -> bool:
     lib = it.get("source_library") or ""
     gate = RECENT_GATES.get(lib) or {"min_votes": 5, "min_vote": 5.5}
     vc = int(it.get("vote_count") or 0)
     va = float(it.get("vote_average") or 0.0)
+    if runtime and 0 < int(runtime) < gate.get("min_runtime", 0):
+        return False
     if vc < int(gate.get("min_votes") or 0):
         return False
     min_va = float(gate.get("min_vote") or 0.0)
@@ -193,7 +210,8 @@ def premieres(
     """
     today_str = today.isoformat()
     future_end = (today + timedelta(days=days)).isoformat()
-    movie_floor = (today - timedelta(days=max(365, int(movie_past_days or 120)))).isoformat()
+    movie_floor = (today - timedelta(days=int(movie_past_days or 120))).isoformat()
+    festival_floor = (today - timedelta(days=365)).isoformat()
     tv_floor = (today - timedelta(days=int(tv_past_days or 90))).isoformat()
     rec_limit = max(45, cap * 2) if recent_cap is None else max(0, int(recent_cap))
 
@@ -217,8 +235,10 @@ def premieres(
 
     # Sort candidates by quality-weighted popularity so high-vote gems from vote_count.desc also surface cleanly
     def _rank_key(entry):
-        _, d, _ = entry
+        kind, d, _ = entry
         pop = float(d.get("popularity") or 0)
+        if (d.get("release_date" if kind == "movie" else "first_air_date") or "") > today_str:
+            return -pop
         vc = int(d.get("vote_count") or 0)
         va = float(d.get("vote_average") or 0)
         return -(pop + min(vc, 400) * 0.08 + (va * 1.5 if vc >= 10 else 0.0))
@@ -247,11 +267,14 @@ def premieres(
             up_counts[lib] = up_counts.get(lib, 0) + 1
         else:
             floor = movie_floor if kind == "movie" else tv_floor
+            # Only a recent theatrical/digital release query can justify an older premiere.
+            if kind == "movie" and wtag in ("recent_pop", "recent_votes"):
+                floor = festival_floor
             if rdate < floor:
                 continue
             if rec_counts.get(lib, 0) >= rec_limit:
                 continue
-            if not _passes_recent_gate(it):
+            if not _passes_recent_gate(it, data.get("runtime")):
                 continue
             rec_counts[lib] = rec_counts.get(lib, 0) + 1
 
@@ -414,20 +437,25 @@ class Extensions:
             self.log(f"{source} 暂不可用（{reason}），沿用缓存，下轮继续", level="WARN")
         self.failed.add(source)
 
-    @staticmethod
-    def request(method, url, **params):
+    def request(self, method, url, **params):
         from app.runtime.settings import get_runtime_setting
-        headers = {"User-Agent": "MoviePilot-SequelCalendar/1.4 (https://github.com/distress1023/MoviePilot-Plugins)"}
+        headers = {"User-Agent": "MoviePilot-SequelCalendar/1.5 (https://github.com/distress1023/MoviePilot-Plugins)"}
         proxies = get_runtime_setting("PROXY") or None
+        cooldown = "cooldown:" + ("anime" if method == "POST" else "wikidata")
+        if float(self.store.get_meta(cooldown, "0")) > time.time():
+            raise TimeoutError("quota cooldown")
         for attempt in range(2):
             res = requests.request(method, url, proxies=proxies, headers=headers, timeout=(5, 16), **params)
-            if res.status_code == 429 and attempt == 0:
-                try:
-                    wait_s = min(15.0, max(2.0, float(res.headers.get("Retry-After") or 8)))
-                except (TypeError, ValueError):
-                    wait_s = 8.0
-                time.sleep(wait_s)
-                continue
+            if res.status_code == 429:
+                wait_s = retry_delay(res.headers, time.time(), attempt)
+                self.store.set_meta(cooldown, str(time.time() + wait_s))
+                if attempt == 0 and wait_s <= 90:
+                    end = time.monotonic() + wait_s
+                    while (left := end - time.monotonic()) > 0:
+                        if self.stopped():
+                            raise InterruptedError()
+                        time.sleep(min(0.4, left))
+                    continue
             res.raise_for_status()
             data = res.json()
             if data.get("errors"):
@@ -563,6 +591,7 @@ class Extensions:
                         if result and kind == "movie":
                             result["digital_date"] = extract_digital_release_date(data)
                         self.store.cache_put("enrichment_cache", {key: result})
+                        cache[key] = (self.now, result)
                         it = result
                 except Exception as exc:
                     self.warn("TMDB 关联详情", exc)
@@ -645,7 +674,8 @@ class Extensions:
                                                prune_missing=not self.failed)
 
         cov_pct = int(round(self._cov_cached * 100 / self._cov_total)) if self._cov_total > 0 else 100
-        pending_details = max(0, len(targets) - len(rows))
+        # Excluded genres/remakes are resolved too. Count only missing responses.
+        pending_details = sum(f"{kind}:{tid}" not in cache for kind, tid in targets)
         coverage = {
             "cached": self._cov_cached,
             "total": self._cov_total,
@@ -669,17 +699,21 @@ class Extensions:
         ][:20]
         probed = 0
         for row in candidates:
-            if self.stopped() or self.digital_budget <= 0 or "TMDB 数字版" in self.failed:
+            if self.stopped():
                 break
             dkey = f"digital:movie:{row['tmdb_id']}"
             ts, cached_val = enrich_cache.get(dkey, (0, None))
-            if cached_val is not None and (self.now - ts) < 7 * DAY:
-                row["digital_date"] = str(cached_val or "")
+            if cached_val:
+                row["digital_date"] = str(cached_val)
+            if (cached_val is not None and (self.now - ts) < 7 * DAY
+                    or self.digital_budget <= 0 or "TMDB 数字版" in self.failed):
                 continue
             self.digital_budget -= 1
             try:
                 info = self.tmdb.get_info(MediaType.MOVIE, int(row["tmdb_id"]))
-                ddate = extract_digital_release_date(info or {})
+                if not info:
+                    raise ConnectionError()
+                ddate = extract_digital_release_date(info)
                 self.store.cache_put("enrichment_cache", {dkey: ddate})
                 enrich_cache[dkey] = (self.now, ddate)
                 row["digital_date"] = ddate
@@ -720,7 +754,6 @@ class Extensions:
                         "release_date.lte": self.today.isoformat(),
                         "with_release_type": "3|4",
                         "primary_release_date.gte": movie_primary_floor.isoformat(),
-                        "with_runtime.gte": 45,
                         "vote_count.gte": 8,
                     }),
                     ("recent_votes", "vote_count.desc", 1, {
@@ -728,7 +761,6 @@ class Extensions:
                         "release_date.lte": self.today.isoformat(),
                         "with_release_type": "3|4",
                         "primary_release_date.gte": movie_primary_floor.isoformat(),
-                        "with_runtime.gte": 45,
                         "vote_count.gte": 15,
                     }),
                 ]
@@ -756,8 +788,10 @@ class Extensions:
                         if self.stopped():
                             return
                         span_tag = days if wname == "upcoming" else (m_past if kind == "movie" else tv_past)
-                        key = f"v3:{wname}:{kind}:{span_tag}:{query}:{page}"
+                        key = f"v4:{wname}:{kind}:{span_tag}:{query}:{page}"
                         stamp, hits = cache.get(key, (0, []))
+                        if not stamp:
+                            hits = cache.get(key.replace("v4:", "v3:", 1), (0, []))[1]
                         if date.fromtimestamp(stamp) != self.today and "TMDB Discover" not in self.failed:
                             try:
                                 req_params = {
@@ -768,17 +802,24 @@ class Extensions:
                                     "include_adult": "false",
                                     "without_genres": "10763,10764,10766,10767",
                                 }
+                                if kind == "movie" and wname.startswith("recent"):
+                                    req_params["primary_release_date.lte"] = self.today.isoformat()
+                                    req_params["with_runtime.gte"] = (45 if query.get("with_genres") == "16"
+                                                                      else 70 if query.get("with_original_language") == "zh" else 65)
                                 result = api(req_params)
                                 if result is None or (not result and (hits or (page == 1 and not query and wname == "upcoming"))):
                                     raise ConnectionError()
                                 hits = [{k: v for k, v in row.items() if k in {
                                     "id", "title", "name", "original_title", "original_name", "overview", "poster_path",
                                     "genre_ids", "original_language", "origin_country", "first_air_date", "release_date",
-                                    "vote_average", "vote_count", "popularity", "adult"}} for row in result]
+                                    "vote_average", "vote_count", "popularity", "adult", "runtime"}} for row in result]
                                 self.store.cache_put("premiere_cache", {key: hits})
+                                cache[key] = (self.now, hits)
                             except Exception as exc:
                                 self.warn("TMDB Discover", exc)
-                        pool.extend((kind, row, wname) for row in hits)
+                        # Only fresh recent queries attest to delayed festival releases.
+                        fresh = date.fromtimestamp(cache.get(key, (0,))[0]) == self.today
+                        pool.extend((kind, row, wname if fresh else "") for row in hits)
                         if len(hits) < 20:
                             break
 
@@ -794,6 +835,8 @@ class Extensions:
         if self.stopped():
             return
         dig_hits = self._enrich_digital_dates(rows, enrich_cache)
+        if self.stopped():
+            return
         self.store.sync_sequel_items(rows, live, origin="premiere", preserve_flags=True,
                                      prune_missing="TMDB Discover" not in self.failed)
         up_cnt = sum(1 for r in rows if r["bucket"] == "upcoming")
