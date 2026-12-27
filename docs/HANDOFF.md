@@ -23,11 +23,12 @@
 
 ---
 
-## 二、当前各插件版本（截至 2026-12-23）
+## 二、当前各插件版本（截至 2026-12-27）
 
 | 插件 | 目录 | 当前版本 | 备注 |
 | :--- | :--- | :---: | :--- |
-| **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.13`** | 最新 commit `a76e357`，65 项单测全 PASS；已部署至 MP v3（07:45:40 热重载成功） |
+| **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.13`** | Gemini 4-hydrogen/3.5-flash 503/429 自动秒切、2.5 放行、115 无视频目录自动删除与深层跳过缓存 |
+| **续集日历 (`SequelCalendar`)** | `plugins.v3/sequelcalendar` | **`v1.2.0`** | 最新 commit `4830ac1`；独立 Vue 3 海报墙日历、三维联动计数、50/100/全部、实时日志、纯手动点订 |
 | **CustomSiteLogin** | `plugins.v3/customsitelogin` | **`v1.8.6`** | 已移除颠影；色花堂恢复 MP CookieCloud 并兼容 `.org`/`.net` |
 | **EmbyRating** | `plugins.v3/embyrating` | **`v1.1.0`** | Emby API 直连双评分库 |
 | **Ed2kFileNotify** | `plugins.v3/ed2kfilenotify` | **`v1.0.0`** | 本地文件 eD2k 链接与通知 |
@@ -50,6 +51,23 @@
    - `v1.5.8`：改为 DFS 深度优先 + 单轮上限（`max_candidates=30`）分批边扫边整理。
    - `v1.5.9`：新增 6 小时已扫空/全跳过叶子目录缓存 + `max_dirs=500`，防止分批扫描死循环重扫旧目录。
    - `v1.5.10`：skip cache 持久化到 `cloud115.db` 的 `cloud115_state`（逐叶子增量落盘，重启/热重载不丢）+ `skip_cache_ready` 标记；`risk_cooldown_until` 冷却持久化与冷却期静默（缓存就绪时直接跳过；未就绪时仅静默预扫不移动不通知）；修复 `_notify_115_risk_cooldown` 缺 `timedelta` 导入导致告警抛 `NameError`；风控中断轮不再重复发“本轮完成 0 成功”通知。
+
+---
+
+## 三点五、续集日历（`SequelCalendar v1.2.0`）架构与维护规范
+
+- **定位与红线**：个人 Emby 媒体库专属续集日历。**严禁自动创建 MoviePilot 订阅**——定时任务仅增量扫描并可选推送提醒，**必须仅在用户手动点击卡片/详情页「订阅」按钮后**，才通过 `POST /plugin/SequelCalendar/subscribe` 调用 `SubscribeChain().add()`。
+- **默认监控的 7 个 Emby 栏目**：`外语影片`、`外语剧集`、`日韩剧集`、`华语电影`、`华语剧集`、`动画电影`、`动画剧集`（自动排除综艺纪录片/B站视频/演唱会/成人库）。
+- **核心文件**（`plugins.v3/sequelcalendar/`）：
+  - `emby_reader.py`：只读 Emby HTTP 客户端，自动复用 `MediaServerHelper` / `SystemConfigOper` 已启用的 Emby 配置，一次性分页拉取 `Movie,Series` 与 `Season` 精确季号（7 库 ~4,650 部影视实测耗时 ~2.3s）。
+  - `store.py`：SQLite 数据与缓存库（运行路径 `/config/plugins/SequelCalendar/sequel_calendar.db`，表：`tmdb_movie_cache`、`tmdb_collection_cache`、`tmdb_tv_cache`、`sequel_items`、`meta_state`、`run_logs`）；实现 `get_faceted_counts()` 三维联动统计、`query_items(page_size=0)` 全量显示与多种排序。
+  - `scanner.py`：先扫剧集并提前落盘、再并发扫电影系列并比对 Collection；支持分层 TTL（已完结剧集 & 5 年以上独立老片 30 天、系列电影 3 天、连载剧 24h）及双通道实时日志。
+  - `__init__.py`：`get_render_mode() -> ("vue", "dist/assets")`，提供 `/config`、`/items`、`/logs`、`/logs/clear`、`/subscribe`、`/ignore`、`/scan`、`/stop`、`/sync_subscribes`、`/status` REST API；打开日历每 20s 节流自动对齐 MP `SubscribeOper` 订阅状态。
+  - `src/components/Page.vue` & `Config.vue`：独立 Vue 3 Module Federation 前端（Vite 5 + `@originjs/vite-plugin-federation`）。
+- **前端改动构建要求**（容器与 fnOS 宿主机均无 Node.js）：
+  - 修改 `src/` 后，需在有 Node.js 的本机（Windows 下用 `npm.cmd install && npm.cmd run build`）编译生成 `dist/assets/`（含 `remoteEntry.js`），切勿提交 `node_modules/` 与 `package-lock.json`。
+  - 同步到 `/config/local_plugins/JavOrganizer/plugins.v3/sequelcalendar`、`/config/plugin-repo/plugins.v3/sequelcalendar`、`/app/app/plugins/sequelcalendar`，并更新两处 `package.v3.json`，提示用户浏览器 `Ctrl + F5` 强刷加载新联邦 JS。
+- **单元测试**：`tests/test_sequelcalendar.py`（全仓当前共 **91 项单元测试**，运行 `docker exec moviepilot-v3 bash /config/local_plugins/sync_javorganizer_github.sh "<msg>"` 自动执行全量单测 + 脱敏扫描 + 提交推送）。
 
 ---
 
