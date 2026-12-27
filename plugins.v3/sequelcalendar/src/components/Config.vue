@@ -20,6 +20,8 @@
       {{ msg.text }}
     </div>
 
+    <div v-if="!ready" class="sc-sec-sub">{{ msg.text || "正在加载设置…" }}</div>
+    <template v-if="ready">
     <div class="sc-cfg-section">
       <div class="sc-sec-title">监控的 Emby 媒体库</div>
       <div class="sc-sec-sub">点击勾选需要追踪续集/新季的栏目（默认已选 7 个影视动画栏目）</div>
@@ -120,6 +122,7 @@
         </button>
       </div>
     </div>
+    </template>
   </div>
 </template>
 
@@ -133,6 +136,7 @@ const props = defineProps({
 const emit = defineEmits(['action', 'switch', 'close'])
 
 const saving = ref(false)
+const ready = ref(false)
 const availableLibraries = ref([
   '外语影片',
   '外语剧集',
@@ -169,6 +173,7 @@ function toggleLib(lib) {
 async function load() {
   try {
     const res = await props.api.get('plugin/SequelCalendar/config')
+    if (!res?.success || !res.data?.config) throw new Error('配置暂不可用')
     if (res && res.success && res.data) {
       if (Array.isArray(res.data.available_libraries) && res.data.available_libraries.length) {
         availableLibraries.value = res.data.available_libraries
@@ -183,6 +188,11 @@ async function load() {
         }
       }
     }
+    ready.value = true
+    props.api.get('plugin/SequelCalendar/libraries').then(result => {
+      const names = result?.data?.available_libraries
+      if (Array.isArray(names) && names.length) availableLibraries.value = names
+    }).catch(() => { /* keep cached libraries */ })
   } catch (err) {
     msg.value = { text: `读取配置失败：${err.message || err}`, type: 'error' }
   }

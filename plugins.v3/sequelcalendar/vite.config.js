@@ -30,10 +30,25 @@ export default defineConfig({
       },
       format: 'esm',
     }),
+    {
+      name: 'omit-unused-host-vuetify-css',
+      enforce: 'post',
+      generateBundle(_, bundle) {
+        for (const name of Object.keys(bundle)) {
+          if (!name.startsWith('assets/__federation_shared_vuetify/styles-') || !name.endsWith('.css')) continue
+          const leaf = name.split('/').pop()
+          const used = Object.values(bundle).some(file =>
+            file.fileName !== name && (String(file.code || file.source || '').includes(leaf) ||
+              file.viteMetadata?.importedCss?.has(name)))
+          if (!used) delete bundle[name]
+        }
+      },
+    },
   ],
   build: {
     target: 'esnext',
-    minify: false,
+    minify: 'esbuild',
+    cssMinify: true,
     cssCodeSplit: true,
   },
   css: {

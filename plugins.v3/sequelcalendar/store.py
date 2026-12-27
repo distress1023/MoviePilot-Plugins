@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 import sqlite3
 import threading
 import time
@@ -22,10 +23,47 @@ class SequelStore:
         conn.row_factory = sqlite3.Row
         return conn
 
+    @contextmanager
+    def reader(self, conn=None):
+        """One short, consistent snapshot per request. Never share connections across threads."""
+        if conn is not None:
+            yield conn
+            return
+        db = self._connect()
+        try:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            yield db
+        finally:
+            db.close()
+
+    @staticmethod
+    def _touch(conn):
+        conn.execute("INSERT INTO meta_state(key,value) VALUES('revision','1') "
+                     "ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1")
+
+    def snapshot(self):
+        # Include ignored rows for local faceting. Keep synopses and internal fields server-side.
+        with self.reader() as db:
+            rev = self.get_meta("revision", "0", conn=db)
+            summary = self.get_meta_json("last_summary", conn=db)
+            rows = db.execute("""
+                SELECT item_key, media_type, tmdb_id, season_number, title, original_title,
+                       release_date, vote_average, source_library, source_titles, collection_name,
+                       bucket, poster_path, is_subscribed, is_ignored, updated_at, episode_count
+                FROM sequel_items ORDER BY rowid
+            """).fetchall()
+        return {"revision": rev, "last_summary": summary, "items": [dict(r) for r in rows]}
+
     def _init_db(self) -> None:
         with self._lock:
             conn = self._connect()
             try:
+                try:
+                    conn.execute("PRAGMA journal_mode=WAL").fetchone()
+                except sqlite3.OperationalError:
+                    # Busy or unsupported filesystem. Keep the existing journal mode.
+                    pass
                 conn.executescript(
                     """
                     CREATE TABLE IF NOT EXISTS tmdb_movie_cache (
@@ -117,16 +155,12 @@ class SequelStore:
 
     def list_logs(self, limit: int = 200) -> List[Dict[str, Any]]:
         lim = max(1, min(400, int(limit or 200)))
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    "SELECT id, ts, level, message FROM run_logs ORDER BY id DESC LIMIT ?",
-                    (lim,),
-                ).fetchall()
-                return [dict(r) for r in rows]
-            finally:
-                conn.close()
+        with self.reader() as conn:
+            rows = conn.execute(
+                "SELECT id, ts, level, message FROM run_logs ORDER BY id DESC LIMIT ?",
+                (lim,),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def clear_logs(self) -> None:
         with self._lock:
@@ -138,14 +172,10 @@ class SequelStore:
                 conn.close()
 
     # ---- meta state ----
-    def get_meta(self, key: str, default: str = "") -> str:
-        with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute("SELECT value FROM meta_state WHERE key=?", (key,)).fetchone()
-                return str(row["value"]) if row else default
-            finally:
-                conn.close()
+    def get_meta(self, key: str, default: str = "", conn=None) -> str:
+        with self.reader(conn) as conn:
+            row = conn.execute("SELECT value FROM meta_state WHERE key=?", (key,)).fetchone()
+            return str(row["value"]) if row else default
 
     def set_meta(self, key: str, value: str) -> None:
         with self._lock:
@@ -160,8 +190,8 @@ class SequelStore:
             finally:
                 conn.close()
 
-    def get_meta_json(self, key: str, default: Any = None) -> Any:
-        raw = self.get_meta(key, "")
+    def get_meta_json(self, key: str, default: Any = None, conn=None) -> Any:
+        raw = self.get_meta(key, "", conn=conn)
         if not raw:
             return default
         try:
@@ -174,19 +204,20 @@ class SequelStore:
 
     # ---- TMDB caches ----
     def get_movie_cache_map(self) -> Dict[int, Dict[str, Any]]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute("SELECT * FROM tmdb_movie_cache").fetchall()
-                return {int(r["tmdb_id"]): dict(r) for r in rows}
-            finally:
-                conn.close()
+        with self.reader() as conn:
+            rows = conn.execute("SELECT * FROM tmdb_movie_cache").fetchall()
+            return {int(r["tmdb_id"]): dict(r) for r in rows}
 
     def upsert_movie_cache(self, rec: Dict[str, Any]) -> None:
+        self.upsert_movie_batch([rec])
+
+    def upsert_movie_batch(self, records) -> None:
+        if not records:
+            return
         with self._lock:
             conn = self._connect()
             try:
-                conn.execute(
+                conn.executemany(
                     """
                     INSERT INTO tmdb_movie_cache(tmdb_id, collection_id, collection_name, title, release_date, checked_at)
                     VALUES(?, ?, ?, ?, ?, ?)
@@ -198,42 +229,57 @@ class SequelStore:
                         checked_at=excluded.checked_at
                     """,
                     (
-                        int(rec["tmdb_id"]),
-                        int(rec.get("collection_id") or 0),
-                        str(rec.get("collection_name") or ""),
-                        str(rec.get("title") or ""),
-                        str(rec.get("release_date") or ""),
-                        float(rec.get("checked_at") or time.time()),
+                        (
+                            int(rec["tmdb_id"]),
+                            int(rec.get("collection_id") or 0),
+                            str(rec.get("collection_name") or ""),
+                            str(rec.get("title") or ""),
+                            str(rec.get("release_date") or ""),
+                            float(rec.get("checked_at") or time.time()),
+                        )
+                        for rec in records
                     ),
                 )
                 conn.commit()
             finally:
                 conn.close()
 
-    def get_collection_cache(self, collection_id: int) -> Optional[Dict[str, Any]]:
-        with self._lock:
-            conn = self._connect()
+    def get_collection_cache_map(self, ids=None):
+        with self.reader() as conn:
+            if ids is None:
+                rows = conn.execute("SELECT * FROM tmdb_collection_cache").fetchall()
+            else:
+                keys = list(ids)
+                rows = []
+                for i in range(0, len(keys), 800):
+                    batch = keys[i:i + 800]
+                    marks = ",".join("?" for _ in batch)
+                    rows.extend(conn.execute(
+                        f"SELECT * FROM tmdb_collection_cache WHERE collection_id IN ({marks})", batch
+                    ).fetchall())
+        result = {}
+        for row in rows:
+            out = dict(row)
             try:
-                row = conn.execute(
-                    "SELECT * FROM tmdb_collection_cache WHERE collection_id=?",
-                    (int(collection_id),),
-                ).fetchone()
-                if not row:
-                    return None
-                out = dict(row)
-                try:
-                    out["parts"] = json.loads(out.get("parts_json") or "[]")
-                except Exception:
-                    out["parts"] = []
-                return out
-            finally:
-                conn.close()
+                out["parts"] = json.loads(out.get("parts_json") or "[]")
+            except (ValueError, TypeError):
+                out["parts"] = []
+            result[out["collection_id"]] = out
+        return result
+
+    def get_collection_cache(self, collection_id: int) -> Optional[Dict[str, Any]]:
+        return self.get_collection_cache_map([int(collection_id)]).get(int(collection_id))
 
     def upsert_collection_cache(self, collection_id: int, name: str, parts: List[Dict[str, Any]]) -> None:
+        self.upsert_collection_batch([(collection_id, name, parts)])
+
+    def upsert_collection_batch(self, records) -> None:
+        if not records:
+            return
         with self._lock:
             conn = self._connect()
             try:
-                conn.execute(
+                conn.executemany(
                     """
                     INSERT INTO tmdb_collection_cache(collection_id, name, parts_json, checked_at)
                     VALUES(?, ?, ?, ?)
@@ -243,10 +289,13 @@ class SequelStore:
                         checked_at=excluded.checked_at
                     """,
                     (
-                        int(collection_id),
-                        str(name or ""),
-                        json.dumps(parts, ensure_ascii=False, separators=(",", ":")),
-                        time.time(),
+                        (
+                            int(collection_id),
+                            str(name or ""),
+                            json.dumps(parts, ensure_ascii=False, separators=(",", ":")),
+                            time.time(),
+                        )
+                        for collection_id, name, parts in records
                     ),
                 )
                 conn.commit()
@@ -254,27 +303,28 @@ class SequelStore:
                 conn.close()
 
     def get_tv_cache_map(self) -> Dict[int, Dict[str, Any]]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute("SELECT * FROM tmdb_tv_cache").fetchall()
-                out: Dict[int, Dict[str, Any]] = {}
-                for r in rows:
-                    d = dict(r)
-                    try:
-                        d["seasons"] = json.loads(d.get("seasons_json") or "[]")
-                    except Exception:
-                        d["seasons"] = []
-                    out[int(d["tmdb_id"])] = d
-                return out
-            finally:
-                conn.close()
+        with self.reader() as conn:
+            rows = conn.execute("SELECT * FROM tmdb_tv_cache").fetchall()
+            out: Dict[int, Dict[str, Any]] = {}
+            for r in rows:
+                d = dict(r)
+                try:
+                    d["seasons"] = json.loads(d.get("seasons_json") or "[]")
+                except Exception:
+                    d["seasons"] = []
+                out[int(d["tmdb_id"])] = d
+            return out
 
     def upsert_tv_cache(self, rec: Dict[str, Any]) -> None:
+        self.upsert_tv_batch([rec])
+
+    def upsert_tv_batch(self, records) -> None:
+        if not records:
+            return
         with self._lock:
             conn = self._connect()
             try:
-                conn.execute(
+                conn.executemany(
                     """
                     INSERT INTO tmdb_tv_cache(
                         tmdb_id, name, original_name, status, poster_path, vote_average, seasons_json, checked_at
@@ -289,14 +339,17 @@ class SequelStore:
                         checked_at=excluded.checked_at
                     """,
                     (
-                        int(rec["tmdb_id"]),
-                        str(rec.get("name") or ""),
-                        str(rec.get("original_name") or ""),
-                        str(rec.get("status") or ""),
-                        str(rec.get("poster_path") or ""),
-                        float(rec.get("vote_average") or 0.0),
-                        json.dumps(rec.get("seasons") or [], ensure_ascii=False, separators=(",", ":")),
-                        float(rec.get("checked_at") or time.time()),
+                        (
+                            int(rec["tmdb_id"]),
+                            str(rec.get("name") or ""),
+                            str(rec.get("original_name") or ""),
+                            str(rec.get("status") or ""),
+                            str(rec.get("poster_path") or ""),
+                            float(rec.get("vote_average") or 0.0),
+                            json.dumps(rec.get("seasons") or [], ensure_ascii=False, separators=(",", ":")),
+                            float(rec.get("checked_at") or time.time()),
+                        )
+                        for rec in records
                     ),
                 )
                 conn.commit()
@@ -309,6 +362,7 @@ class SequelStore:
         items: List[Dict[str, Any]],
         active_subscribe_map: Dict[str, int],
         prune_missing: bool = True,
+        preserve_flags: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         newly_discovered: List[Dict[str, Any]] = []
@@ -325,7 +379,8 @@ class SequelStore:
                     key = str(it["item_key"])
                     keep_keys.add(key)
                     prev = existing.get(key)
-                    sub_id = active_subscribe_map.get(key)
+                    # A scan can take minutes. Live/manual writes since its start take precedence.
+                    sub_id = prev["subscribe_id"] if preserve_flags and prev else active_subscribe_map.get(key)
                     is_sub = 1 if sub_id is not None else 0
                     is_ignored = int(prev["is_ignored"]) if prev else 0
                     first_seen = str(prev["first_seen_at"]) if (prev and prev.get("first_seen_at")) else now_str
@@ -364,6 +419,15 @@ class SequelStore:
                             subscribe_id=excluded.subscribe_id,
                             subscribed_at=excluded.subscribed_at,
                             updated_at=excluded.updated_at
+                        WHERE (title, season_name, original_title, release_date, year, status,
+                               poster_path, vote_average, overview, episode_count, collection_name,
+                               source_library, source_titles, bucket, is_subscribed, subscribe_id)
+                           IS NOT (excluded.title, excluded.season_name, excluded.original_title,
+                                   excluded.release_date, excluded.year, excluded.status,
+                                   excluded.poster_path, excluded.vote_average, excluded.overview,
+                                   excluded.episode_count, excluded.collection_name, excluded.source_library,
+                                   excluded.source_titles, excluded.bucket, excluded.is_subscribed,
+                                   excluded.subscribe_id)
                         """,
                         (
                             key,
@@ -403,6 +467,8 @@ class SequelStore:
                     if stale_keys:
                         conn.executemany("DELETE FROM sequel_items WHERE item_key=?", [(k,) for k in stale_keys])
 
+                if conn.total_changes:
+                    self._touch(conn)
                 conn.commit()
                 total_cnt = conn.execute("SELECT count(*) FROM sequel_items WHERE is_ignored=0").fetchone()[0]
                 return newly_discovered, int(total_cnt)
@@ -422,13 +488,9 @@ class SequelStore:
                 conn.close()
 
     def get_item(self, item_key: str) -> Optional[Dict[str, Any]]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute("SELECT * FROM sequel_items WHERE item_key=?", (str(item_key),)).fetchone()
-                return dict(row) if row else None
-            finally:
-                conn.close()
+        with self.reader() as conn:
+            row = conn.execute("SELECT * FROM sequel_items WHERE item_key=?", (str(item_key),)).fetchone()
+            return dict(row) if row else None
 
     def set_ignored(self, item_key: str, ignored: bool) -> bool:
         with self._lock:
@@ -438,6 +500,8 @@ class SequelStore:
                     "UPDATE sequel_items SET is_ignored=? WHERE item_key=?",
                     (1 if ignored else 0, str(item_key)),
                 )
+                if conn.total_changes:
+                    self._touch(conn)
                 conn.commit()
                 return cur.rowcount > 0
             finally:
@@ -452,6 +516,8 @@ class SequelStore:
                     "UPDATE sequel_items SET is_subscribed=1, subscribe_id=?, subscribed_at=?, is_ignored=0 WHERE item_key=?",
                     (subscribe_id, now_str, str(item_key)),
                 )
+                if conn.total_changes:
+                    self._touch(conn)
                 conn.commit()
                 return cur.rowcount > 0
             finally:
@@ -477,6 +543,8 @@ class SequelStore:
                             (new_sub, sid, sub_at, k),
                         )
                         changed += 1
+                if conn.total_changes:
+                    self._touch(conn)
                 conn.commit()
             finally:
                 conn.close()
@@ -538,6 +606,7 @@ class SequelStore:
         media_type: str = "all",
         library: str = "all",
         search: str = "",
+        conn=None,
     ) -> Dict[str, Any]:
         """
         True faceted counts so every pill/tab number matches what the user will see when clicking it:
@@ -549,53 +618,49 @@ class SequelStore:
         type_counts = {"all": 0, "movie": 0, "tv": 0}
         library_counts: Dict[str, int] = {}
 
-        with self._lock:
-            conn = self._connect()
-            try:
-                # 1. Tab counts (filtered by media_type + library + search)
-                w_tab, p_tab = self._build_where(tab=None, media_type=media_type, library=library, search=search)
-                rows_tab = conn.execute(
-                    f"SELECT bucket, is_ignored, is_subscribed, count(*) AS cnt FROM sequel_items{w_tab} "
-                    "GROUP BY bucket, is_ignored, is_subscribed",
-                    p_tab,
-                ).fetchall()
-                for r in rows_tab:
-                    cnt = int(r["cnt"])
-                    if int(r["is_ignored"] or 0):
-                        tab_counts["ignored"] += cnt
-                        continue
-                    tab_counts["total"] += cnt
-                    if int(r["is_subscribed"] or 0):
-                        tab_counts["subscribed"] += cnt
-                    bkt = str(r["bucket"] or "tbd")
-                    if bkt in ("upcoming", "released", "tbd"):
-                        tab_counts[bkt] += cnt
+        with self.reader(conn) as conn:
+            # 1. Tab counts (filtered by media_type + library + search)
+            w_tab, p_tab = self._build_where(tab=None, media_type=media_type, library=library, search=search)
+            rows_tab = conn.execute(
+                f"SELECT bucket, is_ignored, is_subscribed, count(*) AS cnt FROM sequel_items{w_tab} "
+                "GROUP BY bucket, is_ignored, is_subscribed",
+                p_tab,
+            ).fetchall()
+            for r in rows_tab:
+                cnt = int(r["cnt"])
+                if int(r["is_ignored"] or 0):
+                    tab_counts["ignored"] += cnt
+                    continue
+                tab_counts["total"] += cnt
+                if int(r["is_subscribed"] or 0):
+                    tab_counts["subscribed"] += cnt
+                bkt = str(r["bucket"] or "tbd")
+                if bkt in ("upcoming", "released", "tbd"):
+                    tab_counts[bkt] += cnt
 
-                # 2. Media type counts (filtered by tab + library + search)
-                w_mt, p_mt = self._build_where(tab=tab, media_type=None, library=library, search=search)
-                rows_mt = conn.execute(
-                    f"SELECT media_type, count(*) AS cnt FROM sequel_items{w_mt} GROUP BY media_type",
-                    p_mt,
-                ).fetchall()
-                for r in rows_mt:
-                    mt = str(r["media_type"] or "")
-                    cnt = int(r["cnt"])
-                    type_counts["all"] += cnt
-                    if mt in ("movie", "tv"):
-                        type_counts[mt] += cnt
+            # 2. Media type counts (filtered by tab + library + search)
+            w_mt, p_mt = self._build_where(tab=tab, media_type=None, library=library, search=search)
+            rows_mt = conn.execute(
+                f"SELECT media_type, count(*) AS cnt FROM sequel_items{w_mt} GROUP BY media_type",
+                p_mt,
+            ).fetchall()
+            for r in rows_mt:
+                mt = str(r["media_type"] or "")
+                cnt = int(r["cnt"])
+                type_counts["all"] += cnt
+                if mt in ("movie", "tv"):
+                    type_counts[mt] += cnt
 
-                # 3. Library counts (filtered by tab + media_type + search)
-                w_lib, p_lib = self._build_where(tab=tab, media_type=media_type, library=None, search=search)
-                rows_lib = conn.execute(
-                    f"SELECT source_library, count(*) AS cnt FROM sequel_items{w_lib} GROUP BY source_library",
-                    p_lib,
-                ).fetchall()
-                for r in rows_lib:
-                    lib_name = str(r["source_library"] or "")
-                    if lib_name:
-                        library_counts[lib_name] = int(r["cnt"])
-            finally:
-                conn.close()
+            # 3. Library counts (filtered by tab + media_type + search)
+            w_lib, p_lib = self._build_where(tab=tab, media_type=media_type, library=None, search=search)
+            rows_lib = conn.execute(
+                f"SELECT source_library, count(*) AS cnt FROM sequel_items{w_lib} GROUP BY source_library",
+                p_lib,
+            ).fetchall()
+            for r in rows_lib:
+                lib_name = str(r["source_library"] or "")
+                if lib_name:
+                    library_counts[lib_name] = int(r["cnt"])
 
         return {
             "tab_counts": tab_counts,
@@ -612,6 +677,7 @@ class SequelStore:
         sort: str = "smart",
         page: int = 1,
         page_size: int = 50,
+        conn=None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         where_sql, params = self._build_where(tab=tab, media_type=media_type, library=library, search=search)
 
@@ -635,19 +701,15 @@ class SequelStore:
                     "vote_average DESC, title ASC"
                 )
 
-        with self._lock:
-            conn = self._connect()
-            try:
-                total = int(conn.execute(f"SELECT count(*) FROM sequel_items{where_sql}", params).fetchone()[0])
-                if int(page_size) <= 0:
-                    rows = conn.execute(f"SELECT * FROM sequel_items{where_sql} {order_sql}", params).fetchall()
-                else:
-                    lim = max(1, int(page_size))
-                    offset = max(0, (max(1, int(page)) - 1) * lim)
-                    rows = conn.execute(
-                        f"SELECT * FROM sequel_items{where_sql} {order_sql} LIMIT ? OFFSET ?",
-                        params + [lim, offset],
-                    ).fetchall()
-                return [dict(r) for r in rows], total
-            finally:
-                conn.close()
+        with self.reader(conn) as conn:
+            total = int(conn.execute(f"SELECT count(*) FROM sequel_items{where_sql}", params).fetchone()[0])
+            if int(page_size) <= 0:
+                rows = conn.execute(f"SELECT * FROM sequel_items{where_sql} {order_sql}", params).fetchall()
+            else:
+                lim = max(1, int(page_size))
+                offset = max(0, (max(1, int(page)) - 1) * lim)
+                rows = conn.execute(
+                    f"SELECT * FROM sequel_items{where_sql} {order_sql} LIMIT ? OFFSET ?",
+                    params + [lim, offset],
+                ).fetchall()
+            return [dict(r) for r in rows], total

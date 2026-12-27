@@ -28,7 +28,7 @@
 | 插件 | 目录 | 当前版本 | 备注 |
 | :--- | :--- | :---: | :--- |
 | **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.14`** | 115 同名换新、旧版回收重试、无视频目录自下而上清理与入口保护，保留 Gemini 自动切换及 ED2K 定制 |
-| **续集日历 (`SequelCalendar`)** | `plugins.v3/sequelcalendar` | **`v1.2.0`** | 最新 commit `4830ac1`；独立 Vue 3 海报墙日历、三维联动计数、50/100/全部、实时日志、纯手动点订 |
+| **续集日历 (`SequelCalendar`)** | `plugins.v3/sequelcalendar` | **`v1.3.0`** | 可视行海报墙、轻量快照、本地三维筛选与排序、按需日志、仅手动点击订阅 |
 | **CustomSiteLogin** | `plugins.v3/customsitelogin` | **`v1.8.6`** | 已移除颠影；色花堂恢复 MP CookieCloud 并兼容 `.org`/`.net` |
 | **EmbyRating** | `plugins.v3/embyrating` | **`v1.1.0`** | Emby API 直连双评分库 |
 | **Ed2kFileNotify** | `plugins.v3/ed2kfilenotify` | **`v1.0.0`** | 本地文件 eD2k 链接与通知 |
@@ -54,20 +54,20 @@
 
 ---
 
-## 三点五、续集日历（`SequelCalendar v1.2.0`）架构与维护规范
+## 三点五、续集日历（`SequelCalendar v1.3.0`）架构与维护规范
 
 - **定位与红线**：个人 Emby 媒体库专属续集日历。**严禁自动创建 MoviePilot 订阅**——定时任务仅增量扫描并可选推送提醒，**必须仅在用户手动点击卡片/详情页「订阅」按钮后**，才通过 `POST /plugin/SequelCalendar/subscribe` 调用 `SubscribeChain().add()`。
 - **默认监控的 7 个 Emby 栏目**：`外语影片`、`外语剧集`、`日韩剧集`、`华语电影`、`华语剧集`、`动画电影`、`动画剧集`（自动排除综艺纪录片/B站视频/演唱会/成人库）。
 - **核心文件**（`plugins.v3/sequelcalendar/`）：
   - `emby_reader.py`：只读 Emby HTTP 客户端，自动复用 `MediaServerHelper` / `SystemConfigOper` 已启用的 Emby 配置，一次性分页拉取 `Movie,Series` 与 `Season` 精确季号（7 库 ~4,650 部影视实测耗时 ~2.3s）。
-  - `store.py`：SQLite 数据与缓存库（运行路径 `/config/plugins/SequelCalendar/sequel_calendar.db`，表：`tmdb_movie_cache`、`tmdb_collection_cache`、`tmdb_tv_cache`、`sequel_items`、`meta_state`、`run_logs`）；实现 `get_faceted_counts()` 三维联动统计、`query_items(page_size=0)` 全量显示与多种排序。
+  - `store.py`：SQLite 数据与缓存库（运行路径 `/config/plugins/SequelCalendar/sequel_calendar.db`，表：`tmdb_movie_cache`、`tmdb_collection_cache`、`tmdb_tv_cache`、`sequel_items`、`meta_state`、`run_logs`）；实现 `get_faceted_counts()` 三维联动统计、`query_items(page_size=0)` 全量显示与多种排序。 v1.3.0 在支持时启用 WAL，读请求独立事务，列表变更与 revision 在同一事务内提交。
   - `scanner.py`：先扫剧集并提前落盘、再并发扫电影系列并比对 Collection；支持分层 TTL（已完结剧集 & 5 年以上独立老片 30 天、系列电影 3 天、连载剧 24h）及双通道实时日志。
-  - `__init__.py`：`get_render_mode() -> ("vue", "dist/assets")`，提供 `/config`、`/items`、`/logs`、`/logs/clear`、`/subscribe`、`/ignore`、`/scan`、`/stop`、`/sync_subscribes`、`/status` REST API；打开日历每 20s 节流自动对齐 MP `SubscribeOper` 订阅状态。
-  - `src/components/Page.vue` & `Config.vue`：独立 Vue 3 Module Federation 前端（Vite 5 + `@originjs/vite-plugin-federation`）。
+  - `__init__.py`：`get_render_mode() -> ("vue", "dist/assets")`，提供 `/config`、`/items`、`/snapshot`、`/progress`、`/detail`、`/libraries`、`/logs`、`/logs/clear`、`/subscribe`、`/ignore`、`/scan`、`/stop`、`/sync_subscribes`、`/status` REST API；打开日历后后台单任务对齐 MP（最短 20 秒间隔） `SubscribeOper` 订阅状态。
+  - `src/components/Page.vue`、`PosterWall.vue`、`PosterCard.vue`、`Config.vue` 和 `calendar.js` 组成 Vue 3 Module Federation 前端。保持行高与卡片两行文字加按钮的尺寸一致。改动排序或筛选需对照 SQLite 语义及三维计数。
 - **前端改动构建要求**（容器与 fnOS 宿主机均无 Node.js）：
   - 修改 `src/` 后，需在有 Node.js 的本机（Windows 下用 `npm.cmd install && npm.cmd run build`）编译生成 `dist/assets/`（含 `remoteEntry.js`），切勿提交 `node_modules/` 与 `package-lock.json`。
   - 同步到 `/config/local_plugins/JavOrganizer/plugins.v3/sequelcalendar`、`/config/plugin-repo/plugins.v3/sequelcalendar`、`/app/app/plugins/sequelcalendar`，并更新两处 `package.v3.json`，提示用户浏览器 `Ctrl + F5` 强刷加载新联邦 JS。
-- **单元测试**：`tests/test_sequelcalendar.py`（全仓当前共 **91 项单元测试**，运行 `docker exec moviepilot-v3 bash /config/local_plugins/sync_javorganizer_github.sh "<msg>"` 自动执行全量单测 + 脱敏扫描 + 提交推送）。
+- **单元测试**：`tests/test_sequelcalendar.py`（全仓当前共 **100 项单元测试**，运行 `docker exec moviepilot-v3 bash /config/local_plugins/sync_javorganizer_github.sh "<msg>"` 自动执行全量单测 + 脱敏扫描 + 提交推送）。 在前端目录另运行 `npm.cmd test`（5 项）。
 
 ---
 
@@ -126,3 +126,10 @@
   - **同名换新**。移动模式下由 `cloud115_replace_existing` 单独控制，默认关闭，本机已开启。先暂存旧视频，整理并核对新文件 ID、路径和大小，再回收旧版。回收失败将记录写入 `cloud115_state` 的 `pending_replacements:<storage>`，后续扫描复核后重试。保留 qB 和本地同名规则。
   - **目录清理**。移动模式开启清理后从子目录向上复查，保护监控根目录和 `cloud115_keep_dirs` 指定的转存入口。仅回收空目录及符合清理规则的附属文件目录。发现新文件、视频、未知内容或未清理子目录时保留。待清理目录不进入 6 小时跳过缓存，每轮最多尝试 20 个目录，尝试间隔 4 秒，失败后暂停本轮并等待下一轮复核。
   - **现场与发布核验**。此前已核实 51 部换新、旧视频回收及播放链接更新，另分 12 批回收 113 个历史残留目录。本次发布前全量单测 91 项通过，仓库、本地市场及运行目录的 MediaTidy 文件一致。MP 已热重载 v1.5.14 并注册 4 个服务。其他插件和本地市场独有条目均保留。
+
+- **2026-12-27（`SequelCalendar v1.3.0`，基于 `ba977c3`）**。仅升级续集日历。NAS 于 09:57:35 热重载成功，仓库、插件市场、运行目录的文件一致。MediaTidy v1.5.14 三处指纹不变，本地市场独有的 YingdianSign 等条目保留。未重启容器。
+  - **交互与渲染**。首次访问默认 50 条，保留显式选择全部。按可视网格行挂载卡片，保留月份时间轴、紫色界面、2:3 海报、详情和日志。角标改半透明底色，保留头部、弹窗毛玻璃。图片异步解码，复用 w342 缓存，低像素密度且开启省流时用 w185。
+  - **接口与扫描**。原 `/items` 继续兼容。`/snapshot` 一次提供全量精简字段（含忽略条目），前端本地搜索、排序、计数和分页。简介单独请求，日志按需读取。可见页面在扫描时约 2.2 秒、空闲时约 30 秒串行检查进度，数据变化或扫描结束后再刷新快照。设置页异步获取栏目并缓存 5 分钟。批量读写 TMDB 缓存，跳过未变记录，降低进度落盘频率。
+  - **手动订阅红线**。扫描、定时任务、后台状态同步均不会创建订阅。仅卡片或详情手动点击后通过 `POST /subscribe` 调用 `SubscribeChain().add()`。同步读取失败保留旧标记，扫描中的手动订阅优先于旧数据。测试仅使用模拟订阅，不触发生产扫描或创建真实订阅。
+  - **验证**。容器隔离全仓 100 项单测、前端 5 项测试通过。用真实记录的脱敏排序字段对照 SQLite，240 组筛选、排序与计数一致。NAS 运行代码对生产库只读采样 50 次（不含网络、鉴权和异步同步），完整旧接口组装及序列化中位 41.12 ms，新快照 18.28 ms（537006 字节），进度 0.63 ms。633 个系列批读中位 20.75 ms。上线 WAL 生效，quick_check 正常，1061 条记录、4 条已订阅、0 条忽略。
+  - **前端对照**。本机 Edge 无头模式加载新旧联邦构建，模拟 1061 条和图片，全部模式 1380×860，三轮初始双帧中位 228→49 ms，27 次切换双帧中位 165→33 ms，初始卡片 1061→16，滚动时最多挂载 64 张。滚动帧间隔 P95 有波动，不代表用户设备固定帧率。已验证窄屏换列、日志、翻页、手动操作和进度刷新。生产接口匿名访问返回 401，未取用登录凭据。

@@ -202,6 +202,9 @@
         </div>
       </div>
 
+      <div v-else-if="failed && !rows.length" class="sc-empty">
+        <button class="sc-btn sc-btn-ghost" @click="refresh">重新加载日历</button>
+      </div>
       <!-- 空态 -->
       <div v-else-if="!items.length" class="sc-empty">
         <v-icon icon="mdi-movie-open-outline" size="38" class="sc-empty-ico" />
@@ -221,105 +224,8 @@
       </div>
 
       <!-- 分组海报墙 -->
-      <div v-else class="sc-groups">
-        <div v-for="grp in groupedItems" :key="grp.key" class="sc-group">
-          <div class="sc-group-head">
-            <span class="sc-group-dot" :class="'dot-' + grp.tone" />
-            <span class="sc-group-title">{{ grp.title }}</span>
-            <span class="sc-group-cnt">{{ grp.countText }}</span>
-          </div>
-
-          <div class="sc-grid">
-            <article
-              v-for="item in grp.items"
-              :key="item.item_key"
-              class="sc-card"
-              :class="{ subscribed: item.is_subscribed }"
-            >
-              <!-- 2:3 海报区 -->
-              <div class="sc-poster-wrap" @click="openDetail(item)">
-                <img
-                  v-if="item.poster_url"
-                  :src="item.poster_url"
-                  :alt="item.title"
-                  class="sc-poster"
-                  loading="lazy"
-                />
-                <div v-else class="sc-poster-fallback">
-                  <v-icon :icon="item.media_type === 'tv' ? 'mdi-television-classic' : 'mdi-filmstrip'" size="28" />
-                  <span>{{ item.title }}</span>
-                </div>
-
-                <!-- 左上角倒计时毛玻璃角标 -->
-                <span class="sc-tag-tl" :class="'tone-' + badgeInfo(item).tone">
-                  {{ badgeInfo(item).text }}
-                </span>
-
-                <!-- 右上角评分 -->
-                <span v-if="item.vote_average > 0" class="sc-tag-tr">
-                  ★ {{ Number(item.vote_average).toFixed(1) }}
-                </span>
-
-                <!-- 左下角季号 -->
-                <span v-if="item.media_type === 'tv' && item.season_number > 0" class="sc-tag-bl">
-                  S{{ String(item.season_number).padStart(2, '0') }}
-                </span>
-
-                <!-- 右下角已订阅勾 -->
-                <span v-if="item.is_subscribed" class="sc-tag-br" title="已在 MoviePilot 订阅">
-                  <v-icon icon="mdi-check" size="13" />
-                </span>
-              </div>
-
-              <!-- 海报下方极简信息（无重复文案，清晰展示日期/库内来源） -->
-              <div class="sc-card-foot">
-                <div class="sc-card-name" :title="displayTitle(item)" @click="openDetail(item)">
-                  {{ displayTitle(item) }}
-                </div>
-                <div class="sc-card-meta" :title="cardSubTooltip(item)">
-                  {{ cardSubLine(item) }}
-                </div>
-
-                <div class="sc-card-ops">
-                  <template v-if="item.is_ignored">
-                    <button
-                      class="sc-op-btn sc-op-restore"
-                      :disabled="busyKey === item.item_key"
-                      @click="toggleIgnore(item, false)"
-                    >
-                      <v-icon icon="mdi-restore" size="14" />
-                      <span>恢复显示</span>
-                    </button>
-                  </template>
-                  <template v-else>
-                    <button
-                      v-if="!item.is_subscribed"
-                      class="sc-op-btn sc-op-sub"
-                      :disabled="busyKey === item.item_key"
-                      @click="subscribeOne(item)"
-                    >
-                      <v-icon icon="mdi-plus" size="14" />
-                      <span>{{ busyKey === item.item_key ? '订阅中...' : '订阅' }}</span>
-                    </button>
-                    <div v-else class="sc-op-done">
-                      <v-icon icon="mdi-check-circle-outline" size="14" />
-                      <span>已订阅</span>
-                    </div>
-                    <button
-                      class="sc-op-hide"
-                      title="忽略不追"
-                      :disabled="busyKey === item.item_key"
-                      @click="toggleIgnore(item, true)"
-                    >
-                      <v-icon icon="mdi-eye-off-outline" size="14" />
-                    </button>
-                  </template>
-                </div>
-              </div>
-            </article>
-          </div>
-        </div>
-      </div>
+      <PosterWall v-else :groups="groupedItems" :busy-key="busyKey" :day="today"
+        @detail="openDetail" @subscribe="subscribeOne" @ignore="toggleIgnore" />
 
       <!-- 底部分页与条数控制栏 -->
       <div v-if="total > 0" class="sc-pager">
@@ -370,7 +276,7 @@
         </button>
         <div class="sc-modal-body">
           <div class="sc-modal-poster-col">
-            <img v-if="detailItem.poster_url" :src="detailItem.poster_url" :alt="detailItem.title" class="sc-modal-poster" />
+            <img v-if="detailItem.poster_url" :src="detailItem.poster_url" :alt="detailItem.title" decoding="async" class="sc-modal-poster" />
             <div v-else class="sc-modal-poster sc-poster-fallback">
               <v-icon icon="mdi-filmstrip" size="36" />
             </div>
@@ -463,7 +369,9 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, shallowRef, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import PosterWall from './PosterWall.vue'
+import { badgeInfo, displayTitle, posterUrl, savedSize, selectItems } from './calendar.js'
 
 const props = defineProps({
   model: { type: Object, default: () => ({}) },
@@ -472,7 +380,7 @@ const props = defineProps({
 const emit = defineEmits(['action', 'switch', 'close'])
 
 const rootEl = ref(null)
-const version = ref('1.2.0')
+const version = ref('1.3.0')
 const activeTab = ref('calendar')
 const filterType = ref('all')
 const filterLibrary = ref('all')
@@ -488,8 +396,7 @@ const pageSizeOptions = [
 
 function loadSavedPageSize() {
   try {
-    const v = Number(localStorage.getItem('sc_page_size'))
-    if (v === 50 || v === 100 || v === 0) return v
+    return savedSize(localStorage.getItem('sc_page_size'))
   } catch {}
   return 50
 }
@@ -501,11 +408,18 @@ const startingScan = ref(false)
 const syncingSubs = ref(false)
 const busyKey = ref('')
 
-const items = ref([])
-const total = ref(0)
-const tabCounts = ref({ total: 0, upcoming: 0, released: 0, tbd: 0, subscribed: 0, ignored: 0 })
-const typeCounts = ref({ all: 0, movie: 0, tv: 0 })
-const libraryCounts = ref({})
+const today = ref(new Date().setHours(0, 0, 0, 0))
+const rows = shallowRef([])
+const result = computed(() => selectItems(rows.value, activeTab.value === 'logs' ? 'calendar' : activeTab.value,
+  filterType.value, filterLibrary.value, searchQuery.value, sortMode.value))
+const total = computed(() => result.value.list.length)
+const items = computed(() => {
+  const size = pageSize.value
+  return size ? result.value.list.slice((page.value - 1) * size, page.value * size) : result.value.list
+})
+const tabCounts = computed(() => result.value.tabs)
+const typeCounts = computed(() => result.value.types)
+const libraryCounts = computed(() => result.value.libraries)
 const trackedLibraries = ref([])
 const progress = ref({ running: false, stage: '', done: 0, total: 1 })
 const lastSummary = ref(null)
@@ -514,7 +428,6 @@ const detailItem = ref(null)
 
 const toast = ref({ show: false, text: '', type: 'info' })
 let toastTimer = null
-let searchTimer = null
 let pollTimer = null
 
 function showToast(text, type = 'info') {
@@ -591,65 +504,9 @@ function shortTime(ts) {
   return String(ts).slice(5, 16)
 }
 
-function displayTitle(item) {
-  if (!item) return ''
-  if (item.media_type === 'tv' && Number(item.season_number) > 0) {
-    return `${item.title} · 第${item.season_number}季`
-  }
-  return item.title
-}
-
-function cleanSourceShort(item) {
-  const src = String(item.source_titles || '').replace(/^库内/, '').trim()
-  if (src) return src
-  return item.source_library || ''
-}
-
-function cardSubLine(item) {
-  const rdate = String(item.release_date || '').trim()
-  const src = cleanSourceShort(item)
-  if (!rdate) {
-    // 待定档卡片左上角已经标了“待定档/已续订”，底部直接显示库内来源，避免重复
-    return src || item.source_library || '待定档'
-  }
-  if (item.source_library) {
-    return `${rdate} · ${item.source_library}`
-  }
-  return rdate
-}
-
-function cardSubTooltip(item) {
-  const parts = []
-  if (item.release_date) parts.push(`日期: ${item.release_date}`)
-  if (item.source_library) parts.push(`栏目: ${item.source_library}`)
-  if (item.source_titles) parts.push(item.source_titles)
-  return parts.join(' | ')
-}
-
 function tmdbUrl(item) {
   const seg = item.media_type === 'tv' ? 'tv' : 'movie'
   return `https://www.themoviedb.org/${seg}/${item.tmdb_id}`
-}
-
-function badgeInfo(item) {
-  const rdate = String(item.release_date || '').trim()
-  const isTv = item.media_type === 'tv'
-  const verb = isTv ? '开播' : '上映'
-  if (rdate.length >= 10) {
-    const dt = new Date(rdate.slice(0, 10) + 'T00:00:00')
-    if (!Number.isNaN(dt.getTime())) {
-      const now = new Date()
-      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-      const diff = Math.round((dt.getTime() - today.getTime()) / 86400000)
-      if (diff === 0) return { text: `今日${verb}`, tone: 'hot' }
-      if (diff > 0 && diff <= 30) return { text: `${diff}天后${verb}`, tone: 'soon' }
-      if (diff > 30) return { text: rdate.slice(0, 7), tone: 'future' }
-      const ago = -diff
-      if (ago <= 30) return { text: `${ago}天前${verb}`, tone: 'past' }
-      return { text: `已${verb} ${rdate.slice(0, 4)}`, tone: 'past' }
-    }
-  }
-  return { text: isTv ? '已续订' : '待定档', tone: 'tbd' }
 }
 
 const groupedItems = computed(() => {
@@ -717,85 +574,115 @@ const groupedItems = computed(() => {
   return groups
 })
 
-async function fetchItems(silent = false) {
-  if (!silent) loading.value = true
+let disposed = false
+let epoch = 0
+let logSeq = 0
+let detailSeq = 0
+let revision = null
+let polling = false
+let syncing = false
+let pendingPoll = false
+const failed = ref(false)
+
+function schedule(delay) {
+  clearTimeout(pollTimer)
+  if (disposed || document.hidden) return
+  if (polling) { pendingPoll = true; return }
+  const interval = progress.value.running ? 2200 : syncing ? 1200 : 30000
+  pollTimer = setTimeout(poll, delay ?? interval)
+}
+
+function updateProgress(data) {
+  progress.value = data.progress || { running: false }
+  syncing = Boolean(data.syncing)
+  today.value = new Date().setHours(0, 0, 0, 0)
+}
+
+async function refresh() {
+  if (disposed) return
+  const id = ++epoch
+  loading.value = true
   try {
-    const tabParam = activeTab.value === 'logs' ? 'calendar' : activeTab.value
-    const qs = new URLSearchParams({
-      tab: tabParam,
-      media_type: filterType.value,
-      library: filterLibrary.value,
-      search: searchQuery.value.trim(),
-      sort: sortMode.value,
-      page: String(page.value),
-      page_size: String(pageSize.value),
-    })
-    const res = await props.api.get(`plugin/SequelCalendar/items?${qs.toString()}`)
-    if (res && res.success && res.data) {
-      const d = res.data
-      items.value = d.items || []
-      total.value = Number(d.total || 0)
-      if (d.page) page.value = Number(d.page)
-      if (d.tab_counts) tabCounts.value = d.tab_counts
-      if (d.type_counts) typeCounts.value = d.type_counts
-      libraryCounts.value = d.library_counts || {}
-      trackedLibraries.value = d.tracked_libraries || []
-      progress.value = d.progress || { running: false }
-      lastSummary.value = d.last_summary || null
-      if (d.version) version.value = d.version
-      ensurePolling()
+    const res = await props.api.get('plugin/SequelCalendar/snapshot')
+    if (disposed || id !== epoch) return
+    if (!res?.success || !Array.isArray(res.data?.items)) throw new Error('snapshot')
+    const d = res.data
+    failed.value = false
+    if (revision !== d.revision) {
+      rows.value = d.items
+      revision = d.revision
+      if (page.value > totalPages.value) page.value = 1
+      if (detailItem.value) {
+        const fresh = rows.value.find(i => i.item_key === detailItem.value.item_key)
+        if (!fresh) detailItem.value = null
+        else Object.assign(detailItem.value, fresh, { poster_url: posterUrl(fresh) })
+      }
     }
-  } catch (err) {
-    console.warn('SequelCalendar fetchItems error:', err)
+    trackedLibraries.value = d.tracked_libraries || []
+    lastSummary.value = d.last_summary || null
+    updateProgress(d)
+  } catch {
+    if (!disposed && id === epoch) {
+      failed.value = true
+      showToast('日历读取失败，稍后将重试', 'error')
+    }
   } finally {
-    if (!silent) loading.value = false
+    if (!disposed && id === epoch) {
+      loading.value = false
+      if (!polling) schedule(failed.value ? 5000 : undefined)
+    }
   }
 }
 
 async function fetchLogs() {
+  if (disposed || activeTab.value !== 'logs') return
+  const id = ++logSeq
   loadingLogs.value = true
   try {
     const res = await props.api.get('plugin/SequelCalendar/logs?limit=250')
-    if (res && res.success && res.data) {
-      logs.value = res.data.logs || []
-      if (res.data.progress) {
-        progress.value = res.data.progress
-        ensurePolling()
-      }
-    }
-  } catch (err) {
-    console.warn('SequelCalendar fetchLogs error:', err)
+    if (!disposed && id === logSeq && res?.success) logs.value = res.data.logs || []
+  } catch {
+    if (!disposed && id === logSeq) showToast('日志加载失败', 'error')
   } finally {
-    loadingLogs.value = false
+    if (id === logSeq) loadingLogs.value = false
   }
 }
 
-function stopPolling() {
-  if (pollTimer) {
-    clearInterval(pollTimer)
-    pollTimer = null
+async function poll() {
+  if (disposed || document.hidden || polling) return
+  if (loading.value || busyKey.value || syncingSubs.value || startingScan.value) return schedule(1200)
+  polling = true
+  const id = epoch
+  try {
+    const res = await props.api.get('plugin/SequelCalendar/progress')
+    if (disposed || id !== epoch || !res?.success) return
+    const wasRunning = progress.value.running
+    updateProgress(res.data)
+    const finished = wasRunning && !progress.value.running
+    if (finished || failed.value || revision !== res.data.revision) await refresh()
+    if (disposed) return
+    if (activeTab.value === 'logs' && !loadingLogs.value && (wasRunning || progress.value.running)) await fetchLogs()
+    if (finished && !disposed) showToast('Emby 续集扫描已结束', 'success')
+  } catch {
+    // Retry only after this request completes. Never discard a good snapshot.
+  } finally {
+    polling = false
+    schedule(pendingPoll ? 0 : failed.value ? 5000 : undefined)
+    pendingPoll = false
   }
 }
 
-function ensurePolling() {
-  if (progress.value?.running && !pollTimer) {
-    pollTimer = setInterval(async () => {
-      const wasRunning = progress.value?.running
-      if (activeTab.value === 'logs') {
-        await fetchLogs()
-      } else {
-        await fetchItems(true)
-      }
-      if (wasRunning && !progress.value?.running) {
-        stopPolling()
-        await fetchItems(true)
-        await fetchLogs()
-        showToast('Emby 续集扫描已完成', 'success')
-      }
-    }, 2200)
-  } else if (!progress.value?.running) {
-    stopPolling()
-  }
+function onVisibility() {
+  schedule(0)
+}
+
+function patchItem(key, fields) {
+  ++epoch
+  loading.value = false
+  rows.value = rows.value.map(i => i.item_key === key ? { ...i, ...fields } : i)
+  if (detailItem.value?.item_key === key) Object.assign(detailItem.value, fields)
+  if (page.value > totalPages.value) page.value = 1
+  schedule(1000)
 }
 
 function scrollToTop() {
@@ -807,11 +694,7 @@ function scrollToTop() {
 function switchTab(k) {
   activeTab.value = k
   page.value = 1
-  if (k === 'logs') {
-    fetchLogs()
-  } else {
-    fetchItems()
-  }
+  if (k === 'logs') fetchLogs()
 }
 
 function isMovieLibName(name) {
@@ -830,7 +713,6 @@ function setMediaType(k) {
     if (k === 'tv' && isMovieLibName(filterLibrary.value)) filterLibrary.value = 'all'
   }
   page.value = 1
-  fetchItems()
 }
 
 function setLibrary(lib) {
@@ -840,7 +722,6 @@ function setLibrary(lib) {
     if (isMovieLibName(lib) && filterType.value === 'tv') filterType.value = 'all'
   }
   page.value = 1
-  fetchItems()
 }
 
 function setPageSize(val) {
@@ -849,12 +730,10 @@ function setPageSize(val) {
   try {
     localStorage.setItem('sc_page_size', String(val))
   } catch {}
-  fetchItems()
 }
 
 function onSortChange() {
   page.value = 1
-  fetchItems()
 }
 
 function resetFilters() {
@@ -863,30 +742,33 @@ function resetFilters() {
   searchQuery.value = ''
   sortMode.value = 'smart'
   page.value = 1
-  fetchItems()
 }
 
 function onSearchInput() {
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => {
-    page.value = 1
-    fetchItems()
-  }, 260)
+  page.value = 1
 }
 
 function clearSearch() {
   searchQuery.value = ''
   page.value = 1
-  fetchItems()
 }
 
 function goPage(p) {
   page.value = p
-  fetchItems().then(scrollToTop)
+  nextTick(scrollToTop)
 }
 
-function openDetail(item) {
-  detailItem.value = item
+async function openDetail(item) {
+  const id = ++detailSeq
+  detailItem.value = { ...item, poster_url: posterUrl(item) }
+  try {
+    const res = await props.api.get('plugin/SequelCalendar/detail?key=' + encodeURIComponent(item.item_key))
+    if (!disposed && id === detailSeq && detailItem.value && res?.success) {
+      detailItem.value.overview = res.data.overview
+    }
+  } catch {
+    // Basic facts and manual actions remain usable without the synopsis.
+  }
 }
 
 async function subscribeOne(item) {
@@ -895,10 +777,8 @@ async function subscribeOne(item) {
   try {
     const res = await props.api.post('plugin/SequelCalendar/subscribe', { key: item.item_key })
     if (res && res.success) {
-      item.is_subscribed = 1
-      item.subscribe_id = res.subscribe_id || item.subscribe_id
+      patchItem(item.item_key, { is_subscribed: 1, is_ignored: 0 })
       showToast(res.message || `已将《${item.title}》加入订阅`, 'success')
-      await fetchItems(true)
     } else {
       showToast((res && res.message) || '添加订阅失败', 'error')
     }
@@ -922,7 +802,7 @@ async function toggleIgnore(item, ignored) {
       if (detailItem.value && detailItem.value.item_key === item.item_key) {
         detailItem.value = null
       }
-      await fetchItems(true)
+      patchItem(item.item_key, { is_ignored: Number(ignored) })
     } else {
       showToast((res && res.message) || '操作失败', 'error')
     }
@@ -938,7 +818,9 @@ async function startScan(force = false) {
     if (res && res.success) {
       progress.value = { running: true, stage: '正在读取 Emby 媒体库...', done: 0, total: 1 }
       showToast(res.message || '已启动后台扫描', 'info')
-      ensurePolling()
+      ++epoch
+      loading.value = false
+      schedule(800)
       if (activeTab.value === 'logs') await fetchLogs()
     }
   } finally {
@@ -955,8 +837,8 @@ async function syncSubscribes() {
   syncingSubs.value = true
   try {
     const res = await props.api.post('plugin/SequelCalendar/sync_subscribes', {})
-    showToast((res && res.message) || '已同步订阅状态', 'success')
-    await fetchItems(true)
+    showToast(res.message || '已同步订阅状态', res.success ? 'success' : 'error')
+    if (res.success) await refresh()
   } finally {
     syncingSubs.value = false
   }
@@ -968,15 +850,19 @@ async function clearLogs() {
   showToast('日志已清空', 'info')
 }
 
-onMounted(async () => {
-  await fetchItems()
-  await fetchLogs()
+onMounted(() => {
+  document.addEventListener('visibilitychange', onVisibility)
+  refresh()
 })
 
 onUnmounted(() => {
-  stopPolling()
-  if (toastTimer) clearTimeout(toastTimer)
-  if (searchTimer) clearTimeout(searchTimer)
+  disposed = true
+  ++epoch
+  ++logSeq
+  ++detailSeq
+  document.removeEventListener('visibilitychange', onVisibility)
+  clearTimeout(pollTimer)
+  clearTimeout(toastTimer)
 })
 </script>
 
@@ -1245,7 +1131,7 @@ onUnmounted(() => {
   color: rgba(var(--v-theme-on-surface), 0.76);
   font-size: 12px;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 .sc-pill.zero {
   opacity: 0.4;
@@ -1301,7 +1187,7 @@ onUnmounted(() => {
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 .sc-size-btn:hover {
   color: rgb(var(--v-theme-on-surface));
@@ -1342,41 +1228,6 @@ onUnmounted(() => {
   display: inline-flex;
 }
 
-/* 时间轴分组 */
-.sc-groups {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-}
-.sc-group-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-.sc-group-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-.sc-group-dot.dot-soon { background: #22c55e; }
-.sc-group-dot.dot-past { background: #f59e0b; }
-.sc-group-dot.dot-tbd { background: #a855f7; }
-.sc-group-dot.dot-neutral { background: rgb(var(--v-theme-primary)); }
-.sc-group-title {
-  font-size: 14.5px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-.sc-group-cnt {
-  font-size: 11.5px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: rgba(var(--v-theme-on-surface), 0.08);
-  opacity: 0.72;
-  font-variant-numeric: tabular-nums;
-}
-
 /* 2:3 电影海报墙网格 */
 .sc-grid {
   display: grid;
@@ -1384,38 +1235,6 @@ onUnmounted(() => {
   gap: 18px 14px;
 }
 
-.sc-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
-
-.sc-poster-wrap {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 2 / 3;
-  border-radius: 11px;
-  overflow: hidden;
-  background: rgba(var(--v-theme-on-surface), 0.07);
-  cursor: pointer;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
-  transition: transform 0.22s ease, box-shadow 0.22s ease;
-}
-.sc-poster-wrap:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.34);
-}
-.sc-poster {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-  transition: transform 0.3s ease;
-}
-.sc-poster-wrap:hover .sc-poster {
-  transform: scale(1.03);
-}
 .sc-poster-fallback {
   width: 100%;
   height: 100%;
@@ -1431,119 +1250,6 @@ onUnmounted(() => {
   background: linear-gradient(155deg, rgba(124, 77, 255, 0.24), rgba(15, 23, 42, 0.55));
 }
 
-/* 海报四角毛玻璃极简标签 */
-.sc-tag-tl,
-.sc-tag-tr,
-.sc-tag-bl,
-.sc-tag-br {
-  position: absolute;
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-}
-.sc-tag-tl {
-  top: 7px;
-  left: 7px;
-  padding: 4px 7px;
-  border-radius: 6px;
-  color: #fff;
-  background: rgba(15, 23, 42, 0.72);
-}
-.sc-tag-tl.tone-hot { background: rgba(239, 68, 68, 0.88); }
-.sc-tag-tl.tone-soon { background: rgba(16, 185, 129, 0.86); }
-.sc-tag-tl.tone-future { background: rgba(59, 130, 246, 0.82); }
-.sc-tag-tl.tone-past { background: rgba(217, 119, 6, 0.84); }
-.sc-tag-tl.tone-tbd { background: rgba(139, 92, 246, 0.82); }
-
-.sc-tag-tr {
-  top: 7px;
-  right: 7px;
-  padding: 4px 6px;
-  border-radius: 6px;
-  color: #fbbf24;
-  background: rgba(15, 23, 42, 0.72);
-}
-.sc-tag-bl {
-  bottom: 7px;
-  left: 7px;
-  padding: 3px 6px;
-  border-radius: 5px;
-  color: #fff;
-  background: rgba(15, 23, 42, 0.78);
-  letter-spacing: 0.03em;
-}
-.sc-tag-br {
-  bottom: 7px;
-  right: 7px;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: rgba(16, 185, 129, 0.92);
-  color: #fff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-/* 海报下方信息 */
-.sc-card-foot {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-.sc-card-name {
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-.sc-card-name:hover {
-  color: rgb(var(--v-theme-primary));
-}
-.sc-card-meta {
-  font-size: 11.5px;
-  opacity: 0.58;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.sc-card-ops {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: 4px;
-}
-.sc-op-btn {
-  flex: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  height: 27px;
-  border-radius: 7px;
-  border: none;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-.sc-op-sub {
-  background: rgba(var(--v-theme-primary), 0.16);
-  color: rgb(var(--v-theme-primary));
-}
-.sc-op-sub:hover:not(:disabled) {
-  background: rgb(var(--v-theme-primary));
-  color: #fff;
-}
-.sc-op-restore {
-  background: rgba(59, 130, 246, 0.15);
-  color: #60a5fa;
-}
 .sc-op-done {
   flex: 1;
   display: inline-flex;
@@ -1557,25 +1263,6 @@ onUnmounted(() => {
   background: rgba(16, 185, 129, 0.15);
   color: #34d399;
 }
-.sc-op-hide {
-  width: 27px;
-  height: 27px;
-  border-radius: 7px;
-  border: none;
-  background: rgba(var(--v-theme-on-surface), 0.06);
-  color: rgba(var(--v-theme-on-surface), 0.52);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: all 0.15s;
-}
-.sc-op-hide:hover {
-  background: rgba(var(--v-theme-on-surface), 0.14);
-  color: rgb(var(--v-theme-on-surface));
-}
-
-/* 运行日志终端视图 */
 .sc-logs-wrap {
   border-radius: 14px;
   background: rgba(var(--v-theme-surface), 0.72);

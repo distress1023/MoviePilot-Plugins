@@ -109,6 +109,7 @@ class SequelScanner:
         series_list: List[Dict[str, Any]],
         active_subscribe_map: Dict[str, int],
         *,
+        preserve_flags: bool = False,
         only_newer_movies: bool = True,
         only_newer_seasons: bool = True,
         ignore_specials: bool = True,
@@ -228,6 +229,7 @@ class SequelScanner:
         if tv_to_fetch and not _stopped():
             self._log(f"阶段 1/3：开始查询 {len(tv_to_fetch)} 部剧集/动画的 TMDB 最新季信息...")
             tv_done = 0
+            pending = []
             with ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="seqcal_t") as pool:
                 futs = [pool.submit(_fetch_one_tv, s) for s in tv_to_fetch]
                 for fut in as_completed(futs):
@@ -241,11 +243,14 @@ class SequelScanner:
                         if rec:
                             if rec.pop("_miss", False):
                                 miss_count += 1
-                            self.store.upsert_tv_cache(rec)
+                            pending.append(rec)
                             tv_cache[int(rec["tmdb_id"])] = rec
                             fetched_tvs += 1
                     except Exception:
                         miss_count += 1
+                    if len(pending) >= 50:
+                        self.store.upsert_tv_batch(pending)
+                        pending.clear()
                     if tv_done % 100 == 0 or tv_done == len(tv_to_fetch):
                         self._log(f"剧集索引进度：{tv_done}/{len(tv_to_fetch)}（总进度 {done_steps}/{max(1, total_steps)}）")
                     if done_steps % 15 == 0 or tv_done == len(tv_to_fetch):
@@ -255,6 +260,8 @@ class SequelScanner:
                             max(1, total_steps),
                             {"movies_total": len(movies), "tv_total": len(series_list)},
                         )
+
+            self.store.upsert_tv_batch(pending)
 
         def _collect_tv_sequels() -> Dict[str, Dict[str, Any]]:
             tv_found: Dict[str, Dict[str, Any]] = {}
@@ -334,6 +341,7 @@ class SequelScanner:
                     list(tv_discovered.values()),
                     active_subscribe_map=active_subscribe_map,
                     prune_missing=False,
+                    preserve_flags=preserve_flags,
                 )
 
         # ---- Phase 2: Movies ----
@@ -367,6 +375,7 @@ class SequelScanner:
         if movies_to_fetch and not aborted and not _stopped():
             self._log(f"阶段 2/3：开始查询 {len(movies_to_fetch)} 部电影的 TMDB 系列归属...")
             m_done = 0
+            pending = []
             with ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="seqcal_m") as pool:
                 futs = [pool.submit(_fetch_one_movie, m) for m in movies_to_fetch]
                 for fut in as_completed(futs):
@@ -380,11 +389,14 @@ class SequelScanner:
                         if rec:
                             if rec.pop("_miss", False):
                                 miss_count += 1
-                            self.store.upsert_movie_cache(rec)
+                            pending.append(rec)
                             movie_cache[int(rec["tmdb_id"])] = rec
                             fetched_movies += 1
                     except Exception:
                         miss_count += 1
+                    if len(pending) >= 50:
+                        self.store.upsert_movie_batch(pending)
+                        pending.clear()
                     if m_done % 250 == 0 or m_done == len(movies_to_fetch):
                         self._log(f"电影索引进度：{m_done}/{len(movies_to_fetch)}（总进度 {done_steps}/{max(1, total_steps)}）")
                     if done_steps % 25 == 0 or m_done == len(movies_to_fetch):
@@ -394,6 +406,8 @@ class SequelScanner:
                             max(1, total_steps),
                             {"movies_total": len(movies), "tv_total": len(series_list)},
                         )
+
+            self.store.upsert_movie_batch(pending)
 
         # ---- Phase 3: Collections ----
         owned_movie_ids: Set[int] = {int(m["tmdb_id"]) for m in movies}
@@ -425,11 +439,14 @@ class SequelScanner:
                 {"collections_total": len(col_ids)},
             )
 
+        collection_cache = (self.store.get_collection_cache_map(col_ids)
+                            if col_ids and not force_refresh_tmdb and not aborted else {})
+        pending_cols = []
         for idx_c, cid in enumerate(col_ids, 1):
             if _stopped():
                 aborted = True
                 break
-            cached_col = self.store.get_collection_cache(cid)
+            cached_col = collection_cache.get(cid)
             parts: List[Dict[str, Any]] = []
             if not force_refresh_tmdb and cached_col and (now_ts - float(cached_col.get("checked_at") or 0)) <= 24 * 3600:
                 parts = cached_col.get("parts") or []
@@ -452,7 +469,10 @@ class SequelScanner:
                         }
                     )
                 col_name = col_names.get(cid, "")
-                self.store.upsert_collection_cache(cid, col_name, parts)
+                pending_cols.append((cid, col_name, parts))
+                if len(pending_cols) >= 25:
+                    self.store.upsert_collection_batch(pending_cols)
+                    pending_cols.clear()
                 fetched_collections += 1
             if idx_c % 100 == 0:
                 self._log(f"电影系列比对进度：{idx_c}/{len(col_ids)}")
@@ -504,6 +524,7 @@ class SequelScanner:
                     "bucket": bucket,
                 }
 
+        self.store.upsert_collection_batch(pending_cols)
         movie_found_cnt = len(discovered)
         discovered.update(tv_discovered)
 
@@ -511,6 +532,7 @@ class SequelScanner:
             list(discovered.values()),
             active_subscribe_map=active_subscribe_map,
             prune_missing=not aborted,
+            preserve_flags=preserve_flags,
         )
         if early_new:
             seen_new = {x["item_key"] for x in newly_discovered}
