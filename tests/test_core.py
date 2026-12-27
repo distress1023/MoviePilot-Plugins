@@ -868,7 +868,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.5.13")
+        self.assertEqual(JavOrganizer.plugin_version, "1.5.14")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -899,6 +899,12 @@ class TestV140Enhancements(unittest.TestCase):
         self.assertEqual(defaults["manual_rescrape_on_exists"], "skip")
         self.assertEqual(defaults["dest_on_exists"], "skip")
         self.assertTrue(defaults["cloud115_enabled"])
+        self.assertFalse(defaults["cloud115_replace_existing"])
+        self.assertEqual(defaults["cloud115_keep_dirs"], "")
+        self.assertTrue(defaults["cloud115_clean_empty"])
+        self.assertTrue(defaults["cloud115_clean_junk"])
+        for field in ("cloud115_replace_existing", "cloud115_keep_dirs"):
+            self.assertIn(field, form_str)
         self.assertTrue(defaults["emby_refresh_enabled"])
 
         with tempfile.TemporaryDirectory() as td:
