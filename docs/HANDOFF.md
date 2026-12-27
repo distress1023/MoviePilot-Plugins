@@ -136,3 +136,4 @@
 - **2026-12-27 (`CustomSiteLogin v2.0.2` & `MediaTidy v1.5.15`)**：
   1) `CustomSiteLogin` 基于上游 `v2.0.1` 升级至 `v2.0.2`：合入色花堂新版签到弹窗三步控频/响应跟踪与 `v2.0.0` 瘦身看板（站点一键切换 + 立即执行 + 近 30 天日历 + 22:30 晚间查漏汇总），彻底移除颠影模块并保留色花堂 MP CookieCloud 双来源、`.org`/`.net` 兼容与空 ID 自动生成；
   2) `MediaTidy` 合入上游 `v1.5.6`–`v1.5.7` 升级至 `v1.5.15`：手动整理「仅下载字幕」新增 `manual_rescrape_force_redownload_sub` 强制重下覆盖开关，qB 滞留补救新增 `stranded_rescue_enabled` 独立开关（默认关）并修正本地监控/滞留补救通知误报 115 文案。
+- **2026-12-27 (`SequelCalendar emby_reader.py` 跨目录合并剧集季号修复)**：修复 Emby 跨目录合并剧集（如不同清晰度目录导致新季挂在隐藏副 `SeriesId` 下）时批量拉 `Season` 漏季的 Bug；通过 `ChildCount` + 孤儿 `SeriesName` 双重检测自动回退调用 Emby 聚合接口 `Shows/{series_id}/Seasons`，实测消除 10 部跨目录剧集（含《塔尔萨之王》S03/S04、《黑帮领地》S02 等）的已入库误报。

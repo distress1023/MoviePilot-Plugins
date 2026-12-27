@@ -181,6 +181,34 @@ class EmbyLibraryReader:
             start += len(batch)
         return out
 
+    def fetch_series_seasons(self, series_id: str) -> Set[int]:
+        """Fetch merged seasons for one Series via Emby Shows/{series_id}/Seasons (handles multi-folder merged shows)."""
+        user_id = self.resolve_user_id()
+        params: Dict[str, Any] = {"Fields": "IndexNumber,ChildCount"}
+        if user_id:
+            params["UserId"] = user_id
+        data = self._get_json(f"Shows/{series_id}/Seasons", params)
+        seasons: Set[int] = set()
+        for sit in (data or {}).get("Items", []) or []:
+            if not isinstance(sit, dict):
+                continue
+            idx = sit.get("IndexNumber")
+            if idx is None:
+                continue
+            try:
+                snum = int(idx)
+            except (TypeError, ValueError):
+                continue
+            cc = sit.get("ChildCount")
+            if cc is not None:
+                try:
+                    if int(cc) <= 0:
+                        continue
+                except (TypeError, ValueError):
+                    pass
+            seasons.add(snum)
+        return seasons
+
     def load_libraries_snapshot(
         self,
         selected_names: Optional[List[str]] = None,
@@ -189,6 +217,7 @@ class EmbyLibraryReader:
         Return (movies, series_list, matched_library_names) from selected Emby libraries.
         - movies: [{tmdb_id, title, original_title, year, premiere_date, library, emby_id}]
         - series_list: [{tmdb_id, title, original_title, year, library, emby_id, owned_seasons: [int, ...]}]
+        Handles Emby multi-folder merged series where newer seasons carry a hidden secondary SeriesId.
         """
         libs = self.list_libraries()
         wanted = {str(x).strip() for x in (selected_names or []) if str(x).strip()}
@@ -206,9 +235,11 @@ class EmbyLibraryReader:
             raw_items = self._fetch_items_paged(
                 parent_id=lib_id,
                 include_types="Movie,Series",
-                fields="ProviderIds,ProductionYear,PremiereDate,OriginalTitle,Name,Type",
+                fields="ProviderIds,ProductionYear,PremiereDate,OriginalTitle,Name,Type,ChildCount",
             )
             series_emby_ids: Dict[str, int] = {}
+            lib_series_meta: List[Tuple[str, int, str, int]] = []  # (emby_id, tmdb_id, title, child_count)
+
             for it in raw_items:
                 tid = _extract_tmdb_id(it)
                 if not tid:
@@ -219,6 +250,10 @@ class EmbyLibraryReader:
                 year = str(it.get("ProductionYear") or "").strip()
                 pdate = _parse_date_str(it.get("PremiereDate"), year)
                 emby_id = str(it.get("Id") or "").strip()
+                try:
+                    emby_cc = int(it.get("ChildCount") or 0)
+                except (TypeError, ValueError):
+                    emby_cc = 0
 
                 if itype == "Movie":
                     if tid not in movies_by_tmdb:
@@ -234,6 +269,7 @@ class EmbyLibraryReader:
                 elif itype == "Series":
                     if emby_id:
                         series_emby_ids[emby_id] = tid
+                        lib_series_meta.append((emby_id, tid, title, emby_cc))
                     if tid not in series_by_tmdb:
                         series_by_tmdb[tid] = {
                             "tmdb_id": tid,
@@ -245,17 +281,22 @@ class EmbyLibraryReader:
                             "owned_seasons_set": set(),
                         }
 
-            # Fetch all Season objects in this library in one paged pass if any series exist
+            # Fast bulk pass for Seasons in this library + detect orphan/merged-folder seasons
             if series_emby_ids:
                 season_items = self._fetch_items_paged(
                     parent_id=lib_id,
                     include_types="Season",
-                    fields="IndexNumber,SeriesId,ParentId,ChildCount",
+                    fields="IndexNumber,SeriesId,ParentId,ChildCount,SeriesName",
                 )
+                orphan_series_names: Set[str] = set()
+                matched_by_emby_id: Dict[str, Set[int]] = {}
                 for sit in season_items:
                     sid = str(sit.get("SeriesId") or sit.get("ParentId") or "").strip()
                     tid = series_emby_ids.get(sid)
                     if not tid or tid not in series_by_tmdb:
+                        sname = str(sit.get("SeriesName") or "").strip()
+                        if sname:
+                            orphan_series_names.add(sname)
                         continue
                     idx = sit.get("IndexNumber")
                     if idx is None:
@@ -272,6 +313,16 @@ class EmbyLibraryReader:
                         except (TypeError, ValueError):
                             pass
                     series_by_tmdb[tid]["owned_seasons_set"].add(snum)
+                    matched_by_emby_id.setdefault(sid, set()).add(snum)
+
+                # For any multi-folder merged series (ChildCount > bulk matched, empty, or hit by orphan SeriesName),
+                # query Emby's canonical aggregated Shows/{series_id}/Seasons endpoint.
+                for emby_id, tid, title, emby_cc in lib_series_meta:
+                    bulk_found = matched_by_emby_id.get(emby_id, set())
+                    if (emby_cc > len(bulk_found)) or (not bulk_found) or (title in orphan_series_names):
+                        merged_seasons = self.fetch_series_seasons(emby_id)
+                        if merged_seasons:
+                            series_by_tmdb[tid]["owned_seasons_set"].update(merged_seasons)
 
         series_out: List[Dict[str, Any]] = []
         for rec in series_by_tmdb.values():
