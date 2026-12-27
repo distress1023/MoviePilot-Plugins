@@ -2,7 +2,7 @@ import { fitWindow, windowSize, resizeWindow } from '../src/components/window.js
 import { validNumber } from '../src/components/numbers.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { selectItems, slicePremiereBench, posterUrl, badgeInfo } from '../src/components/calendar.js'
+import { releaseWeeks, completionNote, completionRank, selectItems, slicePremiereBench, posterUrl, badgeInfo } from '../src/components/calendar.js'
 
 const rows = [
   ['B', 'movie', '外语影片', 'released', 0, 0, '2025-01-01', 6],
@@ -187,4 +187,34 @@ test('all premiere facets agree under scoring, muted families and bench overflow
     assert.equal(r.types.movie+r.types.tv,r.list.length)
     assert.equal(Object.values(r.libraries).reduce((a,b)=>a+b,0),r.list.length)
   }
+})
+
+test('release weeks preserve dates across years and skip empty intervals', () => {
+  const weeks = releaseWeeks(['2027-01-20','2027-01-01','2026-12-31','2026-12-31','','2026-12-30']
+    .map(release_date => ({ title: '片', release_date })), '2026-12-30')
+  assert.equal(weeks.length, 2)
+  assert.equal(weeks[0][0].titles.length, 2)
+  assert.equal(weeks[0][1].weekday, '五')
+  assert.equal(weeks[0][6].date, '2027-01-06')
+  assert.equal(weeks[1][6].date, '2027-01-20')
+})
+
+test('completion puts the only missing release first without hiding or promoting subscribed rows', () => {
+  const data = [1,2,3,4].map(n => ({ ...rows[0], item_key: 'movie:' + n, origin: 'sequel',
+    vote_count: 100, vote_average: n + 5, is_subscribed: Number(n === 4),
+    shelf: { held: 2, total: n === 2 || n === 4 ? 3 : 4, last: n === 2 || n === 4 ? 'movie:' + n : '' } }))
+  const r = selectItems(data, 'released', 'all', 'all', '', 'complete')
+  assert.deepEqual(r.list.map(x => x.item_key), ['movie:2','movie:3','movie:1','movie:4'])
+  assert.equal(r.tabs.released, 4)
+  assert.match(completionNote(data[1]), /仅缺这部/)
+  assert.match(completionNote({ ...data[1], media_type: 'tv' }), /仅缺这季/)
+  assert.equal(selectItems(data, 'released', 'all', 'all', '', 'vote_desc').list[0].item_key, 'movie:4')
+})
+
+test('digital availability and vote confidence count only when credible', () => {
+  const rank = fields => completionRank({ vote_average: 8, ...fields }, '2026-12-30')
+  assert.ok(rank({ vote_count: 1000 }) > rank({ vote_count: 1 }))
+  assert.ok(rank({ digital_date: '2026-12-30' }) > rank({ digital_date: '2026-12-31' }))
+  assert.ok(rank({ origin: 'sequel' }) > rank({ origin: 'related' }))
+  assert.match(decodeURIComponent(posterUrl({poster_path:'/hero.jpg'}, 'wide')), /w1280\/hero.jpg/)
 })

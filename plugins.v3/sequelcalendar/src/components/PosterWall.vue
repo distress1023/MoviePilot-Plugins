@@ -3,7 +3,7 @@
     <template v-for="row in visible" :key="row.key">
       <!-- 杂志级月份/排期标头 -->
       <div v-if="row.head" class="sc-month-header" :style="{ top: row.y + 'px' }">
-        <span v-if="row.head.monthNum" class="sc-month-num">{{ row.head.monthNum }}</span>
+        <span v-if="row.head.monthNum" class="sc-month-num">{{ row.head.monthNum }}<small>月</small></span>
         <span v-else class="sc-group-dot" :class="'dot-' + row.head.tone" />
         <span class="sc-month-meta" :title="row.head.title">{{ row.head.title }}</span>
         <span class="sc-month-cnt">{{ row.head.countText }}</span>
@@ -22,7 +22,7 @@
         <PosterCard
           v-for="item in row.items"
           :key="item.item_key"
-          :item="item"
+          :item="item" :explain="explain"
           :busy="busyKey === item.item_key"
           :day="day"
           :first="row.first"
@@ -39,7 +39,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import PosterCard from './PosterCard.vue'
 
-const props = defineProps({ groups: Array, busyKey: String, day: Number })
+const props = defineProps({ groups: Array, explain: Boolean, busyKey: String, day: Number })
 const emit = defineEmits(['detail', 'subscribe', 'ignore'])
 const wall = ref(null)
 const width = ref(0)
@@ -109,6 +109,21 @@ function measure(force = false) {
     to.value = top + height + buffer
   }
 }
+function anchor() {
+  if (!results || !wall.value || !results.clientHeight) return null
+  const y = results.scrollTop
+  const top = y - wall.value.offsetTop
+  const row = top > 0 && layout.value.rows.find(r => r.items && r.y + r.h > top)
+  return { y, key: row ? row.items[0].item_key : '', delta: row ? top - row.y : 0 }
+}
+function restore(pos) {
+  if (!results || !wall.value) return
+  measure(true)
+  const row = pos?.key && layout.value.rows.find(r => r.items?.some(it => it.item_key === pos.key))
+  results.scrollTop = row ? wallOffset + row.y + pos.delta : (pos?.y || 0)
+  measure(true)
+}
+defineExpose({ anchor, restore })
 function onScroll() {
   // Native scroll events are frame-aligned. Another rAF would leave an empty frame on a jump.
   const top = results.scrollTop - wallOffset
@@ -159,9 +174,10 @@ onUnmounted(() => {
   color: #d7caff;
   font-variant-numeric: tabular-nums;
 }
+.sc-month-num small { font-size: 13px; margin-left: 4px; font-weight: 600 }
 .sc-month-meta {
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
   color: rgba(255, 255, 255, 0.72);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -169,7 +185,10 @@ onUnmounted(() => {
 .sc-month-cnt {
   margin-left: auto;
   font-size: 11.5px;
-  color: #aaa5ba;
+  color: #c6c0d5;
+  padding: 2px 9px;
+  background: #ddd8ff0b;
+  border-radius: 12px;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }

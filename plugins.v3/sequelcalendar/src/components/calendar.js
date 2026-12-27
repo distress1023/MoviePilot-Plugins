@@ -30,13 +30,56 @@ function byTitle(a, b) {
   return a.length - b.length
 }
 
-function comparator(tab, sort, premiereScope = 'all') {
+// The release wall stays exhaustive. Only the order and the explanatory subline change.
+export function completionRank(item, today) {
+  const count = Math.max(0, Number(item.vote_count) || 0)
+  const confidence = count / (count + 100)
+  const rating = (Number(item.vote_average) || 0) * confidence + 6 * (1 - confidence)
+  const shelf = item.origin === 'sequel' && item.shelf
+  const last = shelf && shelf.last === item.item_key && shelf.held > 0
+  const available = item.digital_date && item.digital_date <= today
+  const newestSeason = last && item.media_type === 'tv' && item.season_number === shelf.total
+  return (last ? 120 : 0) + (newestSeason ? 12 : 0) + (shelf ? 22 * shelf.held / shelf.total : 0) +
+    (item.origin === 'sequel' ? 15 : 0) + (available ? 10 : 0) +
+    rating * 4 + Math.min(10, Math.log10(count + 1) * 2)
+}
+
+export function completionNote(item) {
+  const shelf = item.shelf
+  if (!shelf || item.origin !== 'sequel') return cardSubLine(item)
+  const unit = item.media_type === 'tv' ? '季' : '部'
+  const text = shelf.last === item.item_key ? '仅缺这' + unit : '还缺 ' + (shelf.total - shelf.held) + ' ' + unit
+  return text + '  ·  已入库 ' + shelf.held + '/' + shelf.total
+}
+
+export function releaseWeeks(items, today) {
+  const dayMs = 86400000
+  const first = Date.parse(today) + dayMs
+  const weeks = new Map()
+  for (const item of items) {
+    const offset = (Date.parse(item.release_date) - first) / dayMs
+    if (!Number.isInteger(offset) || offset < 0) continue
+    const start = first + Math.floor(offset / 7) * 7 * dayMs
+    if (!weeks.has(start)) {
+      weeks.set(start, Array.from({ length: 7 }, (_, n) => {
+        const date = new Date(start + n * dayMs)
+        return { date: date.toISOString().slice(0, 10), weekday: '日一二三四五六'[date.getUTCDay()], titles: [] }
+      }))
+    }
+    weeks.get(start)[offset % 7].titles.push(displayTitle(item))
+  }
+  return Array.from(weeks.keys()).sort((a, b) => a - b).map(k => weeks.get(k))
+}
+
+function comparator(tab, sort, premiereScope = 'all', today = '') {
   return (a, b) => {
     const date = cmp(a.release_date, b.release_date)
     const vote = b.vote_average - a.vote_average
     const sub = a.is_subscribed - b.is_subscribed
     let result
-    if (sort === 'date_desc' || sort === 'date_asc') {
+    if (tab === 'released' && sort === 'complete') {
+      result = sub || completionRank(b, today) - completionRank(a, today) || -date || vote
+    } else if (sort === 'date_desc' || sort === 'date_asc') {
       result = Number(!a.release_date) - Number(!b.release_date) || (sort === 'date_desc' ? -date : date) || vote
     } else if (sort === 'vote_desc') {
       result = vote || -date
@@ -133,7 +176,7 @@ export function selectItems(rows, tab, type, library, search, sort, opts = {}) {
     if (media && row.source_library) libraries[row.source_library] = (libraries[row.source_library] || 0) + 1
     if (media && lib) list.push(bucket === row.bucket ? row : { ...row, bucket })
   }
-  return { tabs, types, libraries, premiereScopes, dismissed, list: list.sort(comparator(tab, sort, pScope)) }
+  return { tabs, types, libraries, premiereScopes, dismissed, list: list.sort(comparator(tab, sort, pScope, day)) }
 }
 
 /**
@@ -166,7 +209,7 @@ export function posterUrl(item, small = false) {
   const path = item.poster_path
   if (!path) return ''
   const url = /^https?:\/\//.test(path) ? path :
-    'https://image.tmdb.org/t/p/' + (small ? 'w185' : 'w342') + '/' + path.replace(/^\/+/, '')
+    'https://image.tmdb.org/t/p/' + (small === 'wide' ? 'w1280' : small ? 'w185' : 'w342') + '/' + path.replace(/^\/+/, '')
   return '/api/v1/system/img/1?imgurl=' + encodeURIComponent(url) + '&cache=true'
 }
 

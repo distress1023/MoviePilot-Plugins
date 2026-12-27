@@ -65,7 +65,9 @@ class SequelStore:
                        origin, rel_type, relation_label, family_key, family_name, vote_count, popularity, digital_date
                 FROM sequel_items ORDER BY rowid
             """).fetchall()
-        return {"revision": rev, "graph_coverage": coverage, "last_summary": summary, "muted": muted, "items": [dict(r) for r in rows]}
+            shelves = {r[0]: {"held": r[1], "total": r[2], "last": r[3]} for r in db.execute(
+                "SELECT family_key,held,total,last_key FROM series_shelves WHERE total>held")}
+        return {"revision": rev, "shelves": shelves, "graph_coverage": coverage, "last_summary": summary, "muted": muted, "items": [dict(r) for r in rows]}
 
     def _init_db(self) -> None:
         with self._lock:
@@ -142,6 +144,13 @@ class SequelStore:
                         key TEXT PRIMARY KEY, payload TEXT NOT NULL, checked REAL NOT NULL
                     );
                     CREATE TABLE IF NOT EXISTS enrichment_cache (
+                        key TEXT PRIMARY KEY, payload TEXT NOT NULL, checked REAL NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS series_shelves (
+                        family_key TEXT PRIMARY KEY, held INTEGER NOT NULL, total INTEGER NOT NULL,
+                        last_key TEXT NOT NULL, members TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS cinema_cache (
                         key TEXT PRIMARY KEY, payload TEXT NOT NULL, checked REAL NOT NULL
                     );
                     CREATE TABLE IF NOT EXISTS pending_dates (item_key TEXT PRIMARY KEY);
@@ -396,8 +405,48 @@ class SequelStore:
             finally:
                 conn.close()
 
+    def replace_shelves(self, shelves):
+        records = []
+        for family, members in shelves.items():
+            missing = [m["key"] for m in members if not m["owned"]]
+            records.append((family, len(members) - len(missing), len(members),
+                            missing[0] if len(missing) == 1 else "",
+                            json.dumps(members, ensure_ascii=False, separators=(",", ":"))))
+        with self._lock:
+            db = self._connect()
+            try:
+                db.execute("DELETE FROM series_shelves")
+                db.executemany("INSERT INTO series_shelves VALUES(?,?,?,?,?)", records)
+                self._touch(db)
+                db.commit()
+            finally:
+                db.close()
+
+    def family_detail(self, item, conn=None):
+        family = item["family_key"]
+        if not family:
+            return {"members": [], "branches": []}
+        with self.reader(conn) as db:
+            row = db.execute("SELECT members FROM series_shelves WHERE family_key=?", (family,)).fetchone()
+            members = json.loads(row[0]) if row else []
+            branches = db.execute("""
+                SELECT item_key AS key, title, release_date AS day, poster_path, relation_label
+                FROM sequel_items WHERE family_key=? AND origin='related' AND item_key<>?
+                AND poster_path<>'' AND release_date<>'' ORDER BY release_date DESC LIMIT 32
+            """, (family, item["item_key"])).fetchall()
+        return {"members": members, "branches": [dict(r) for r in branches]}
+
+    def cinema_record(self, key):
+        with self.reader() as db:
+            row = db.execute("SELECT checked, payload FROM cinema_cache WHERE key=?", (key,)).fetchone()
+            if row:
+                try:
+                    return row[0], json.loads(row[1])
+                except ValueError:
+                    return None
+
     def cache_rows(self, table):
-        if table not in ("relation_cache", "premiere_cache", "enrichment_cache"):
+        if table not in ("relation_cache", "premiere_cache", "enrichment_cache", "cinema_cache"):
             raise ValueError("invalid cache")
         with self.reader() as conn:
             rows = conn.execute(f"SELECT * FROM {table}").fetchall()
@@ -410,7 +459,7 @@ class SequelStore:
         return result
 
     def cache_put(self, table, values):
-        if table not in ("relation_cache", "premiere_cache", "enrichment_cache"):
+        if table not in ("relation_cache", "premiere_cache", "enrichment_cache", "cinema_cache"):
             raise ValueError("invalid cache")
         if not values:
             return

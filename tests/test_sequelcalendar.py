@@ -318,6 +318,74 @@ class TestCalendarPerformance(unittest.TestCase):
         self.assertEqual(self.items[1]["digital_date"], "2026-03-01")
         ex.tmdb.get_info.assert_not_called()
 
+    def test_shelves_use_emby_not_calendar_absence(self):
+        from sequelcalendar.cinema import rebuild_shelves
+        self.store.upsert_collection_cache(40, "系列", [
+            {"id": 2, "title": "上", "release_date": "2018-05-10"},
+            {"id": 1, "title": "下", "release_date": "2024-05-10"},
+            {"id": 3, "title": "未列入日历的中篇", "release_date": "2020-01-01"},
+            {"id": 4, "title": "Untitled Film"}, {"id": 1, "title": "下", "release_date": "2024-05-10"}])
+        self.items[0]["family_key"] = "collection:40"
+        self.store.sync_sequel_items(self.items, {})
+        rev = self.store.snapshot()["revision"]
+        rebuild_shelves(self.store, [{"tmdb_id": 2}], [])
+        snap = self.store.snapshot()
+        self.assertNotEqual(rev, snap["revision"])
+        self.assertEqual(snap["shelves"]["collection:40"], {"held": 1, "total": 3, "last": ""})
+        self.assertNotIn("members", snap["items"][0])
+        detail = self.plugin.get_detail_api("movie:1")["data"]
+        self.assertEqual([m["key"] for m in detail["members"]], ["movie:2", "movie:3", "movie:1"])
+        self.assertFalse(detail["members"][1]["owned"])
+        rebuild_shelves(self.store, [{"tmdb_id": 2}, {"tmdb_id": 3}], [])
+        self.assertEqual(self.store.snapshot()["shelves"]["collection:40"]["last"], "movie:1")
+
+    def test_shelves_merge_regular_seasons_and_separate_branches(self):
+        from sequelcalendar.cinema import rebuild_shelves
+        self.store.upsert_tv_cache({"tmdb_id": 7, "status": "Ended", "seasons": [
+            {"season_number": n, "air_date": "2025-03-10"} for n in (0, 1, 3)] + [{"season_number": 4}]})
+        self.items[0]["family_key"] = "tv:7"
+        self.store.sync_sequel_items(self.items[:1], {}, origin="related")
+        rebuild_shelves(self.store, [], [{"tmdb_id": 7, "owned_seasons": [0, 1]},
+                                         {"tmdb_id": 7, "owned_seasons": [1, 2]}])
+        self.assertEqual(self.store.snapshot()["shelves"]["tv:7"], {"held": 2, "total": 3, "last": "tv:7:s3"})
+        result = self.store.family_detail({"family_key": "tv:7", "item_key": "tv:7:s3"})
+        self.assertEqual([p["owned"] for p in result["members"]], [True, True, False])
+        self.assertEqual([p["key"] for p in result["branches"]], ["movie:1"])
+        self.assertFalse(self.plugin.get_detail_api("movie:1")["data"]["branches"])
+
+    def test_cinema_is_on_demand_and_bound_to_known_items(self):
+        from sequelcalendar.cinema import Cinema
+        self.plugin._cinema = Cinema()
+        api = MagicMock()
+        api.movie.details.return_value = {"id": 1, "backdrop_path": "/still.jpg", "runtime": 100,
+            "credits": {"crew": [{"job": "Director", "name": "A"}], "cast": [{"name": "B"}] * 2},
+            "videos": {"results": [{"site": "YouTube", "type": "Trailer", "official": True, "key": "bad/link"},
+                                    {"site": "YouTube", "type": "Trailer", "official": True, "key": "example_123"}]}}
+        with patch("sequelcalendar.SequelScanner._get_tmdb", return_value=api), patch("sequelcalendar.SubscribeChain") as chain:
+            self.assertFalse(self.plugin.get_cinema_api("movie:999")["success"])
+            self.plugin.get_snapshot_api()
+            self.plugin.get_detail_api("movie:1")
+            api.movie.details.assert_not_called()
+            for _ in range(2):
+                data = self.plugin.get_cinema_api("movie:1")["data"]
+                self.assertEqual((data["creators"], data["cast"], data["trailer"]), (["A"], ["B"], "example_123"))
+            api.movie.details.assert_called_once_with(1, "credits,videos")
+            chain.assert_not_called()
+
+    def test_cinema_downgrade_and_single_flight(self):
+        from sequelcalendar.cinema import Cinema, project_cinema
+        from concurrent.futures import ThreadPoolExecutor
+        cinema, api = Cinema(), MagicMock()
+        item = {"media_type": "tv", "tmdb_id": 7}
+        api.tv.details.side_effect = TimeoutError
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            self.assertEqual(list(pool.map(lambda _: cinema.fetch(self.store, item, lambda: api), range(6))), [{}] * 6)
+        api.tv.details.assert_called_once()
+        self.assertEqual(project_cinema({"backdrop_path": "//test.jpg"}, True)["backdrop"], "")
+        self.assertEqual(project_cinema({"episode_run_time": [55]}, True)["minutes"], 55)
+        self.assertEqual(project_cinema({"overview": "全剧"}, True)["synopsis"], "全剧")
+        self.assertEqual(self.plugin.get_detail_api("movie:1")["data"]["overview"], "单独读取简介")
+
     def test_snapshot_contains_ignored_and_does_not_ship_synopses(self):
         self.store.set_ignored("movie:2", True)
         data = self.plugin.get_snapshot_api()["data"]
@@ -327,7 +395,7 @@ class TestCalendarPerformance(unittest.TestCase):
         self.assertNotIn("poster_url", data["items"][0])
         self.assertEqual(self.plugin.get_detail_api("movie:1")["data"]["overview"], "单独读取简介")
         self.assertFalse(self.plugin.get_detail_api("missing")["success"])
-        self.assertEqual(data["version"], "1.5.0")
+        self.assertEqual(data["version"], "1.6.0")
 
     def test_snapshot_includes_coverage_in_the_same_read(self):
         self.store.set_meta_json("graph_coverage", {"cached": 45})

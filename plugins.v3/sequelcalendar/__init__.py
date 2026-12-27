@@ -22,6 +22,7 @@ from .emby_reader import DEFAULT_TRACKED_LIBRARIES, EmbyLibraryReader
 from .scanner import SequelScanner, build_active_subscribe_map
 from .store import SequelStore, valid_day
 from .feeds import settings
+from .cinema import Cinema, rebuild_shelves
 
 
 def _proxy_poster(poster_path: str) -> str:
@@ -37,9 +38,9 @@ def _proxy_poster(poster_path: str) -> str:
 
 class SequelCalendar(_PluginBase):
     plugin_name = "续集日历"
-    plugin_desc = "追踪 Emby 正统续集、动画关联与衍生宇宙，按月精选新片定档。只有手动点击订阅才会创建订阅。"
+    plugin_desc = "追踪 Emby 续集与衍生宇宙，浏览七日排期与系列入库进度。仅手动点击订阅。"
     plugin_icon = "mdi-calendar-star"
-    plugin_version = "1.5.0"
+    plugin_version = "1.6.0"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "sequelcalendar_"
@@ -60,6 +61,7 @@ class SequelCalendar(_PluginBase):
         self._max_workers: int = 4
         self._emby_server: str = ""
         self._store: Optional[SequelStore] = None
+        self._cinema = Cinema()
         self._scan_lock = threading.Lock()
         self._lifecycle = threading.RLock()
         self._sub_lock = threading.Lock()
@@ -197,7 +199,9 @@ class SequelCalendar(_PluginBase):
             {"path": "/snapshot", "endpoint": self.get_snapshot_api, "methods": ["GET"],
              "auth": "bear", "summary": "精简日历与版本号"},
             {"path": "/detail", "endpoint": self.get_detail_api, "methods": ["GET"],
-             "auth": "bear", "summary": "按需读取简介"},
+             "auth": "bear", "summary": "按需读取简介与系列"},
+            {"path": "/cinema", "endpoint": self.get_cinema_api, "methods": ["GET"],
+             "auth": "bear", "summary": "按需读取剧照与演职员"},
             {"path": "/progress", "endpoint": self.get_progress_api, "methods": ["GET"],
              "auth": "bear", "summary": "扫描进度和日历版本号"},
             {"path": "/libraries", "endpoint": self.get_libraries_api, "methods": ["GET"],
@@ -451,7 +455,16 @@ class SequelCalendar(_PluginBase):
         item = self._ensure_store().get_item(key)
         if item is None:
             return {"success": False, "message": "条目已更新，请刷新日历"}
-        return {"success": True, "data": {"overview": item["overview"]}}
+        family = self._ensure_store().family_detail(item)
+        return {"success": True, "data": {"overview": item["overview"], **family}}
+
+    def get_cinema_api(self, key: str = Query(...)) -> Dict[str, Any]:
+        store = self._ensure_store()
+        item = store.get_item(key)
+        if item is None:
+            return {"success": False, "message": "条目已更新，请刷新日历"}
+        data = self._cinema.fetch(store, item, SequelScanner(store=store)._get_tmdb)
+        return {"success": True, "data": data}
 
     def get_progress_api(self) -> Dict[str, Any]:
         store = self._ensure_store()
@@ -799,6 +812,11 @@ class SequelCalendar(_PluginBase):
                 should_stop=self._stop_event.is_set,
                 progress_cb=_on_progress,
             )
+            if extensions is not None and not summary.get("aborted") and not self._stop_event.is_set():
+                try:
+                    rebuild_shelves(store, all_movies, all_shows)
+                except Exception:
+                    self._log("系列持有进度未更新，保留上次结果", level="WARN")
             summary["matched_libraries"] = matched_libs
 
             new_items = summary.pop("new_items", [])

@@ -439,7 +439,7 @@ class Extensions:
 
     def request(self, method, url, **params):
         from app.runtime.settings import get_runtime_setting
-        headers = {"User-Agent": "MoviePilot-SequelCalendar/1.5 (https://github.com/distress1023/MoviePilot-Plugins)"}
+        headers = {"User-Agent": "MoviePilot-SequelCalendar/1.6 (https://github.com/distress1023/MoviePilot-Plugins)"}
         proxies = get_runtime_setting("PROXY") or None
         cooldown = "cooldown:" + ("anime" if method == "POST" else "wikidata")
         if float(self.store.get_meta(cooldown, "0")) > time.time():

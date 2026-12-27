@@ -102,16 +102,16 @@
     <!-- 海报下方极简两行文字（零按钮噪音） -->
     <div class="sc-card-info">
       <div class="sc-card-title" :title="title">{{ title }}</div>
-      <div class="sc-card-sub" :title="cardSubTooltip(item)">{{ cardSubLine(item) }}</div>
+      <div class="sc-card-sub" :class="{ finishing: explain && item.shelf?.last === item.item_key }" :title="cardSubTooltip(item)">{{ explain ? completionNote(item) : cardSubLine(item) }}</div>
     </div>
   </article>
 </template>
 
 <script setup>
 import { computed, ref } from 'vue'
-import { badgeInfo, displayTitle, cardSubLine, cardSubTooltip, posterUrl } from './calendar.js'
+import { badgeInfo, displayTitle, cardSubLine, completionNote, cardSubTooltip, posterUrl } from './calendar.js'
 
-const props = defineProps({ item: Object, busy: Boolean, first: Boolean, day: Number })
+const props = defineProps({ item: Object, explain: Boolean, busy: Boolean, first: Boolean, day: Number })
 const emit = defineEmits(['detail', 'subscribe', 'ignore'])
 const badge = computed(() => badgeInfo(props.item, props.day))
 const title = computed(() => displayTitle(props.item))
@@ -414,4 +414,5 @@ const src = computed(() => posterUrl(props.item, small))
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.sc-card-sub.finishing { color: #bda8f4 }
 </style>
