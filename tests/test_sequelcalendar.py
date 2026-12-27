@@ -247,7 +247,7 @@ class TestCalendarPerformance(unittest.TestCase):
         self.assertNotIn("poster_url", data["items"][0])
         self.assertEqual(self.plugin.get_detail_api("movie:1")["data"]["overview"], "单独读取简介")
         self.assertFalse(self.plugin.get_detail_api("missing")["success"])
-        self.assertEqual(data["version"], "1.4.1")
+        self.assertEqual(data["version"], "1.4.2")
 
     def test_progress_lightweight_and_single_reader_per_request(self):
         with patch.object(self.store, "_connect", wraps=self.store._connect) as connect:
@@ -534,8 +534,8 @@ class TestCalendarPerformance(unittest.TestCase):
         for ignored in range(2):
             ext = Extensions(self.store, tmdb, {}, MagicMock(), MagicMock(), lambda: False, date.today())
             ext.discover(set(), {})
-        self.assertEqual(tmdb.discover_movies.call_count, 6)
-        self.assertEqual(tmdb.discover_tvs.call_count, 10)
+        self.assertEqual(tmdb.discover_movies.call_count, 9)
+        self.assertEqual(tmdb.discover_tvs.call_count, 15)
         self.assertEqual(self.store.get_item("tv:300:s1")["season_number"], 1)
 
 
@@ -581,8 +581,8 @@ class TestCalendarPerformance(unittest.TestCase):
         # and recent 0-vote shorts are filtered while future 0-vote releases are preserved.
         today = date(2027, 1, 10)
         pool = [
-            ("movie", {"id": 1, "title": "近期热片1", "release_date": "2027-01-05", "popularity": 900, "vote_count": 50, "poster_path": "/a.jpg", "original_language": "en"}),
-            ("movie", {"id": 2, "title": "近期热片2", "release_date": "2027-01-06", "popularity": 800, "vote_count": 20, "poster_path": "/b.jpg", "original_language": "en"}),
+            ("movie", {"id": 1, "title": "近期热片1", "release_date": "2027-01-05", "popularity": 900, "vote_count": 50, "vote_average": 7.5, "poster_path": "/a.jpg", "original_language": "en"}),
+            ("movie", {"id": 2, "title": "近期热片2", "release_date": "2027-01-06", "popularity": 800, "vote_count": 45, "vote_average": 7.1, "poster_path": "/b.jpg", "original_language": "en"}),
             ("movie", {"id": 3, "title": "近期0票短片", "release_date": "2027-01-08", "popularity": 700, "vote_count": 0, "poster_path": "/c.jpg", "original_language": "en"}),
             ("movie", {"id": 4, "title": "未来大片", "release_date": "2027-02-20", "popularity": 12, "vote_count": 0, "poster_path": "/d.jpg", "original_language": "en"}),
             ("movie", {"id": 5, "title": "Untitled Future", "release_date": "2027-02-22", "popularity": 99, "vote_count": 0, "poster_path": "/e.jpg", "original_language": "en"}),
@@ -593,6 +593,48 @@ class TestCalendarPerformance(unittest.TestCase):
         self.assertIn(1, ids)       # top voted recent hit kept
         self.assertNotIn(3, ids)    # recent 0-vote short blocked
         self.assertNotIn(5, ids)    # Untitled placeholder blocked
+
+    def test_v142_dual_past_days_differentiated_gates_and_digital_date(self):
+        from datetime import date
+        from sequelcalendar.feeds import extract_digital_release_date, premieres, settings
+
+        # 1. Dual past-day defaults & clamping
+        s = settings({})
+        self.assertEqual(s["movie_past_days"], 120)
+        self.assertEqual(s["tv_past_days"], 90)
+        self.assertEqual(settings({"movie_past_days": 5, "tv_past_days": 999})["movie_past_days"], 14)
+        self.assertEqual(settings({"movie_past_days": 5, "tv_past_days": 999})["tv_past_days"], 365)
+
+        # 2. Digital/physical release date extraction (type 4/5 only)
+        info = {
+            "release_dates": {
+                "results": [
+                    {"iso_3166_1": "US", "release_dates": [
+                        {"type": 3, "release_date": "2026-09-01T00:00:00.000Z"},
+                        {"type": 4, "release_date": "2026-11-15T00:00:00.000Z"},
+                        {"type": 5, "release_date": "2026-12-10T00:00:00.000Z"},
+                    ]}
+                ]
+            }
+        }
+        self.assertEqual(extract_digital_release_date(info), "2026-11-15")
+        self.assertEqual(extract_digital_release_date({"release_dates": {"results": [{"release_dates": [{"type": 3, "release_date": "2026-09-01"}]}]}}), "")
+
+        # 3. Differentiated 7-library gates: foreign low-vote/low-score blocked, C-drama with 2 votes passes!
+        today = date(2027, 1, 10)
+        pool = [
+            # Foreign movie with only 20 votes (< 40 gate) -> rejected
+            ("movie", {"id": 101, "title": "Low Vote Foreign", "release_date": "2026-11-01", "popularity": 50, "vote_count": 20, "vote_average": 7.0, "poster_path": "/p1.jpg", "original_language": "en"}),
+            # Foreign movie with 80 votes & 4.2 score (< 5.8 gate) -> rejected
+            ("movie", {"id": 102, "title": "Trash Foreign", "release_date": "2026-11-01", "popularity": 50, "vote_count": 80, "vote_average": 4.2, "poster_path": "/p2.jpg", "original_language": "en"}),
+            # Foreign movie with 120 votes & 7.4 score -> accepted
+            ("movie", {"id": 103, "title": "Good Foreign", "release_date": "2026-10-01", "popularity": 40, "vote_count": 120, "vote_average": 7.4, "poster_path": "/p3.jpg", "original_language": "en"}),
+            # Chinese TV with 2 votes & Chinese title -> accepted (not killed by foreign gate!)
+            ("tv", {"id": 201, "name": "国产口碑新剧", "first_air_date": "2026-11-20", "popularity": 30, "vote_count": 2, "vote_average": 6.5, "poster_path": "/p4.jpg", "original_language": "zh"}),
+        ]
+        rows = premieres(pool, set(), today, 90, cap=20, movie_past_days=120, tv_past_days=90)
+        ids = {r["tmdb_id"] for r in rows}
+        self.assertEqual(ids, {103, 201})
 
 if __name__ == "__main__":
     unittest.main()

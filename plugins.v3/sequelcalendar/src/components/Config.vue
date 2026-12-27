@@ -96,11 +96,19 @@
       </label>
       <div class="sc-input-grid" v-if="config.premiere">
         <div class="sc-field">
-          <label>未来天数（1–365）</label>
+          <label>未来定档天数（1–365）</label>
           <input v-model.number="config.future_days" type="number" min="1" max="365" />
         </div>
         <div class="sc-field">
-          <label>每栏目上限（1–100）</label>
+          <label>电影回看天数（14–365）</label>
+          <input v-model.number="config.movie_past_days" type="number" min="14" max="365" />
+        </div>
+        <div class="sc-field">
+          <label>剧集回看天数（14–365）</label>
+          <input v-model.number="config.tv_past_days" type="number" min="14" max="365" />
+        </div>
+        <div class="sc-field">
+          <label>每栏目展示上限（1–100）</label>
           <input v-model.number="config.per_library" type="number" min="1" max="100" />
         </div>
       </div>
@@ -170,12 +178,12 @@ const sourceChoices = {
   anime: ['动画关联', '通过 AniList 查询剧场版、OVA、续篇与番外'],
   spinoff: ['影视衍生', '按 Wikidata 的衍生和改编关系追踪'],
   universe: ['同宇宙', '追踪 Wikidata 同系列跨影视作品'],
-  premiere: ['新片定档', '按 TMDB 热度精选，含最近 14 天已上线作品'],
+  premiere: ['新片定档', '按 7 栏目差异门禁精选未来定档与近期补漏（默认电影回看 120 天 / 剧集 90 天）'],
   show_undated: ['显示无日期待定档条目', '在即将上线末尾显示有海报的待定档作品，关闭后继续后台巡检'],
 }
 const config = ref({
   anime: true, spinoff: true, universe: true, premiere: true,
-  show_undated: false, future_days: 90, per_library: 20,
+  show_undated: false, future_days: 90, movie_past_days: 120, tv_past_days: 90, per_library: 20,
   enabled: true,
   notify_new: true,
   libraries: ['外语影片', '外语剧集', '日韩剧集', '华语电影', '华语剧集', '动画电影', '动画剧集'],

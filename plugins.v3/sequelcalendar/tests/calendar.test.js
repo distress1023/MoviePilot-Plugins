@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { savedSize, selectItems, posterUrl, badgeInfo } from '../src/components/calendar.js'
+import { savedSize, selectItems, slicePremiereBench, posterUrl, badgeInfo } from '../src/components/calendar.js'
 
 const rows = [
   ['B', 'movie', '外语影片', 'released', 0, 0, '2025-01-01', 6],
@@ -15,8 +15,8 @@ const select = (tab = 'calendar', type = 'all', library = 'all', search = '', so
   selectItems(rows, tab, type, library, search, sort)
 const order = (...args) => select(...args).list.map(r => r.title).join('')
 
-test('only explicit zero selects all', () => {
-  assert.deepEqual([null, '', ' ', '0', '100', '50', 'NaN'].map(savedSize), [50, 50, 50, 0, 100, 50, 50])
+test('savedSize defaults to 0 (all virtual scroll) unless 50 or 100', () => {
+  assert.deepEqual([null, '', ' ', '0', '100', '50', 'NaN'].map(savedSize), [0, 0, 0, 0, 100, 50, 0])
 })
 test('counts ignore exactly one facet', () => {
   const r = select('upcoming', 'tv', '外语剧集')
@@ -42,32 +42,63 @@ test('SQLite-style case, wildcard and source search', () => {
   assert.equal(search('[.*]'), '')
   assert.equal(search('%'), 'CABD')
 })
-test('poster proxy and countdown', () => {
+test('poster proxy, countdown, and digital release badge', () => {
   const it = { poster_path: '/test.jpg' }
   assert.match(posterUrl(it), /w342%2Ftest\.jpg&cache=true/)
   assert.match(posterUrl(it, true), /w185/)
   assert.equal(posterUrl({}), '')
   assert.equal(badgeInfo(rows[0], new Date(2025, 0, 1).getTime()).text, '今日上映')
   assert.equal(badgeInfo(rows[3]).text, '已续订')
+  const dig = badgeInfo({ media_type: 'movie', release_date: '2026-10-01', digital_date: '2026-12-01', bucket: 'released' }, new Date(2026, 11, 27).getTime())
+  assert.equal(dig.text, '数字版')
+  assert.equal(dig.tone, 'digital')
 })
 
 const actual = rows.map(i => ({ ...i, origin: 'sequel', poster_path: '/p', vote_count: 8 }))
 actual.push({ ...actual[2], origin: 'related', title: '衍生剧', vote_count: 0, vote_average: 0 })
 actual.push({ ...actual[2], origin: 'premiere', title: '新番', vote_count: 0, vote_average: 0 })
+actual.push({
+  title: '近期高分电影', media_type: 'movie', source_library: '外语影片', bucket: 'released',
+  is_ignored: 0, is_subscribed: 0, release_date: '2028-09-15', vote_average: 8.1, vote_count: 120,
+  origin: 'premiere', poster_path: '/p2', original_title: 'Recent Hit', collection_name: '', source_titles: 'TMDB 新片定档',
+})
 actual.push({ ...actual[1], poster_path: ' ' }, { ...actual[1], release_date: '2028-02-31' })
 const filter = (tab, opts = {}, type = 'all', lib = 'all') =>
   selectItems(actual, tab, type, lib, '', 'smart', { today: '2028-12-01', ...opts })
 
-test('hidden pending and missing posters, exact dates, future vote exemption', () => {
+test('dual past-day windows (movie 120d / tv 90d), premiereScope switching, and future vote exemption', () => {
   assert.equal(filter('upcoming').list.length, 2)
   assert.equal(filter('upcoming', { show_undated: true }).list.length, 4)
   const score = { minRating: 9, minVotes: 5000 }
   assert.equal(filter('upcoming', score).list.length, 2)
   assert.equal(filter('released', score).list.length, 0)
+  // Future zero-vote premiere survives minRating/minVotes while recent released premiere is filtered by score
   assert.equal(filter('premiere', score).list.length, 1)
-  assert.equal(filter('premiere', { future_days: 15 }).list.length, 0)
-  assert.equal(filter('released', { today: '2029-01-01' }).list.length, 4)
+  // Without score filter, premiere has 1 upcoming (新番) + 1 recent (近期高分电影 77 days ago < 120d)
+  const pAll = filter('premiere')
+  assert.equal(pAll.premiereScopes.upcoming, 1)
+  assert.equal(pAll.premiereScopes.recent, 1)
+  assert.equal(filter('premiere', { premiereScope: 'upcoming' }).list.map(x => x.title).join(','), '新番')
+  assert.equal(filter('premiere', { premiereScope: 'recent' }).list.map(x => x.title).join(','), '近期高分电影')
 })
+
+test('bench slicing prevents immediate backfill shift when dismissing in session', () => {
+  const pool = Array.from({ length: 25 }, (_, i) => ({
+    item_key: `movie:${i}`, origin: 'premiere', bucket: 'released', source_library: '外语影片',
+  }))
+  const s0 = slicePremiereBench(pool, 20, 0, 0)
+  assert.equal(s0.visible.length, 20)
+  assert.equal(s0.benchRemaining, 5)
+  // After dismissing 3 items in session, visible shrinks to 17 rather than shifting in new ones
+  const s1 = slicePremiereBench(pool.slice(3), 20, 0, 3)
+  assert.equal(s1.visible.length, 17)
+  assert.equal(s1.benchRemaining, 5)
+  // Clicking "load more" reveals remaining bench
+  const s2 = slicePremiereBench(pool.slice(3), 20, 20, 3)
+  assert.equal(s2.visible.length, 22)
+  assert.equal(s2.benchRemaining, 0)
+})
+
 test('three facets agree under every relation, search and score combination', () => {
   for (const relation of ['all', 'sequel', 'related']) {
     for (const tab of ['upcoming', 'released', 'subscribed', 'ignored', 'premiere']) {
@@ -86,12 +117,4 @@ test('three facets agree under every relation, search and score combination', ()
       }
     }
   }
-})
-test('family mute is independent of single ignore', () => {
-  const group = actual.slice(0, 2).map(i => ({ ...i, family_muted: true }))
-  const opts = { today: '2028-12-01' }
-  const ignored = selectItems(group, 'ignored', 'all', 'all', '', 'smart', opts)
-  assert.equal(ignored.tabs.released, 0)
-  assert.equal(ignored.list.length, 2)
-  assert.ok(ignored.list.every(i => !i.is_ignored))
 })

@@ -61,7 +61,7 @@ class SequelStore:
                 SELECT item_key, media_type, tmdb_id, season_number, title, original_title,
                        release_date, vote_average, source_library, source_titles, collection_name,
                        bucket, poster_path, is_subscribed, is_ignored, updated_at, episode_count,
-                       origin, rel_type, relation_label, family_key, family_name, vote_count, popularity
+                       origin, rel_type, relation_label, family_key, family_name, vote_count, popularity, digital_date
                 FROM sequel_items ORDER BY rowid
             """).fetchall()
         return {"revision": rev, "last_summary": summary, "muted": muted, "items": [dict(r) for r in rows]}
@@ -164,6 +164,7 @@ class SequelStore:
                     "family_name": "TEXT NOT NULL DEFAULT ''",
                     "vote_count": "INTEGER NOT NULL DEFAULT 0",
                     "popularity": "REAL NOT NULL DEFAULT 0",
+                    "digital_date": "TEXT NOT NULL DEFAULT ''",
                 }.items():
                     if name not in columns:
                         conn.execute(f"ALTER TABLE sequel_items ADD COLUMN {name} {spec}")
@@ -499,8 +500,8 @@ class SequelStore:
                             collection_name, source_library, source_titles, bucket,
                             is_ignored, is_subscribed, subscribe_id, subscribed_at,
                             first_seen_at, updated_at, notified,
-                            origin, rel_type, relation_label, family_key, family_name, vote_count, popularity
-                        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            origin, rel_type, relation_label, family_key, family_name, vote_count, popularity, digital_date
+                        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(item_key) DO UPDATE SET
                             title=excluded.title,
                             season_name=excluded.season_name,
@@ -523,11 +524,11 @@ class SequelStore:
                             origin=excluded.origin, rel_type=excluded.rel_type,
                             relation_label=excluded.relation_label,
                             family_key=excluded.family_key, family_name=excluded.family_name,
-                            vote_count=excluded.vote_count, popularity=excluded.popularity
+                            vote_count=excluded.vote_count, popularity=excluded.popularity, digital_date=excluded.digital_date
                         WHERE (title, season_name, original_title, release_date, year, status,
                                poster_path, vote_average, overview, episode_count, collection_name,
                                source_library, source_titles, bucket, is_subscribed, subscribe_id,
-                               origin, rel_type, relation_label, family_key, family_name, vote_count, popularity)
+                               origin, rel_type, relation_label, family_key, family_name, vote_count, popularity, digital_date)
                            IS NOT (excluded.title, excluded.season_name, excluded.original_title,
                                    excluded.release_date, excluded.year, excluded.status,
                                    excluded.poster_path, excluded.vote_average, excluded.overview,
@@ -535,7 +536,7 @@ class SequelStore:
                                    excluded.source_titles, excluded.bucket, excluded.is_subscribed,
                                    excluded.subscribe_id, excluded.origin, excluded.rel_type,
                                    excluded.relation_label, excluded.family_key, excluded.family_name,
-                                   excluded.vote_count, excluded.popularity)
+                                   excluded.vote_count, excluded.popularity, excluded.digital_date)
                         """,
                         (
                             key,
@@ -566,6 +567,7 @@ class SequelStore:
                             origin, it.get("rel_type", ""), it.get("relation_label", ""),
                             family_key, it.get("family_name", ""), int(it.get("vote_count") or 0),
                             float(it.get("popularity") or 0),
+                            str(it.get("digital_date") or ""),
                         ),
                     )
                     ready = valid_day(it.get("release_date")) and bool(it.get("poster_path"))

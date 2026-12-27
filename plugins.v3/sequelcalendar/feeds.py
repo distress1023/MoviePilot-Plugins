@@ -15,8 +15,29 @@ from .store import valid_day
 DAY = 86400
 EXCLUDED = {10763, 10764, 10766, 10767}
 LABELS = {"anime": "动画关联", "spinoff": "衍生影视", "universe": "同宇宙", "premiere": "新片定档"}
-DEFAULTS = {"anime": True, "spinoff": True, "universe": True, "premiere": True,
-            "future_days": 90, "per_library": 20, "show_undated": False}
+DEFAULTS = {
+    "anime": True,
+    "spinoff": True,
+    "universe": True,
+    "premiere": True,
+    "future_days": 90,
+    "movie_past_days": 120,
+    "tv_past_days": 90,
+    "per_library": 20,
+    "show_undated": False,
+}
+
+# 7-library differentiated quality gates for RECENT (already released/aired) premieres only.
+# Future upcoming titles are NEVER filtered by vote_count or vote_average.
+RECENT_GATES = {
+    "外语影片": {"min_votes": 40, "min_vote": 5.8, "min_runtime": 65},
+    "外语剧集": {"min_votes": 15, "min_vote": 6.2, "min_runtime": 0},
+    "华语电影": {"min_votes": 8, "min_vote": 5.5, "min_runtime": 70},
+    "华语剧集": {"min_votes": 2, "min_vote": 0.0, "min_runtime": 0, "require_cjk_overview": True},
+    "日韩剧集": {"min_votes": 5, "min_vote": 6.0, "min_runtime": 0},
+    "动画电影": {"min_votes": 15, "min_vote": 6.0, "min_runtime": 45},
+    "动画剧集": {"min_votes": 5, "min_vote": 6.5, "min_runtime": 0},
+}
 
 _MAIN_LANGS = {"zh", "cn", "yue", "cmn", "en", "ja", "ko"}
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -44,6 +65,33 @@ def is_broadcast_slot_label(label: str) -> bool:
     return bool(label and _BROADCAST_SLOT_RE.search(str(label)))
 
 
+def extract_digital_release_date(info: dict) -> str:
+    """Return earliest TMDB digital (type=4) or physical (type=5) release date (YYYY-MM-DD), or ''."""
+    if not isinstance(info, dict):
+        return ""
+    rd = info.get("release_dates") or {}
+    countries = rd.get("results") if isinstance(rd, dict) else None
+    if not isinstance(countries, list):
+        return ""
+    found = []
+    for entry in countries:
+        if not isinstance(entry, dict):
+            continue
+        for item in entry.get("release_dates") or []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                rtype = int(item.get("type") or 0)
+            except (TypeError, ValueError):
+                continue
+            if rtype not in (4, 5):
+                continue
+            raw_day = str(item.get("release_date") or "")[:10]
+            if valid_day(raw_day):
+                found.append(raw_day)
+    return min(found) if found else ""
+
+
 def settings(values):
     opts = dict(DEFAULTS)
     for key, default in DEFAULTS.items():
@@ -52,7 +100,13 @@ def settings(values):
             opts[key] = raw is True or str(raw).lower() in ("true", "1")
         else:
             try:
-                opts[key] = max(1, min(365 if key == "future_days" else 100, int(raw)))
+                if key == "future_days":
+                    lo, hi = 1, 365
+                elif key in ("movie_past_days", "tv_past_days"):
+                    lo, hi = 14, 365
+                else:
+                    lo, hi = 1, 100
+                opts[key] = max(lo, min(hi, int(raw)))
             except (ValueError, TypeError):
                 pass
     return opts
@@ -87,7 +141,6 @@ def card(kind, data, today):
         return None
     day = data.get("first_air_date" if tv else "release_date")
     day = day if valid_day(day) else ""
-    # Treat "Untitled ..." placeholders as undated so they stay in background watch rather than polluting the wall.
     if is_untitled_placeholder(title):
         day = ""
     return {
@@ -100,45 +153,105 @@ def card(kind, data, today):
         "vote_average": round(float(data.get("vote_average") or 0), 1), "vote_count": int(data.get("vote_count") or 0),
         "popularity": float(data.get("popularity") or 0), "overview": (data.get("overview") or "")[:600],
         "source_library": classify(kind, data),
+        "digital_date": str(data.get("digital_date") or ""),
     }
 
 
-def premieres(pool, excluded, today, days, cap, recent_cap=None):
+def _passes_recent_gate(it: dict) -> bool:
+    lib = it.get("source_library") or ""
+    gate = RECENT_GATES.get(lib) or {"min_votes": 5, "min_vote": 5.5}
+    vc = int(it.get("vote_count") or 0)
+    va = float(it.get("vote_average") or 0.0)
+    if vc < int(gate.get("min_votes") or 0):
+        return False
+    min_va = float(gate.get("min_vote") or 0.0)
+    if min_va > 0 and va < min_va:
+        return False
+    if gate.get("require_cjk_overview"):
+        if not has_cjk(it.get("title") or "") and not has_cjk(it.get("overview") or ""):
+            return False
+    return True
+
+
+def premieres(
+    pool,
+    excluded,
+    today,
+    days,
+    cap,
+    recent_cap=None,
+    *,
+    movie_past_days=120,
+    tv_past_days=90,
+):
     """
-    Build dated premieres per library with separate quotas for upcoming (future) vs recent (last 14d):
-    - Upcoming future releases get full `cap` quota per library and NEVER require vote_count >= 1.
-    - Recent released titles (today - 14d .. today) get a separate smaller `recent_cap` quota and require vote_count >= 1
-      so newly aired low-engagement shorts cannot crowd out upcoming major releases.
+    Build dated premieres per library with separate quotas and differentiated quality gates:
+    - Upcoming future releases (`release_date > today`): quota = `cap`, NEVER filtered by vote_count/vote_average.
+    - Recent backfill releases (`today - past_days .. today`): over-fetch local bench up to `recent_cap`
+      (default max(45, cap * 2)) with per-library quality gates so frontend shows top `cap` and offers "+ 加载更多候补".
+    - Movie recent window allows primary_release_date up to 365 days old when matched via release_type=3|4 (festival delay).
     """
     today_str = today.isoformat()
-    start = (today - timedelta(days=14)).isoformat()
-    end = (today + timedelta(days=days)).isoformat()
-    rec_limit = max(4, cap // 3) if recent_cap is None else max(0, int(recent_cap))
+    future_end = (today + timedelta(days=days)).isoformat()
+    movie_floor = (today - timedelta(days=max(365, int(movie_past_days or 120)))).isoformat()
+    tv_floor = (today - timedelta(days=int(tv_past_days or 90))).isoformat()
+    rec_limit = max(45, cap * 2) if recent_cap is None else max(0, int(recent_cap))
+
+    # Deduplicate raw pool entries first, preferring higher popularity & retaining window tag if present
+    dedup_raw = {}
+    for entry in pool:
+        if len(entry) == 3:
+            kind, data, wtag = entry
+        else:
+            kind, data = entry
+            wtag = ""
+        tid = int((data or {}).get("id") or 0)
+        if not tid:
+            continue
+        k = (kind, tid)
+        prev = dedup_raw.get(k)
+        if prev is None or float((data or {}).get("popularity") or 0) > float((prev[1] or {}).get("popularity") or 0):
+            dedup_raw[k] = (kind, data, wtag or (prev[2] if prev else ""))
+        elif wtag and not prev[2]:
+            dedup_raw[k] = (prev[0], prev[1], wtag)
+
+    # Sort candidates by quality-weighted popularity so high-vote gems from vote_count.desc also surface cleanly
+    def _rank_key(entry):
+        _, d, _ = entry
+        pop = float(d.get("popularity") or 0)
+        vc = int(d.get("vote_count") or 0)
+        va = float(d.get("vote_average") or 0)
+        return -(pop + min(vc, 400) * 0.08 + (va * 1.5 if vc >= 10 else 0.0))
 
     accepted = {}
     up_counts, rec_counts = {}, {}
-    for kind, data in sorted(pool, key=lambda entry: -float(entry[1].get("popularity") or 0)):
+    for kind, data, wtag in sorted(dedup_raw.values(), key=_rank_key):
         it = card(kind, data, today)
-        if not it or not it["poster_path"] or not it["release_date"] or not start <= it["release_date"] <= end:
+        if not it or not it["poster_path"] or not it["release_date"]:
             continue
+        rdate = it["release_date"]
         key, lib = (kind, it["tmdb_id"]), it["source_library"]
         if key in excluded or key in accepted:
             continue
 
-        is_future = it["release_date"] > today_str
+        is_future = rdate > today_str
         if is_future:
+            if rdate > future_end:
+                continue
             if up_counts.get(lib, 0) >= cap:
                 continue
-            # Filter ultra-obscure non-main-language future entries without Chinese title when popularity is tiny
             lang = it.get("original_language") or ""
             pop = float(it.get("popularity") or 0)
             if not has_cjk(it["title"]) and lang and lang not in _MAIN_LANGS and pop < 5.0:
                 continue
             up_counts[lib] = up_counts.get(lib, 0) + 1
         else:
+            floor = movie_floor if kind == "movie" else tv_floor
+            if rdate < floor:
+                continue
             if rec_counts.get(lib, 0) >= rec_limit:
                 continue
-            if int(it.get("vote_count") or 0) < 1:
+            if not _passes_recent_gate(it):
                 continue
             rec_counts[lib] = rec_counts.get(lib, 0) + 1
 
@@ -176,7 +289,6 @@ WIKI_UNIVERSE = """SELECT DISTINCT ?id ?group ?glabelZh ?glabelEn ?movie ?tv WHE
 
 
 def wiki_batches(pending, universe):
-    # Tail batches reuse real library IDs. Never submit per-title SPARQL queries.
     if len(universe) < 50:
         return
     for i in range(0, len(pending), 70):
@@ -266,7 +378,6 @@ def anime_edges(seed, candidates):
 
 
 def anime_match(edge, kind, hits):
-    # Accept a unique exact name + year; reject TMDB fuzzy matches and ambiguous remakes.
     good = set()
     for hit in hits:
         when = hit.get("release_date" if kind == "movie" else "first_air_date") or ""
@@ -292,6 +403,7 @@ class Extensions:
         self.failed = set()
         self.detail_budget = 120
         self.match_budget = 36
+        self.digital_budget = 20
         self._cov_cached = 0
         self._cov_total = 0
 
@@ -324,7 +436,6 @@ class Extensions:
         raise RuntimeError("rate limited")
 
     def graph(self, source, kind, seeds, all_ids, cache):
-        # Bump universe cache prefix to v2 so legacy broadcast-slot polluted P179 entries auto-refresh cleanly.
         prefix = f"universe_v2:{kind}:" if source == "universe" else f"{source}:{kind}:"
         key = lambda tid: prefix + str(tid)
         checked = lambda tid: cache.get(key(tid), (0, []))[0]
@@ -337,7 +448,6 @@ class Extensions:
             if cursor in pending:
                 offset = pending.index(cursor)
                 pending = pending[offset:] + pending[:offset]
-            # 3 aliased AniList lookups per batch with 6.5s pacing keeps well below 30 req/min
             batches = ([pending[i:i+3] for i in range(0, min(len(pending), 24), 3)] if anime
                        else wiki_batches(pending[:420], all_ids))
             try:
@@ -450,6 +560,8 @@ class Extensions:
                         misses = 0
                     if data:
                         result = card(kind, data, self.today)
+                        if result and kind == "movie":
+                            result["digital_date"] = extract_digital_release_date(data)
                         self.store.cache_put("enrichment_cache", {key: result})
                         it = result
                 except Exception as exc:
@@ -462,10 +574,11 @@ class Extensions:
                 it["bucket"] = "tbd"
             elif it["release_date"]:
                 it["bucket"] = "upcoming" if it["release_date"] > self.today.isoformat() else "released"
-            # Filter obscure foreign-language remakes from P144 (already released, 0 votes, no CJK title, non-main lang)
             orig_lang = str(it.pop("original_language", "") or "").lower()
             title_str = str(it.get("title") or "")
-            non_main_lang = (bool(orig_lang) and orig_lang not in _MAIN_LANGS) or (not orig_lang and bool(re.search(r"[\u00c0-\u024f]", title_str)))
+            non_main_lang = (bool(orig_lang) and orig_lang not in _MAIN_LANGS) or (
+                not orig_lang and bool(re.search(r"[\u00c0-\u024f]", title_str))
+            )
             if (
                 source == "spinoff"
                 and it["bucket"] == "released"
@@ -548,43 +661,112 @@ class Extensions:
         )
         return new
 
+    def _enrich_digital_dates(self, rows, enrich_cache):
+        """Probe TMDB digital/physical release dates (type 4/5) for top recent foreign movies (7d cached, capped)."""
+        candidates = [
+            r for r in rows
+            if r["media_type"] == "movie" and r["bucket"] == "released" and r.get("source_library") == "外语影片"
+        ][:20]
+        probed = 0
+        for row in candidates:
+            if self.stopped() or self.digital_budget <= 0 or "TMDB 数字版" in self.failed:
+                break
+            dkey = f"digital:movie:{row['tmdb_id']}"
+            ts, cached_val = enrich_cache.get(dkey, (0, None))
+            if cached_val is not None and (self.now - ts) < 7 * DAY:
+                row["digital_date"] = str(cached_val or "")
+                continue
+            self.digital_budget -= 1
+            try:
+                info = self.tmdb.get_info(MediaType.MOVIE, int(row["tmdb_id"]))
+                ddate = extract_digital_release_date(info or {})
+                self.store.cache_put("enrichment_cache", {dkey: ddate})
+                enrich_cache[dkey] = (self.now, ddate)
+                row["digital_date"] = ddate
+                if ddate:
+                    probed += 1
+            except Exception as exc:
+                self.warn("TMDB 数字版", exc)
+        return probed
+
     def discover(self, excluded, live):
         cache = self.store.cache_rows("premiere_cache")
+        enrich_cache = self.store.cache_rows("enrichment_cache")
         pool = []
         days = self.opts["future_days"]
+        m_past = self.opts["movie_past_days"]
+        tv_past = self.opts["tv_past_days"]
         tomorrow = self.today + timedelta(days=1)
         future_end = self.today + timedelta(days=days)
-        recent_start = self.today - timedelta(days=14)
-        windows = [
-            ("upcoming", tomorrow, future_end, {}),
-            ("recent", recent_start, self.today, {"vote_count.gte": 1}),
-        ]
+        movie_recent_start = self.today - timedelta(days=m_past)
+        movie_primary_floor = self.today - timedelta(days=365)
+        tv_recent_start = self.today - timedelta(days=tv_past)
 
         for kind in ("movie", "tv"):
             api = self.tmdb.discover_movies if kind == "movie" else self.tmdb.discover_tvs
-            field = "primary_release_date" if kind == "movie" else "first_air_date"
             queries = [{}, {"with_genres": "16"}, {"with_original_language": "zh"}]
             if kind == "tv":
                 queries += [{"with_original_language": lang} for lang in ("ja", "ko")]
-            for wname, wstart, wend, extra in windows:
-                pages = (min(4, 1 + self.opts["per_library"] // 20) if wname == "upcoming" else 1)
+
+            if kind == "movie":
+                windows = [
+                    ("upcoming", "popularity.desc", min(3, 1 + self.opts["per_library"] // 20), {
+                        "primary_release_date.gte": tomorrow.isoformat(),
+                        "primary_release_date.lte": future_end.isoformat(),
+                    }),
+                    # Use release_date + with_release_type=3|4 (theatrical/digital) + primary>=1y ago to catch festival films without old rereleases
+                    ("recent_pop", "popularity.desc", 2, {
+                        "release_date.gte": movie_recent_start.isoformat(),
+                        "release_date.lte": self.today.isoformat(),
+                        "with_release_type": "3|4",
+                        "primary_release_date.gte": movie_primary_floor.isoformat(),
+                        "with_runtime.gte": 45,
+                        "vote_count.gte": 8,
+                    }),
+                    ("recent_votes", "vote_count.desc", 1, {
+                        "release_date.gte": movie_recent_start.isoformat(),
+                        "release_date.lte": self.today.isoformat(),
+                        "with_release_type": "3|4",
+                        "primary_release_date.gte": movie_primary_floor.isoformat(),
+                        "with_runtime.gte": 45,
+                        "vote_count.gte": 15,
+                    }),
+                ]
+            else:
+                windows = [
+                    ("upcoming", "popularity.desc", min(3, 1 + self.opts["per_library"] // 20), {
+                        "first_air_date.gte": tomorrow.isoformat(),
+                        "first_air_date.lte": future_end.isoformat(),
+                    }),
+                    ("recent_pop", "popularity.desc", 2, {
+                        "first_air_date.gte": tv_recent_start.isoformat(),
+                        "first_air_date.lte": self.today.isoformat(),
+                        "vote_count.gte": 2,
+                    }),
+                    ("recent_votes", "vote_count.desc", 1, {
+                        "first_air_date.gte": tv_recent_start.isoformat(),
+                        "first_air_date.lte": self.today.isoformat(),
+                        "vote_count.gte": 5,
+                    }),
+                ]
+
+            for wname, sort_by, pages, win_params in windows:
                 for query in queries:
                     for page in range(1, pages + 1):
                         if self.stopped():
                             return
-                        key = f"v2:{wname}:{kind}:{days}:{query}:{page}"
+                        span_tag = days if wname == "upcoming" else (m_past if kind == "movie" else tv_past)
+                        key = f"v3:{wname}:{kind}:{span_tag}:{query}:{page}"
                         stamp, hits = cache.get(key, (0, []))
                         if date.fromtimestamp(stamp) != self.today and "TMDB Discover" not in self.failed:
                             try:
                                 req_params = {
                                     **query,
-                                    **extra,
+                                    **win_params,
                                     "page": page,
-                                    "sort_by": "popularity.desc",
+                                    "sort_by": sort_by,
                                     "include_adult": "false",
                                     "without_genres": "10763,10764,10766,10767",
-                                    field + ".gte": wstart.isoformat(),
-                                    field + ".lte": wend.isoformat(),
                                 }
                                 result = api(req_params)
                                 if result is None or (not result and (hits or (page == 1 and not query and wname == "upcoming"))):
@@ -596,18 +778,29 @@ class Extensions:
                                 self.store.cache_put("premiere_cache", {key: hits})
                             except Exception as exc:
                                 self.warn("TMDB Discover", exc)
-                        pool.extend((kind, row) for row in hits)
+                        pool.extend((kind, row, wname) for row in hits)
                         if len(hits) < 20:
                             break
-        rows = premieres(pool, excluded, self.today, days, self.opts["per_library"])
+
+        rows = premieres(
+            pool,
+            excluded,
+            self.today,
+            days,
+            self.opts["per_library"],
+            movie_past_days=m_past,
+            tv_past_days=tv_past,
+        )
         if self.stopped():
             return
+        dig_hits = self._enrich_digital_dates(rows, enrich_cache)
         self.store.sync_sequel_items(rows, live, origin="premiere", preserve_flags=True,
                                      prune_missing="TMDB Discover" not in self.failed)
         up_cnt = sum(1 for r in rows if r["bucket"] == "upcoming")
         rec_cnt = len(rows) - up_cnt
         self.log(
-            f"新片定档落盘 {len(rows)} 条（未来定档 {up_cnt} + 近期热播 {rec_cnt}），七库去重，时间范围 {recent_start} 至 {future_end}"
+            f"新片定档落盘 {len(rows)} 条（未来定档 {up_cnt} + 近期补漏候补池 {rec_cnt}，数字版已探测 {dig_hits} 部；"
+            f"电影回看 {m_past} 天 / 剧集回看 {tv_past} 天 / 未来 {days} 天）"
         )
 
     def run(self, movies, shows, owned, live):
