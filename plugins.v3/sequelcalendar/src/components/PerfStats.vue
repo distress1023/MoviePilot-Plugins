@@ -17,7 +17,7 @@ const scroll = ref('等待滚动')
 const samples = []
 let root, frame, lastMove = 0, lastFrame = 0, paint, pending, settle
 function dimensions() {
-  const images = [...root.querySelectorAll('.sc-poster')]
+  const images = [...root.querySelectorAll('.sc-poster-img')]
   const loaded = images.filter(i => i.complete && i.naturalWidth > 0).length
   const cards = root.querySelectorAll('.sc-card').length
   size.value = '日历尺寸 ' + root.offsetWidth + '×' + root.offsetHeight +
@@ -30,8 +30,8 @@ function settled() {
 function onControl(event) {
   const field = event.target
   const type = field.matches('.sc-search-input') ? '搜索' :
-    field.closest('.sc-seg-btn, .sc-pill, .sc-size-btn, .sc-search-clear, .sc-pg-btn, .sc-pg-num') ? '切换' :
-      field.matches('.sc-select') ? '排序' : ''
+    field.closest('.sc-seg-btn, .sc-lib-pill, .sc-sub-btn, .sc-pop-pill, .sc-search-clear, .sc-bench-btn') ? '切换' :
+      field.matches('.sc-sort-select') ? '排序' : ''
   if (!type || (event.type === 'click') !== (type === '切换')) return
   const start = event.timeStamp
   cancelAnimationFrame(paint)
@@ -91,8 +91,8 @@ onUnmounted(() => {
 <style scoped>
 .sc-stats {
   position: absolute;
-  right: 12px;
-  bottom: 12px;
+  right: 26px;
+  bottom: 14px;
   display: grid;
   gap: 3px;
   padding: 8px 12px;

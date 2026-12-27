@@ -121,8 +121,7 @@ const src = computed(() => posterUrl(props.item, small))
 
 <style scoped>
 .sc-card {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 310px;
+  contain: layout style;
   position: relative;
   display: flex;
   flex-direction: column;

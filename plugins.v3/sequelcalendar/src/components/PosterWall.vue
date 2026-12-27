@@ -53,8 +53,8 @@ const layout = computed(() => {
   const gapY = 20
   const columns = Math.max(2, Math.floor((width.value + gapX) / (146 + gapX)))
   const cardW = (width.value - gapX * (columns - 1)) / columns
-  // 海报 2:3 + 底部 2 行文字 (8px padding + 18px title + 3px gap + 16px sub = 45px)
-  const height = Math.ceil(cardW * 1.5) + 46
+  // 海报 2:3 + 底部 2 行文字 (9px padding + 18px title + 3px gap + 16px sub + 2px余量 = 48px)
+  const height = Math.ceil(cardW * 1.5) + 48
   let y = 0
   const rows = []
   for (const group of props.groups) {
@@ -90,41 +90,61 @@ const visible = computed(() => {
   return rows.slice(lo, last)
 })
 
-let frame = 0, observer, results, root
-function measure() {
+let frame = 0, observer, results, root, lastViewH = 0
+function measure(forceRange = false) {
   frame = 0
-  if (!wall.value) return
-  width.value = wall.value.clientWidth
+  if (!wall.value || !results) return
+  const nextW = wall.value.clientWidth
+  // 过渡/隐藏瞬间跳过 0 宽，避免列表高度归零引发闪烁
+  if (nextW < 100) return
+  const widthChanged = nextW !== width.value
+  if (widthChanged) width.value = nextW
   const viewport = getComputedStyle(results).overflowY === 'visible' ? root : results
+  if (!viewport) return
   const top = viewport.getBoundingClientRect().top - wall.value.getBoundingClientRect().top
   const height = viewport.clientHeight
+  if (height < 40) return
+  const heightChanged = height !== lastViewH
+  lastViewH = height
   const buffer = Math.max(540, height * 0.9)
-  if (top < from.value + buffer / 2 || top + height > to.value - buffer / 2) {
+  if (
+    forceRange ||
+    widthChanged ||
+    heightChanged ||
+    to.value === 0 ||
+    top < from.value + buffer / 2 ||
+    top + height > to.value - buffer / 2
+  ) {
     from.value = top - buffer
     to.value = top + height + buffer
   }
 }
 function requestMeasure() {
-  if (!frame) frame = requestAnimationFrame(measure)
+  if (!frame) frame = requestAnimationFrame(() => measure(false))
 }
 watch(() => props.groups, () => {
-  if (frame) cancelAnimationFrame(frame)
-  measure()
+  if (frame) {
+    cancelAnimationFrame(frame)
+    frame = 0
+  }
+  measure(true)
 }, { flush: 'post' })
 onMounted(() => {
   results = wall.value.parentElement
   root = results.closest('.sc-root')
-  measure()
+  measure(true)
   observer = new ResizeObserver(requestMeasure)
+  observer.observe(results)
   for (const element of [root, results]) {
-    observer.observe(element)
-    element.addEventListener('scroll', requestMeasure, { passive: true })
+    if (element) element.addEventListener('scroll', requestMeasure, { passive: true })
   }
 })
 onUnmounted(() => {
   observer?.disconnect()
   cancelAnimationFrame(frame)
-  for (const element of [root, results]) element.removeEventListener('scroll', requestMeasure)
+  for (const element of [root, results]) {
+    if (element) element.removeEventListener('scroll', requestMeasure)
+  }
 })
 </script>
 

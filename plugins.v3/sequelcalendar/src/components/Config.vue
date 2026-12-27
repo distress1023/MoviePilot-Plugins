@@ -155,7 +155,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 
 const props = defineProps({
   model: { type: Object, default: () => ({}) },
@@ -252,7 +252,8 @@ async function save(runNow = false, forceRefresh = false) {
         type: 'success',
       }
       if (runNow) {
-        setTimeout(() => emit('switch'), 600)
+        if (switchTimer) clearTimeout(switchTimer)
+        switchTimer = setTimeout(() => emit('switch'), 600)
       }
     } else {
       msg.value = { text: (res && res.message) || '保存失败', type: 'error' }
@@ -264,7 +265,11 @@ async function save(runNow = false, forceRefresh = false) {
   }
 }
 
+let switchTimer = null
 onMounted(load)
+onUnmounted(() => {
+  if (switchTimer) clearTimeout(switchTimer)
+})
 </script>
 
 <style scoped>

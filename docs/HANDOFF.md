@@ -28,7 +28,7 @@
 | 插件 | 目录 | 当前版本 | 备注 |
 | :--- | :--- | :---: | :--- |
 | **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.15`** | 115 同名换新、旧版回收重试、无视频目录自下而上清理与入口保护，保留 Gemini 自动切换及 ED2K 定制 |
-| **续集日历 (`SequelCalendar`)** | `plugins.v3/sequelcalendar` | **`v1.3.0`** | 可视行海报墙、轻量快照、本地三维筛选与排序、按需日志、仅手动点击订阅 |
+| **续集日历 (`SequelCalendar`)** | `plugins.v3/sequelcalendar` | **`v1.4.4`** | 双轨新片补漏、衍生图谱、Apple TV+ 暗紫玻璃海报墙、无抖动自由拖动与四向缩放、仅手动点击订阅 |
 | **站点自动签到 (`CustomSiteLogin`)** | `plugins.v3/customsitelogin` | **`v2.0.2`** | 已移除颠影；色花堂恢复 MP CookieCloud 并兼容 `.org`/`.net` |
 | **EmbyRating** | `plugins.v3/embyrating` | **`v1.1.0`** | Emby API 直连双评分库 |
 | **Ed2kFileNotify** | `plugins.v3/ed2kfilenotify` | **`v1.0.0`** | 本地文件 eD2k 链接与通知 |
@@ -156,3 +156,14 @@
   2) **Apple TV+ 级版面重塑（锁死 60fps）**：顶栏从 3 行压为极简 2 行（核心 4 Tab + 右上角忽略/日志/设置/关闭图标 + 筛选漏斗 Popover + 取消冗余分页条），海报墙升级为 5~6 列呼吸感画廊（172px 最小宽、20/26px 间距）、杂志级大数字月份排期头、常态零紫色按钮改为悬停浮现操作条（零卡片 `backdrop-filter` 防滚动掉帧，触屏保留右下角快捷 `+` 按钮）；
   3) **实测与测试**：前端 `node --test` 8/8 PASS + Vite 编译 747ms；后端真实库 `discover` 耗时 **15.8s** 落盘 **264 条**（未来定档 **124 条** + 近期补漏候补池 **140 条**），外语影片近期 14/14 全部探测到数字版发行日（`6.2–8.2` 分，含《一切如你所见》《我演洛奇》《夜店小子》《纸老虎》等），外语剧集 `7.1–8.9` 分、日韩剧集 `6.5–8.9` 分、动画剧集 `6.7–8.8` 分、华语剧集 30 部零误杀。
 - **2026-12-27 (`SequelCalendar v1.4.3`)**：放大默认弹窗（`min(92vw, 1520px)` × `min(86vh, 1020px)`）、调紧凑海报尺寸至 `146px`（16/20px 间距，一屏 7–8 列 × 3 行）；新增按住顶栏拖动窗口、右边缘/底边缘/右下角拖拽缩放（`localStorage` 记忆宽高）、双击顶栏/按钮一键最大化还原（卸载自动还原宿主 `.v-overlay__content` 样式）；近期补漏分组头显示 `已展 X / 总 Y 部`。
+
+### 2026-12-27（SequelCalendar `v1.4.4` — Antigravity）
+- **彻底根治窗口打开抖动**：
+  - 实查 MoviePilot v3 宿主 `PluginDataDialog.vue` 与 `style-Cus64uH0.css` 后，改用官方 `emit('layout', { maxWidth })` 在 `setup` 首帧同步落定弹窗宽度，彻底删除对 `.v-overlay__content` 的 `transform` 内联劫持（消除与 `dialog-transition` / glass 主题 `transform: none !important` 的帧级对撞，并修复详情弹窗/Toast `position: fixed` 被锁死在弹窗内的副作用）。
+  - 挂载期间锁定宿主 `.v-card-text` `overflow: hidden`、内收默认高度至 `min(84vh, calc(100dvh - 64px), 960px)`，杜绝外层第二滚动条触发的 `ResizeObserver` 震荡；移除 `PosterCard.vue` 中与固定高度虚拟行冲突的 `content-visibility: auto; contain-intrinsic-size: auto 310px`（改为 `contain: layout style`）。
+  - 桌面端顶栏（`48px`）与过滤条（`42px`）锁定单行不折行，`trackedLibraries` 预填默认 7 栏目、`loading` 初始为 `true`，彻底消除开窗首帧空态闪现与数据返回后工具栏折行跳变。
+- **桌面级 1:1 拖动与缩放**：拖动顶栏或拖拉左/右/底边与右下角时锚定 `position: fixed` + `left/top`（绝不触碰 `transform`），实现 1:1 跟手缩放（彻底消除中心锚点弹跳与 `dx * 1.6` 偏移），补齐 `window.resize` 视口边界防越界及 `Esc` 优先关闭详情弹窗/筛选浮层。
+- **整体验证与细节精修**：
+  - 修复 `slicePremiereBench` 忽略计数全局扣减导致跨栏目误藏卡片的 Bug（改为按 `source_library` 独立记录，并允许清空至 0 不误顶第 21 张）。
+  - 修复 `新片定档 → 全部` 下近期补漏分组头计数与候补总数不一致、`PerfStats.vue` 残留旧选择器（`.sc-poster`/`.sc-pill`/`.sc-select`）导致海报数恒为 `0/0` 以及位置遮挡缩放手柄、`toggleFamily` 缺少 `busyKey` 防连点锁、`Config.vue` 卸载未清理 `setTimeout` 等问题。
+- **验证**：前端 `node --test tests/calendar.test.js` 8/8 通过，Vite 重新构建并同步至仓库、`/config/plugin-repo` 与 `/app/app/plugins/sequelcalendar`；后端 118/118 单测全绿，热重载无报错。

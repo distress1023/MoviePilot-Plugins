@@ -140,13 +140,16 @@ export function selectItems(rows, tab, type, library, search, sort, opts = {}) {
  */
 export function slicePremiereBench(items, perLibrary = 20, extra = 0, dismissedInSession = 0) {
   const capPerLib = Math.max(1, Number(perLibrary || 20)) + Math.max(0, Number(extra || 0))
-  const effectiveCap = Math.max(1, capPerLib - Math.max(0, Number(dismissedInSession || 0)))
+  const isMap = dismissedInSession && typeof dismissedInSession === 'object'
+  const globalDismissed = isMap ? 0 : Math.max(0, Number(dismissedInSession || 0))
   const counts = Object.create(null)
   const visible = []
   let benchRemaining = 0
   for (const it of items) {
     if (it.origin === 'premiere' && it.bucket === 'released') {
       const lib = it.source_library || '_all'
+      const dismissed = isMap ? Math.max(0, Number(dismissedInSession[lib] || 0)) : globalDismissed
+      const effectiveCap = Math.max(0, capPerLib - dismissed)
       const cur = counts[lib] || 0
       if (cur >= effectiveCap) {
         benchRemaining++

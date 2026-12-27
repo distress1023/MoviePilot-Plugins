@@ -1,5 +1,5 @@
 <template>
-  <div ref="rootEl" class="sc-root" @click="closePopoverOutside">
+  <div ref="rootEl" class="sc-root" :style="rootInlineStyle" @click="closePopoverOutside">
     <!-- 第 1 行：极简 50px 顶栏（按住空白处/标题区可自由拖动窗口，双击可最大化/还原） -->
     <header
       class="sc-header"
@@ -513,8 +513,9 @@
       </div>
     </transition>
 
-    <!-- 右边缘、底边缘与右下角自由缩放窗口手柄 -->
+    <!-- 左侧、右侧、底边与右下角自由缩放窗口手柄 -->
     <template v-if="!isMaximized">
+      <div class="sc-resize-w" title="拖动调整宽度" @mousedown.stop.prevent="onResizeMouseDown($event, 'w')" />
       <div class="sc-resize-e" title="拖动调整宽度" @mousedown.stop.prevent="onResizeMouseDown($event, 'e')" />
       <div class="sc-resize-s" title="拖动调整高度" @mousedown.stop.prevent="onResizeMouseDown($event, 's')" />
       <div class="sc-resize-handle" title="拖动自由缩放窗口大小" @mousedown.stop.prevent="onResizeMouseDown($event, 'se')" />
@@ -532,7 +533,9 @@ const props = defineProps({
   model: { type: Object, default: () => ({}) },
   api: { type: Object, default: () => ({}) },
 })
-const emit = defineEmits(['action', 'switch', 'close'])
+const emit = defineEmits(['action', 'switch', 'close', 'layout'])
+
+const DEFAULT_LIBRARIES = ['外语影片', '外语剧集', '日韩剧集', '华语电影', '华语剧集', '动画电影', '动画剧集']
 
 const rootEl = ref(null)
 const results = ref(null)
@@ -540,7 +543,7 @@ const showStats = ref(false)
 const showFilterPop = ref(false)
 const searchFocused = ref(false)
 
-const version = ref('1.4.3')
+const version = ref('1.4.4')
 const isDragging = ref(false)
 const isMaximized = ref(false)
 const graphCoverage = ref(null)
@@ -554,11 +557,11 @@ const sortMode = ref('smart')
 const minRating = ref(0)
 const minVotes = ref(0)
 
-// 候补池按需展开状态（忽略不顶位，仅点“加载更多候补”时递增）
+// 候补池按需展开状态（按栏目独立记录会话内已忽略数，绝不跨栏目误扣或自动顶位）
 const benchExtra = ref(0)
-const benchDismissed = ref(0)
+const benchDismissed = ref({})
 
-const loading = ref(false)
+const loading = ref(true)
 const loadingLogs = ref(false)
 const startingScan = ref(false)
 const syncingSubs = ref(false)
@@ -567,7 +570,7 @@ const busyKey = ref('')
 const rows = shallowRef([])
 const muted = ref({})
 const options = ref({ future_days: 90, movie_past_days: 120, tv_past_days: 90, per_library: 20, show_undated: false })
-const trackedLibraries = ref([])
+const trackedLibraries = ref([...DEFAULT_LIBRARIES])
 const progress = ref({ running: false, stage: '', done: 0, total: 1 })
 const lastSummary = ref(null)
 const logs = ref([])
@@ -786,7 +789,13 @@ const groupedItems = computed(() => {
       pushTo('tbd', '', '已立项 / 续订 · 待定档', 'tbd', it)
     }
   }
-  for (const g of groups) g.countText = `${g.items.length} 部`
+  for (const g of groups) {
+    if (activeTab.value === 'premiere' && g.key === 'released' && benchRemaining.value > 0) {
+      g.countText = `已展 ${g.items.length} / ${g.items.length + benchRemaining.value} 部`
+    } else {
+      g.countText = `${g.items.length} 部`
+    }
+  }
   return groups
 })
 
@@ -881,7 +890,7 @@ async function poll() {
     if (res.data.revision !== revision) await refresh()
     if (activeTab.value === 'logs') await fetchLogs()
     if (wasRunning && !progress.value.running) {
-      benchDismissed.value = 0
+      benchDismissed.value = {}
       showToast('Emby 续集与新片扫描已完成', 'success')
     }
   } catch {}
@@ -909,7 +918,7 @@ function switchTab(k) {
 function setPremiereScope(k) {
   premiereScope.value = k
   benchExtra.value = 0
-  benchDismissed.value = 0
+  benchDismissed.value = {}
   resetScroll()
 }
 
@@ -941,7 +950,7 @@ function setLibrary(lib) {
     if (isMovieLibName(lib) && filterType.value === 'tv') filterType.value = 'all'
   }
   benchExtra.value = 0
-  benchDismissed.value = 0
+  benchDismissed.value = {}
   resetScroll()
 }
 
@@ -962,7 +971,7 @@ function resetAllFilters() {
   minRating.value = 0
   minVotes.value = 0
   benchExtra.value = 0
-  benchDismissed.value = 0
+  benchDismissed.value = {}
   resetScroll()
 }
 
@@ -1016,9 +1025,13 @@ async function toggleIgnore(item, ignored) {
     }
     const res = await props.api.post('plugin/SequelCalendar/ignore', { key: item.item_key, ignored })
     if (res && res.success) {
-      // 近期补漏中点忽略时，记录本会话清理数，不立刻顶出新卡
+      // 近期补漏中点忽略时，按栏目独立记录本会话清理数，绝不跨栏目误扣或顶出新卡
       if (ignored && item.origin === 'premiere' && item.bucket === 'released') {
-        benchDismissed.value += 1
+        const libKey = item.source_library || '_all'
+        benchDismissed.value = {
+          ...benchDismissed.value,
+          [libKey]: (benchDismissed.value[libKey] || 0) + 1,
+        }
       }
       patchRow(item.item_key, { is_ignored: ignored ? 1 : 0 })
       showToast(res.message || (ignored ? '已忽略' : '已恢复'), 'info')
@@ -1034,17 +1047,27 @@ async function toggleIgnore(item, ignored) {
 
 async function toggleFamily(item, ignored) {
   if (!item?.family_key) return
-  const payload = ignored ? { key: item.item_key, ignored: true } : { family_key: item.family_key, ignored: false }
-  const res = await props.api.post('plugin/SequelCalendar/ignore/family', payload)
-  if (res?.success) {
-    const next = { ...muted.value }
-    if (ignored) next[item.family_key] = item.family_name || item.title
-    else delete next[item.family_key]
-    muted.value = next
-    rows.value = rows.value.map(i => (i.family_key === item.family_key ? { ...i, family_muted: ignored } : i))
-    if (detailItem.value?.family_key === item.family_key) detailItem.value = null
-    showToast(res.message || (ignored ? '已忽略整个系列/宇宙' : '已恢复系列/宇宙'), 'info')
-    refresh()
+  const alreadyLocked = busyKey.value === item.item_key || busyKey.value === item.family_key
+  if (busyKey.value && !alreadyLocked) return
+  const prevBusy = busyKey.value
+  if (!alreadyLocked) busyKey.value = item.family_key
+  try {
+    const payload = ignored ? { key: item.item_key, ignored: true } : { family_key: item.family_key, ignored: false }
+    const res = await props.api.post('plugin/SequelCalendar/ignore/family', payload)
+    if (res?.success) {
+      const next = { ...muted.value }
+      if (ignored) next[item.family_key] = item.family_name || item.title
+      else delete next[item.family_key]
+      muted.value = next
+      rows.value = rows.value.map(i => (i.family_key === item.family_key ? { ...i, family_muted: ignored } : i))
+      if (detailItem.value?.family_key === item.family_key) detailItem.value = null
+      showToast(res.message || (ignored ? '已忽略整个系列/宇宙' : '已恢复系列/宇宙'), 'info')
+      refresh()
+    } else {
+      showToast((res && res.message) || '操作失败', 'error')
+    }
+  } finally {
+    if (!alreadyLocked) busyKey.value = prevBusy
   }
 }
 
@@ -1099,21 +1122,36 @@ async function clearLogs() {
 watch(searchQuery, resetScroll)
 watch(sortMode, resetScroll)
 
-// ==================== 宿主弹窗放大、自由拖动与右下角缩放 ====================
+// ==================== 宿主弹窗无抖动布局、1:1 拖动与自由缩放 ====================
 let hostDialog = null
+let hostCardText = null
 let hostOrigStyle = null
-const winPos = { x: 0, y: 0 }
+let cardTextOrigOverflow = ''
+let bodyOrigSelect = ''
+let bodyOrigCursor = ''
 let customWidth = 0
 let customHeight = 0
+let pinnedRect = null // 一旦拖动/缩放即锚定为 fixed left/top，绝不使用 transform 避免与 VDialog 动画及 position:fixed 冲突
+let preMaxState = null
 let dragStart = null
 let resizeStart = null
+const rootHeightPx = ref(0)
+const rootInlineStyle = computed(() => (rootHeightPx.value > 0 ? { height: `${rootHeightPx.value}px` } : undefined))
+
+function defaultWidthPx() {
+  return Math.max(760, Math.min(Math.round(window.innerWidth * 0.92), 1500, window.innerWidth - 40))
+}
+
+function defaultHeightPx() {
+  return Math.max(480, Math.min(Math.round(window.innerHeight * 0.84), window.innerHeight - 64, 960))
+}
 
 function loadWinPrefs() {
   try {
     const raw = JSON.parse(localStorage.getItem('sc_win_size') || 'null')
-    if (raw && Number(raw.w) >= 720 && Number(raw.h) >= 480) {
-      customWidth = Math.min(window.innerWidth - 32, Number(raw.w))
-      customHeight = Math.min(window.innerHeight - 32, Number(raw.h))
+    if (raw && Number(raw.w) >= 760 && Number(raw.h) >= 480) {
+      customWidth = Math.max(760, Math.min(window.innerWidth - 40, Math.round(Number(raw.w))))
+      customHeight = Math.max(480, Math.min(window.innerHeight - 64, Math.round(Number(raw.h))))
     }
   } catch {}
 }
@@ -1125,83 +1163,187 @@ function saveWinPrefs() {
   } catch {}
 }
 
+// 同步初始化偏好并立刻通知宿主 VDialog 设置 maxWidth，首帧即落定尺寸，杜绝打开跳变
+loadWinPrefs()
+if (typeof window !== 'undefined' && window.innerWidth > 760) {
+  if (customHeight) rootHeightPx.value = customHeight
+  emit('layout', { maxWidth: `${customWidth || defaultWidthPx()}px` })
+}
+
+function clampPinnedRect(r) {
+  const vw = window.innerWidth
+  const vh = window.innerHeight
+  const w = Math.max(760, Math.min(vw - 24, Math.round(r.w)))
+  const h = Math.max(460, Math.min(vh - 28, Math.round(r.h)))
+  const minLeft = -(w - 180)
+  const maxLeft = vw - 180
+  const left = Math.max(minLeft, Math.min(maxLeft, Math.round(r.left)))
+  const top = Math.max(8, Math.min(vh - 60, Math.round(r.top)))
+  return { left, top, w, h }
+}
+
 function applyHostGeometry() {
-  if (!hostDialog) return
+  if (!hostDialog || !rootEl.value) return
   if (isMaximized.value) {
-    hostDialog.style.width = '96vw'
-    hostDialog.style.maxWidth = '96vw'
-    hostDialog.style.transform = 'translate3d(0px, 0px, 0px)'
-    if (rootEl.value) rootEl.value.style.height = 'calc(92vh - 24px)'
-  } else {
-    const w = customWidth ? `${Math.round(customWidth)}px` : 'min(92vw, 1520px)'
-    hostDialog.style.width = w
-    hostDialog.style.maxWidth = '96vw'
-    hostDialog.style.transform = `translate3d(${Math.round(winPos.x)}px, ${Math.round(winPos.y)}px, 0px)`
-    if (rootEl.value) {
-      rootEl.value.style.height = customHeight ? `${Math.round(customHeight)}px` : 'min(86vh, 1020px)'
-    }
+    const w = Math.max(760, window.innerWidth - 24)
+    const h = Math.max(480, window.innerHeight - 28)
+    hostDialog.style.position = 'fixed'
+    hostDialog.style.margin = '0px'
+    hostDialog.style.left = '12px'
+    hostDialog.style.top = '12px'
+    hostDialog.style.width = `${w}px`
+    hostDialog.style.maxWidth = `${w}px`
+    hostDialog.style.maxHeight = `${window.innerHeight - 20}px`
+    rootHeightPx.value = h
+    emit('layout', { maxWidth: `${w}px` })
+    return
   }
+
+  if (pinnedRect) {
+    pinnedRect = clampPinnedRect(pinnedRect)
+    hostDialog.style.position = 'fixed'
+    hostDialog.style.margin = '0px'
+    hostDialog.style.left = `${pinnedRect.left}px`
+    hostDialog.style.top = `${pinnedRect.top}px`
+    hostDialog.style.width = `${pinnedRect.w}px`
+    hostDialog.style.maxWidth = `${pinnedRect.w}px`
+    hostDialog.style.maxHeight = `${Math.max(460, window.innerHeight - 16)}px`
+    rootHeightPx.value = pinnedRect.h
+    return
+  }
+
+  // 默认居中态：恢复居中定位，由宿主 @layout 统一管理 maxWidth，绝不与 VDialog 抢控制权
+  const w = customWidth ? Math.min(window.innerWidth - 40, customWidth) : defaultWidthPx()
+  const h = customHeight ? Math.min(window.innerHeight - 64, customHeight) : 0
+  if (hostOrigStyle) {
+    hostDialog.style.position = hostOrigStyle.position
+    hostDialog.style.margin = hostOrigStyle.margin
+    hostDialog.style.left = hostOrigStyle.left
+    hostDialog.style.top = hostOrigStyle.top
+    hostDialog.style.width = hostOrigStyle.width
+    hostDialog.style.maxHeight = hostOrigStyle.maxHeight
+  }
+  hostDialog.style.maxWidth = `${w}px`
+  rootHeightPx.value = h
+  emit('layout', { maxWidth: `${w}px` })
+}
+
+function pinDialogToFixed() {
+  if (!hostDialog || !rootEl.value) return false
+  if (!pinnedRect) {
+    const dlgRect = hostDialog.getBoundingClientRect()
+    const rootRect = rootEl.value.getBoundingClientRect()
+    pinnedRect = clampPinnedRect({
+      left: dlgRect.left,
+      top: dlgRect.top,
+      w: dlgRect.width,
+      h: rootRect.height,
+    })
+    applyHostGeometry()
+  }
+  return true
+}
+
+function lockBodyDrag(cursor) {
+  bodyOrigSelect = document.body.style.userSelect
+  bodyOrigCursor = document.body.style.cursor
+  document.body.style.userSelect = 'none'
+  document.body.style.cursor = cursor
+}
+
+function unlockBodyDrag() {
+  document.body.style.userSelect = bodyOrigSelect
+  document.body.style.cursor = bodyOrigCursor
 }
 
 function onHeaderMouseDown(e) {
-  if (e.button !== 0 || isMaximized.value) return
+  if (e.button !== 0 || isMaximized.value || window.innerWidth <= 760) return
   if (e.target.closest('button, input, select, a, nav')) return
-  if (!hostDialog) return
+  if (!pinDialogToFixed()) return
   e.preventDefault()
   isDragging.value = true
-  dragStart = { mx: e.clientX, my: e.clientY, ox: winPos.x, oy: winPos.y }
+  dragStart = { mx: e.clientX, my: e.clientY, left: pinnedRect.left, top: pinnedRect.top }
+  lockBodyDrag('grabbing')
   window.addEventListener('mousemove', onDragMove)
   window.addEventListener('mouseup', onDragEnd)
+  window.addEventListener('blur', onDragEnd)
 }
 
 function onDragMove(e) {
-  if (!dragStart) return
-  const maxX = Math.max(200, window.innerWidth * 0.45)
-  const maxY = Math.max(160, window.innerHeight * 0.42)
-  winPos.x = Math.max(-maxX, Math.min(maxX, dragStart.ox + (e.clientX - dragStart.mx)))
-  winPos.y = Math.max(-maxY, Math.min(maxY, dragStart.oy + (e.clientY - dragStart.my)))
+  if (!dragStart || !pinnedRect) return
+  pinnedRect = clampPinnedRect({
+    ...pinnedRect,
+    left: dragStart.left + (e.clientX - dragStart.mx),
+    top: dragStart.top + (e.clientY - dragStart.my),
+  })
   applyHostGeometry()
 }
 
 function onDragEnd() {
+  if (!dragStart && !isDragging.value) return
   isDragging.value = false
   dragStart = null
+  unlockBodyDrag()
   window.removeEventListener('mousemove', onDragMove)
   window.removeEventListener('mouseup', onDragEnd)
+  window.removeEventListener('blur', onDragEnd)
 }
 
 function onResizeMouseDown(e, dir = 'se') {
-  if (e.button !== 0 || !hostDialog || !rootEl.value) return
-  const dlgRect = hostDialog.getBoundingClientRect()
-  const rootRect = rootEl.value.getBoundingClientRect()
+  if (e.button !== 0 || isMaximized.value || window.innerWidth <= 760) return
+  if (!pinDialogToFixed()) return
   resizeStart = {
     dir,
     mx: e.clientX,
     my: e.clientY,
-    w: dlgRect.width,
-    h: rootRect.height,
+    left: pinnedRect.left,
+    right: pinnedRect.left + pinnedRect.w,
+    top: pinnedRect.top,
+    w: pinnedRect.w,
+    h: pinnedRect.h,
   }
+  const curMap = { e: 'ew-resize', w: 'ew-resize', s: 'ns-resize', se: 'nwse-resize' }
+  lockBodyDrag(curMap[dir] || 'nwse-resize')
   window.addEventListener('mousemove', onResizeMove)
   window.addEventListener('mouseup', onResizeEnd)
+  window.addEventListener('blur', onResizeEnd)
 }
 
 function onResizeMove(e) {
-  if (!resizeStart) return
+  if (!resizeStart || !pinnedRect) return
   const dx = e.clientX - resizeStart.mx
   const dy = e.clientY - resizeStart.my
+  let nextLeft = resizeStart.left
+  let nextW = resizeStart.w
+  let nextH = resizeStart.h
+
   if (resizeStart.dir.includes('e')) {
-    customWidth = Math.max(720, Math.min(window.innerWidth - 28, resizeStart.w + dx * 1.6))
+    const maxW = Math.max(760, window.innerWidth - resizeStart.left - 12)
+    nextW = Math.max(760, Math.min(maxW, resizeStart.w + dx))
+  } else if (resizeStart.dir.includes('w')) {
+    const maxW = Math.max(760, resizeStart.right - 12)
+    nextW = Math.max(760, Math.min(maxW, resizeStart.w - dx))
+    nextLeft = resizeStart.right - nextW
   }
   if (resizeStart.dir.includes('s')) {
-    customHeight = Math.max(460, Math.min(window.innerHeight - 44, resizeStart.h + dy))
+    const maxH = Math.max(460, window.innerHeight - resizeStart.top - 12)
+    nextH = Math.max(460, Math.min(maxH, resizeStart.h + dy))
   }
+
+  customWidth = Math.round(nextW)
+  customHeight = Math.round(nextH)
+  pinnedRect = { left: Math.round(nextLeft), top: resizeStart.top, w: customWidth, h: customHeight }
   applyHostGeometry()
 }
 
 function onResizeEnd() {
+  if (!resizeStart) return
   resizeStart = null
+  unlockBodyDrag()
   window.removeEventListener('mousemove', onResizeMove)
   window.removeEventListener('mouseup', onResizeEnd)
+  window.removeEventListener('blur', onResizeEnd)
+  if (pinnedRect) emit('layout', { maxWidth: `${pinnedRect.w}px` })
   saveWinPrefs()
 }
 
@@ -1211,8 +1353,32 @@ function onHeaderDblClick(e) {
 }
 
 function toggleMaximize() {
-  isMaximized.value = !isMaximized.value
+  if (!isMaximized.value) {
+    preMaxState = pinnedRect ? { ...pinnedRect } : null
+    isMaximized.value = true
+  } else {
+    isMaximized.value = false
+    pinnedRect = preMaxState ? clampPinnedRect(preMaxState) : null
+  }
   applyHostGeometry()
+}
+
+function onViewportResize() {
+  if (window.innerWidth <= 760) return
+  applyHostGeometry()
+}
+
+function onKeyDown(e) {
+  if (e.key !== 'Escape') return
+  if (detailItem.value) {
+    e.stopPropagation()
+    e.preventDefault()
+    detailItem.value = null
+  } else if (showFilterPop.value) {
+    e.stopPropagation()
+    e.preventDefault()
+    showFilterPop.value = false
+  }
 }
 
 function onVisibility() {
@@ -1221,16 +1387,25 @@ function onVisibility() {
 }
 
 onMounted(() => {
-  loadWinPrefs()
   hostDialog = rootEl.value?.closest('.v-overlay__content') || null
+  hostCardText = rootEl.value?.closest('.v-card-text') || null
   if (hostDialog) {
     hostOrigStyle = {
+      position: hostDialog.style.position,
+      margin: hostDialog.style.margin,
+      left: hostDialog.style.left,
+      top: hostDialog.style.top,
       width: hostDialog.style.width,
       maxWidth: hostDialog.style.maxWidth,
-      transform: hostDialog.style.transform,
+      maxHeight: hostDialog.style.maxHeight,
     }
-    applyHostGeometry()
+    if (hostCardText) {
+      cardTextOrigOverflow = hostCardText.style.overflow
+      hostCardText.style.overflow = 'hidden'
+    }
   }
+  window.addEventListener('resize', onViewportResize)
+  window.addEventListener('keydown', onKeyDown, true)
   document.addEventListener('visibilitychange', onVisibility)
   refresh()
 })
@@ -1238,11 +1413,18 @@ onUnmounted(() => {
   disposed = true
   onDragEnd()
   onResizeEnd()
+  if (hostCardText) hostCardText.style.overflow = cardTextOrigOverflow
   if (hostDialog && hostOrigStyle) {
+    hostDialog.style.position = hostOrigStyle.position
+    hostDialog.style.margin = hostOrigStyle.margin
+    hostDialog.style.left = hostOrigStyle.left
+    hostDialog.style.top = hostOrigStyle.top
     hostDialog.style.width = hostOrigStyle.width
     hostDialog.style.maxWidth = hostOrigStyle.maxWidth
-    hostDialog.style.transform = hostOrigStyle.transform
+    hostDialog.style.maxHeight = hostOrigStyle.maxHeight
   }
+  window.removeEventListener('resize', onViewportResize)
+  window.removeEventListener('keydown', onKeyDown, true)
   document.removeEventListener('visibilitychange', onVisibility)
   clearTimeout(pollTimer)
   if (toastTimer) clearTimeout(toastTimer)
@@ -1251,12 +1433,19 @@ onUnmounted(() => {
 
 <style scoped>
 /* =========================================================
-   SequelCalendar v1.4.2 — Apple TV+ / Infuse 暗紫玻璃美学
+   SequelCalendar v1.4.4 — Apple TV+ / Infuse 暗紫玻璃美学
    90% 深炭中性底与海报 · 8% 白灰字与1px微光边 · 2% 品牌紫
    ========================================================= */
+.sc-root,
+.sc-root *,
+.sc-root *::before,
+.sc-root *::after {
+  box-sizing: border-box;
+}
+
 .sc-root {
-  --sc-bg-bar: rgba(16, 15, 24, 0.78);
-  --sc-bg-elevated: rgba(24, 22, 34, 0.92);
+  --sc-bg-bar: rgba(18, 17, 26, 0.94);
+  --sc-bg-elevated: rgba(24, 22, 34, 0.96);
   --sc-bg-pill: rgba(255, 255, 255, 0.06);
   --sc-border: rgba(255, 255, 255, 0.08);
   --sc-accent: #8b5cf6;
@@ -1271,25 +1460,24 @@ onUnmounted(() => {
   position: relative;
   display: flex;
   flex-direction: column;
-  height: min(86vh, 1020px);
-  min-height: 480px;
-  padding: 2px 2px 4px;
+  height: min(84vh, calc(100dvh - 64px), 960px);
+  min-height: 460px;
+  overflow: hidden;
+  padding: 6px 10px 6px;
 }
 
-/* 第 1 行：极简 50px 顶栏（支持拖动窗口） */
+/* 第 1 行：极简 48px 顶栏（锁定单行防折行跳变，支持拖动窗口） */
 .sc-header {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 10px;
-  min-height: 48px;
-  padding: 7px 14px;
+  height: 48px;
+  padding: 0 14px;
   border-radius: 13px;
   background: var(--sc-bg-bar);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--sc-border);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   margin-bottom: 8px;
@@ -1305,12 +1493,14 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  overflow: hidden;
 }
 .sc-title {
   font-size: 16.5px;
   font-weight: 700;
   letter-spacing: -0.02em;
   color: var(--sc-text-1);
+  white-space: nowrap;
 }
 .sc-ver {
   border: none;
@@ -1319,6 +1509,7 @@ onUnmounted(() => {
   font-size: 11px;
   color: var(--sc-text-3);
   cursor: pointer;
+  flex-shrink: 0;
 }
 .sc-ver:hover {
   color: var(--sc-text-2);
@@ -1334,12 +1525,15 @@ onUnmounted(() => {
   color: var(--sc-text-2);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .sc-status-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: #34d399;
+  flex-shrink: 0;
 }
 .sc-status-dot.busy {
   background: #c084fc;
@@ -1351,6 +1545,7 @@ onUnmounted(() => {
 
 /* 中央核心 4 Tab */
 .sc-seg {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -1370,6 +1565,7 @@ onUnmounted(() => {
   color: var(--sc-text-2);
   font-size: 12.5px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.16s ease, color 0.16s ease;
 }
@@ -1390,6 +1586,7 @@ onUnmounted(() => {
 
 /* 右侧按钮区 */
 .sc-actions {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -1556,18 +1753,18 @@ onUnmounted(() => {
   flex-direction: column;
 }
 
-/* 第 2 行：44px 聚合极简过滤条 */
+/* 第 2 行：42px 聚合极简过滤条（桌面锁定单行，杜绝加载后折行跳动） */
 .sc-toolbar {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  min-height: 42px;
-  padding: 2px 2px 10px;
+  height: 42px;
+  padding: 0 2px 8px;
   border-bottom: 1px solid var(--sc-border);
-  margin-bottom: 10px;
-  flex-wrap: wrap;
+  margin-bottom: 8px;
+  flex-wrap: nowrap;
 }
 .sc-lib-scroll {
   display: flex;
@@ -1575,8 +1772,8 @@ onUnmounted(() => {
   gap: 4px;
   overflow-x: auto;
   scrollbar-width: none;
-  flex: 1 1 auto;
-  min-width: 240px;
+  flex: 1 1 0;
+  min-width: 0;
 }
 .sc-lib-scroll::-webkit-scrollbar { display: none; }
 
@@ -1615,10 +1812,11 @@ onUnmounted(() => {
 }
 
 .sc-toolbar-right {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 /* 上下文子切换 */
@@ -1849,7 +2047,7 @@ onUnmounted(() => {
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-gutter: stable;
-  padding: 6px 6px 24px 2px;
+  padding: 8px 6px 24px 2px;
 }
 
 /* 屏蔽系列恢复条 */
@@ -2129,13 +2327,22 @@ onUnmounted(() => {
 .sc-fade-enter-active, .sc-fade-leave-active { transition: opacity 0.18s ease; }
 .sc-fade-enter-from, .sc-fade-leave-to { opacity: 0; }
 
-/* 右边缘、底边缘与右下角自由缩放手柄 */
+/* 左侧、右侧、底边与右下角自由缩放手柄 */
+.sc-resize-w {
+  position: absolute;
+  top: 12px;
+  left: 0;
+  bottom: 20px;
+  width: 6px;
+  cursor: ew-resize;
+  z-index: 38;
+}
 .sc-resize-e {
   position: absolute;
   top: 12px;
-  right: -2px;
+  right: 0;
   bottom: 20px;
-  width: 7px;
+  width: 6px;
   cursor: ew-resize;
   z-index: 38;
 }
@@ -2143,8 +2350,8 @@ onUnmounted(() => {
   position: absolute;
   left: 12px;
   right: 20px;
-  bottom: -2px;
-  height: 7px;
+  bottom: 0;
+  height: 6px;
   cursor: ns-resize;
   z-index: 38;
 }
@@ -2175,11 +2382,16 @@ onUnmounted(() => {
   opacity: 0.98;
 }
 
-/* 小屏单滚动区适配 */
+/* 窄窗/小屏响应式适配 */
+@media (max-width: 980px) {
+  .sc-header { height: auto; flex-wrap: wrap; padding: 7px 12px; }
+  .sc-toolbar { height: auto; flex-wrap: wrap; padding-bottom: 8px; }
+  .sc-toolbar-right { flex-wrap: wrap; }
+}
 @media (max-width: 760px) {
-  .sc-root { height: auto !important; min-height: 0; }
+  .sc-root { height: auto !important; min-height: 0; overflow: visible; }
   .sc-results { overflow-y: visible; }
   .sc-header { cursor: default; }
-  .sc-resize-e, .sc-resize-s, .sc-resize-handle { display: none; }
+  .sc-resize-w, .sc-resize-e, .sc-resize-s, .sc-resize-handle { display: none; }
 }
 </style>

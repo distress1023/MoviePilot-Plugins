@@ -82,21 +82,33 @@ test('dual past-day windows (movie 120d / tv 90d), premiereScope switching, and 
   assert.equal(filter('premiere', { premiereScope: 'recent' }).list.map(x => x.title).join(','), '近期高分电影')
 })
 
-test('bench slicing prevents immediate backfill shift when dismissing in session', () => {
-  const pool = Array.from({ length: 25 }, (_, i) => ({
-    item_key: `movie:${i}`, origin: 'premiere', bucket: 'released', source_library: '外语影片',
-  }))
-  const s0 = slicePremiereBench(pool, 20, 0, 0)
-  assert.equal(s0.visible.length, 20)
-  assert.equal(s0.benchRemaining, 5)
-  // After dismissing 3 items in session, visible shrinks to 17 rather than shifting in new ones
-  const s1 = slicePremiereBench(pool.slice(3), 20, 0, 3)
-  assert.equal(s1.visible.length, 17)
-  assert.equal(s1.benchRemaining, 5)
+test('bench slicing prevents immediate backfill shift and isolates dismissals per library', () => {
+  const pool = [
+    ...Array.from({ length: 25 }, (_, i) => ({
+      item_key: `movie:${i}`, origin: 'premiere', bucket: 'released', source_library: '外语影片',
+    })),
+    ...Array.from({ length: 22 }, (_, i) => ({
+      item_key: `tv:${i}`, origin: 'premiere', bucket: 'released', source_library: '华语剧集',
+    })),
+  ]
+  const s0 = slicePremiereBench(pool, 20, 0, {})
+  assert.equal(s0.visible.length, 40)
+  assert.equal(s0.benchRemaining, 7)
+  // Dismissing 3 items in 外语影片 shrinks ONLY 外语影片 to 17 while 华语剧集 stays 20
+  const afterDismiss = pool.filter(x => !['movie:0', 'movie:1', 'movie:2'].includes(x.item_key))
+  const s1 = slicePremiereBench(afterDismiss, 20, 0, { 外语影片: 3 })
+  assert.equal(s1.visible.filter(x => x.source_library === '外语影片').length, 17)
+  assert.equal(s1.visible.filter(x => x.source_library === '华语剧集').length, 20)
+  assert.equal(s1.benchRemaining, 7)
+  // Dismissing all 20 items in 外语影片 leaves 0 visible for 外语影片 (does not pop in item #21)
+  const afterAll20 = pool.filter(x => !(x.source_library === '外语影片' && Number(x.item_key.split(':')[1]) < 20))
+  const s2 = slicePremiereBench(afterAll20, 20, 0, { 外语影片: 20 })
+  assert.equal(s2.visible.filter(x => x.source_library === '外语影片').length, 0)
+  assert.equal(s2.visible.filter(x => x.source_library === '华语剧集').length, 20)
   // Clicking "load more" reveals remaining bench
-  const s2 = slicePremiereBench(pool.slice(3), 20, 20, 3)
-  assert.equal(s2.visible.length, 22)
-  assert.equal(s2.benchRemaining, 0)
+  const s3 = slicePremiereBench(afterDismiss, 20, 20, { 外语影片: 3 })
+  assert.equal(s3.visible.length, 44)
+  assert.equal(s3.benchRemaining, 0)
 })
 
 test('three facets agree under every relation, search and score combination', () => {

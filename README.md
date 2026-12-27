@@ -14,7 +14,7 @@
 | **Emby评分管理** | `EmbyRating` | `v1.1.0` | Emby API 直连维护本地 TMDB / 豆瓣双评分库，支持自由切换评分源并增量补新片 | [`plugins.v3/embyrating/`](./plugins.v3/embyrating/) | [插件说明与更新日志](./plugins.v3/embyrating/README.md) |
 | **本地文件 eD2k 通知** | `Ed2kFileNotify` | `v1.0.0` | 为本地视频生成 eMule 兼容 `ed2k://` 链接，支持目录批量、Excel 下载与通知 | [`plugins.v3/ed2kfilenotify/`](./plugins.v3/ed2kfilenotify/) | [插件说明与更新日志](./plugins.v3/ed2kfilenotify/README.md) |
 | **站点自动签到** | `CustomSiteLogin` | `v2.0.2` | CookieCloud 与手动 Cookie 登录管理，支持色花堂多账号签到与 Chiphell 每日奖励核验 | [`plugins.v3/customsitelogin/`](./plugins.v3/customsitelogin/) | [插件说明与更新日志](./plugins.v3/customsitelogin/README.md) |
-| **续集日历** | `SequelCalendar` | `v1.4.3` | 追踪正统续集、动画关联与影视宇宙，按月精选新片定档，七库去重，仅手动点击订阅 | [`plugins.v3/sequelcalendar/`](./plugins.v3/sequelcalendar/) | [插件说明与更新日志](./plugins.v3/sequelcalendar/README.md) |
+| **续集日历** | `SequelCalendar` | `v1.4.4` | 追踪正统续集、动画关联与影视宇宙，按月精选新片定档，七库去重，仅手动点击订阅 | [`plugins.v3/sequelcalendar/`](./plugins.v3/sequelcalendar/) | [插件说明与更新日志](./plugins.v3/sequelcalendar/README.md) |
 
 ---
 
