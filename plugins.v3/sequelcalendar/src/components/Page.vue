@@ -1,5 +1,5 @@
 <template>
-  <div class="sc-root">
+  <div ref="rootEl" class="sc-root">
     <!-- 顶部极简导航栏 -->
     <header class="sc-header">
       <div class="sc-brand">
@@ -19,7 +19,7 @@
         </div>
       </div>
 
-      <!-- 中央分段切换 -->
+      <!-- 中央分段切换（数字随当前类型/栏目/搜索词实时联动） -->
       <nav class="sc-seg" role="tablist">
         <button
           v-for="t in mainTabs"
@@ -30,7 +30,7 @@
         >
           <span v-if="t.key === 'logs' && progress.running" class="sc-live-dot" />
           <span>{{ t.label }}</span>
-          <span v-if="t.count !== null && t.count > 0" class="sc-seg-num">{{ t.count }}</span>
+          <span v-if="t.count !== null" class="sc-seg-num">{{ t.count }}</span>
         </button>
       </nav>
 
@@ -116,7 +116,7 @@
 
     <!-- 主体：影视海报墙日历视图 -->
     <section v-else class="sc-calendar-body">
-      <!-- 轻筛选栏 -->
+      <!-- 两层紧凑轻筛选条 -->
       <div class="sc-filter-bar">
         <div class="sc-filter-left">
           <div class="sc-mini-group">
@@ -124,10 +124,11 @@
               v-for="mt in mediaTypeTabs"
               :key="mt.key"
               class="sc-pill"
-              :class="{ active: filterType === mt.key }"
+              :class="{ active: filterType === mt.key, zero: mt.count === 0 && filterType !== mt.key }"
               @click="setMediaType(mt.key)"
             >
-              {{ mt.label }}
+              <span>{{ mt.label }}</span>
+              <span class="sc-pill-cnt">{{ mt.count }}</span>
             </button>
           </div>
           <span class="sc-sep" />
@@ -137,39 +138,64 @@
               :class="{ active: filterLibrary === 'all' }"
               @click="setLibrary('all')"
             >
-              全部栏目
+              <span>全部栏目</span>
+              <span class="sc-pill-cnt">{{ allLibraryCount }}</span>
             </button>
             <button
               v-for="lib in libraryList"
               :key="lib"
               class="sc-pill"
-              :class="{ active: filterLibrary === lib }"
+              :class="{ active: filterLibrary === lib, zero: (libraryCounts[lib] || 0) === 0 && filterLibrary !== lib }"
               @click="setLibrary(lib)"
             >
               <span>{{ lib }}</span>
-              <span v-if="libraryCounts[lib]" class="sc-pill-cnt">{{ libraryCounts[lib] }}</span>
+              <span class="sc-pill-cnt">{{ libraryCounts[lib] || 0 }}</span>
             </button>
           </div>
         </div>
 
-        <div class="sc-search-box">
-          <v-icon icon="mdi-magnify" size="15" class="sc-search-ico" />
-          <input
-            v-model="searchQuery"
-            type="text"
-            class="sc-search-input"
-            placeholder="搜片名 / 系列 / 源影片..."
-            @input="onSearchInput"
-          />
-          <button v-if="searchQuery" class="sc-search-clear" @click="clearSearch">
-            <v-icon icon="mdi-close" size="13" />
-          </button>
+        <div class="sc-filter-right">
+          <!-- 排序 -->
+          <select v-model="sortMode" class="sc-select" title="排序方式" @change="onSortChange">
+            <option value="smart">智能排序</option>
+            <option value="date_desc">上映最新</option>
+            <option value="date_asc">上映最早</option>
+            <option value="vote_desc">评分最高</option>
+          </select>
+
+          <!-- 每页条数（50 / 100 / 全部） -->
+          <div class="sc-size-seg" title="每页显示数量">
+            <button
+              v-for="opt in pageSizeOptions"
+              :key="opt.value"
+              class="sc-size-btn"
+              :class="{ active: pageSize === opt.value }"
+              @click="setPageSize(opt.value)"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+
+          <!-- 搜索框 -->
+          <div class="sc-search-box">
+            <v-icon icon="mdi-magnify" size="15" class="sc-search-ico" />
+            <input
+              v-model="searchQuery"
+              type="text"
+              class="sc-search-input"
+              placeholder="搜片名 / 系列 / 源影片..."
+              @input="onSearchInput"
+            />
+            <button v-if="searchQuery" class="sc-search-clear" @click="clearSearch">
+              <v-icon icon="mdi-close" size="13" />
+            </button>
+          </div>
         </div>
       </div>
 
       <!-- 骨架加载 -->
       <div v-if="loading && !items.length" class="sc-grid">
-        <div v-for="n in 12" :key="n" class="sc-skel-card">
+        <div v-for="n in 14" :key="n" class="sc-skel-card">
           <div class="sc-skel-poster" />
           <div class="sc-skel-line w80" />
           <div class="sc-skel-line w50" />
@@ -186,18 +212,21 @@
           {{
             progress.running
               ? '剧集扫描完成后会自动先行展示，请稍候片刻或切到「日志」查看实时进度。'
-              : '可以切换上方时间分组、清除搜索关键词，或点击右上角「扫描」同步最新 Emby 与 TMDB 数据。'
+              : '可以切换上方分组/栏目、清空搜索关键词，或点击右上角「扫描」同步最新数据。'
           }}
         </div>
+        <button v-if="hasActiveFilter" class="sc-btn sc-btn-ghost sc-mt12" @click="resetFilters">
+          重置筛选条件
+        </button>
       </div>
 
       <!-- 分组海报墙 -->
       <div v-else class="sc-groups">
         <div v-for="grp in groupedItems" :key="grp.key" class="sc-group">
-          <div v-if="groupedItems.length > 1 || activeTab === 'calendar'" class="sc-group-head">
+          <div class="sc-group-head">
             <span class="sc-group-dot" :class="'dot-' + grp.tone" />
             <span class="sc-group-title">{{ grp.title }}</span>
-            <span class="sc-group-cnt">{{ grp.items.length }}</span>
+            <span class="sc-group-cnt">{{ grp.countText }}</span>
           </div>
 
           <div class="sc-grid">
@@ -231,7 +260,7 @@
                   ★ {{ Number(item.vote_average).toFixed(1) }}
                 </span>
 
-                <!-- 左下角季号/类型 -->
+                <!-- 左下角季号 -->
                 <span v-if="item.media_type === 'tv' && item.season_number > 0" class="sc-tag-bl">
                   S{{ String(item.season_number).padStart(2, '0') }}
                 </span>
@@ -242,15 +271,13 @@
                 </span>
               </div>
 
-              <!-- 海报下方极简信息与一键动作 -->
+              <!-- 海报下方极简信息（无重复文案，清晰展示日期/库内来源） -->
               <div class="sc-card-foot">
                 <div class="sc-card-name" :title="displayTitle(item)" @click="openDetail(item)">
                   {{ displayTitle(item) }}
                 </div>
-                <div class="sc-card-meta" :title="item.source_titles">
-                  <span>{{ item.release_date || '待定档' }}</span>
-                  <span v-if="item.source_library" class="sc-dot">·</span>
-                  <span v-if="item.source_library" class="sc-lib-txt">{{ item.source_library }}</span>
+                <div class="sc-card-meta" :title="cardSubTooltip(item)">
+                  {{ cardSubLine(item) }}
                 </div>
 
                 <div class="sc-card-ops">
@@ -294,15 +321,44 @@
         </div>
       </div>
 
-      <!-- 分页 -->
-      <div v-if="total > pageSize" class="sc-pager">
-        <button class="sc-btn sc-btn-ghost" :disabled="page <= 1" @click="goPage(page - 1)">
-          上一页
-        </button>
-        <span class="sc-pager-info">第 {{ page }} / {{ totalPages }} 页 · 共 {{ total }} 条</span>
-        <button class="sc-btn sc-btn-ghost" :disabled="page >= totalPages" @click="goPage(page + 1)">
-          下一页
-        </button>
+      <!-- 底部分页与条数控制栏 -->
+      <div v-if="total > 0" class="sc-pager">
+        <div class="sc-pager-left">
+          <span class="sc-pager-info">
+            <template v-if="pageSize === 0">已显示全部 {{ total }} 条</template>
+            <template v-else>
+              显示第 {{ (page - 1) * pageSize + 1 }}–{{ Math.min(page * pageSize, total) }} 条 / 共 {{ total }} 条
+            </template>
+          </span>
+        </div>
+
+        <div v-if="pageSize > 0 && totalPages > 1" class="sc-pager-pages">
+          <button class="sc-pg-btn" :disabled="page <= 1" @click="goPage(page - 1)">上一页</button>
+          <template v-for="(p, idx) in visiblePages" :key="idx">
+            <span v-if="p === '...'" class="sc-pg-dots">…</span>
+            <button
+              v-else
+              class="sc-pg-num"
+              :class="{ active: page === p }"
+              @click="goPage(p)"
+            >
+              {{ p }}
+            </button>
+          </template>
+          <button class="sc-pg-btn" :disabled="page >= totalPages" @click="goPage(page + 1)">下一页</button>
+        </div>
+
+        <div class="sc-size-seg">
+          <button
+            v-for="opt in pageSizeOptions"
+            :key="opt.value"
+            class="sc-size-btn"
+            :class="{ active: pageSize === opt.value }"
+            @click="setPageSize(opt.value)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
       </div>
     </section>
 
@@ -349,7 +405,12 @@
                 <span class="sc-fact-k">所属系列</span><span>{{ detailItem.collection_name }}</span>
               </div>
               <div><span class="sc-fact-k">库内来源</span><span>{{ detailItem.source_titles || '-' }}</span></div>
-              <div><span class="sc-fact-k">TMDB ID</span><span>#{{ detailItem.tmdb_id }}</span></div>
+              <div>
+                <span class="sc-fact-k">TMDB</span>
+                <a :href="tmdbUrl(detailItem)" target="_blank" rel="noopener noreferrer" class="sc-tmdb-link">
+                  #{{ detailItem.tmdb_id }} 前往查看 ↗
+                </a>
+              </div>
             </div>
 
             <p v-if="detailItem.overview" class="sc-modal-overview">{{ detailItem.overview }}</p>
@@ -410,13 +471,29 @@ const props = defineProps({
 })
 const emit = defineEmits(['action', 'switch', 'close'])
 
-const version = ref('1.1.0')
+const rootEl = ref(null)
+const version = ref('1.2.0')
 const activeTab = ref('calendar')
 const filterType = ref('all')
 const filterLibrary = ref('all')
 const searchQuery = ref('')
+const sortMode = ref('smart')
 const page = ref(1)
-const pageSize = 36
+
+const pageSizeOptions = [
+  { label: '50/页', value: 50 },
+  { label: '100/页', value: 100 },
+  { label: '全部', value: 0 },
+]
+
+function loadSavedPageSize() {
+  try {
+    const v = Number(localStorage.getItem('sc_page_size'))
+    if (v === 50 || v === 100 || v === 0) return v
+  } catch {}
+  return 50
+}
+const pageSize = ref(loadSavedPageSize())
 
 const loading = ref(false)
 const loadingLogs = ref(false)
@@ -426,7 +503,8 @@ const busyKey = ref('')
 
 const items = ref([])
 const total = ref(0)
-const counts = ref({ total: 0, upcoming: 0, released: 0, tbd: 0, subscribed: 0, ignored: 0, movie: 0, tv: 0 })
+const tabCounts = ref({ total: 0, upcoming: 0, released: 0, tbd: 0, subscribed: 0, ignored: 0 })
+const typeCounts = ref({ all: 0, movie: 0, tv: 0 })
 const libraryCounts = ref({})
 const trackedLibraries = ref([])
 const progress = ref({ running: false, stage: '', done: 0, total: 1 })
@@ -448,19 +526,19 @@ function showToast(text, type = 'info') {
 }
 
 const mainTabs = computed(() => [
-  { key: 'calendar', label: '日历', count: counts.value.total || 0 },
-  { key: 'upcoming', label: '即将上线', count: counts.value.upcoming || 0 },
-  { key: 'released', label: '已上映', count: counts.value.released || 0 },
-  { key: 'tbd', label: '待定档', count: counts.value.tbd || 0 },
-  { key: 'subscribed', label: '已订阅', count: counts.value.subscribed || 0 },
-  { key: 'ignored', label: '已忽略', count: counts.value.ignored || 0 },
+  { key: 'calendar', label: '日历', count: tabCounts.value.total ?? 0 },
+  { key: 'upcoming', label: '即将上线', count: tabCounts.value.upcoming ?? 0 },
+  { key: 'released', label: '已上映', count: tabCounts.value.released ?? 0 },
+  { key: 'tbd', label: '待定档', count: tabCounts.value.tbd ?? 0 },
+  { key: 'subscribed', label: '已订阅', count: tabCounts.value.subscribed ?? 0 },
+  { key: 'ignored', label: '已忽略', count: tabCounts.value.ignored ?? 0 },
   { key: 'logs', label: '日志', count: null },
 ])
 
 const mediaTypeTabs = computed(() => [
-  { key: 'all', label: '全部' },
-  { key: 'movie', label: `电影 ${counts.value.movie || 0}` },
-  { key: 'tv', label: `剧集 ${counts.value.tv || 0}` },
+  { key: 'all', label: '全部', count: typeCounts.value.all ?? 0 },
+  { key: 'movie', label: '电影', count: typeCounts.value.movie ?? 0 },
+  { key: 'tv', label: '剧集', count: typeCounts.value.tv ?? 0 },
 ])
 
 const libraryList = computed(() => {
@@ -471,7 +549,36 @@ const libraryList = computed(() => {
   return list
 })
 
-const totalPages = computed(() => Math.max(1, Math.ceil((total.value || 0) / pageSize)))
+const allLibraryCount = computed(() => {
+  let sum = 0
+  for (const v of Object.values(libraryCounts.value || {})) {
+    sum += Number(v || 0)
+  }
+  return sum
+})
+
+const hasActiveFilter = computed(
+  () => filterType.value !== 'all' || filterLibrary.value !== 'all' || Boolean(searchQuery.value.trim())
+)
+
+const totalPages = computed(() => {
+  if (pageSize.value <= 0) return 1
+  return Math.max(1, Math.ceil((total.value || 0) / pageSize.value))
+})
+
+const visiblePages = computed(() => {
+  const tp = totalPages.value
+  const cur = page.value
+  if (tp <= 7) return Array.from({ length: tp }, (_, i) => i + 1)
+  const out = [1]
+  if (cur > 3) out.push('...')
+  for (let p = Math.max(2, cur - 1); p <= Math.min(tp - 1, cur + 1); p++) {
+    out.push(p)
+  }
+  if (cur < tp - 2) out.push('...')
+  out.push(tp)
+  return out
+})
 
 const progressPercent = computed(() => {
   const d = Number(progress.value?.done || 0)
@@ -490,6 +597,38 @@ function displayTitle(item) {
     return `${item.title} · 第${item.season_number}季`
   }
   return item.title
+}
+
+function cleanSourceShort(item) {
+  const src = String(item.source_titles || '').replace(/^库内/, '').trim()
+  if (src) return src
+  return item.source_library || ''
+}
+
+function cardSubLine(item) {
+  const rdate = String(item.release_date || '').trim()
+  const src = cleanSourceShort(item)
+  if (!rdate) {
+    // 待定档卡片左上角已经标了“待定档/已续订”，底部直接显示库内来源，避免重复
+    return src || item.source_library || '待定档'
+  }
+  if (item.source_library) {
+    return `${rdate} · ${item.source_library}`
+  }
+  return rdate
+}
+
+function cardSubTooltip(item) {
+  const parts = []
+  if (item.release_date) parts.push(`日期: ${item.release_date}`)
+  if (item.source_library) parts.push(`栏目: ${item.source_library}`)
+  if (item.source_titles) parts.push(item.source_titles)
+  return parts.join(' | ')
+}
+
+function tmdbUrl(item) {
+  const seg = item.media_type === 'tv' ? 'tv' : 'movie'
+  return `https://www.themoviedb.org/${seg}/${item.tmdb_id}`
 }
 
 function badgeInfo(item) {
@@ -513,25 +652,48 @@ function badgeInfo(item) {
   return { text: isTv ? '已续订' : '待定档', tone: 'tbd' }
 }
 
-// 按日历时间节点分组（未来按 YYYY 年 M 月，已上映聚合，待定档聚合）
 const groupedItems = computed(() => {
   const list = items.value || []
   if (!list.length) return []
-  if (activeTab.value !== 'calendar' && activeTab.value !== 'upcoming') {
+
+  // 非智能排序时按所选排序平铺，不强行按 bucket 拆散
+  if (sortMode.value !== 'smart' || (activeTab.value !== 'calendar' && activeTab.value !== 'upcoming')) {
     const titleMap = {
+      calendar: '全部续集',
+      upcoming: '即将上线',
       released: '已上映 / 已开播未入库',
       tbd: '已立项 / 已续订 · 待定档',
       subscribed: '已加入 MoviePilot 订阅',
       ignored: '已忽略列表',
     }
-    return [{ key: activeTab.value, title: titleMap[activeTab.value] || '全部', tone: 'neutral', items: list }]
+    const toneMap = {
+      upcoming: 'soon',
+      released: 'past',
+      tbd: 'tbd',
+      subscribed: 'soon',
+      ignored: 'neutral',
+      calendar: 'neutral',
+    }
+    const cntText =
+      pageSize.value > 0 && total.value > list.length
+        ? `本页 ${list.length} / 共 ${total.value} 条`
+        : `${total.value} 条`
+    return [
+      {
+        key: `${activeTab.value}-${sortMode.value}`,
+        title: titleMap[activeTab.value] || '全部',
+        tone: toneMap[activeTab.value] || 'neutral',
+        countText: cntText,
+        items: list,
+      },
+    ]
   }
 
   const groups = []
   const byKey = new Map()
   const pushTo = (key, title, tone, item) => {
     if (!byKey.has(key)) {
-      const g = { key, title, tone, items: [] }
+      const g = { key, title, tone, items: [], countText: '' }
       byKey.set(key, g)
       groups.push(g)
     }
@@ -549,6 +711,9 @@ const groupedItems = computed(() => {
       pushTo('tbd', '已立项 / 续订 · 待定档', 'tbd', it)
     }
   }
+  for (const g of groups) {
+    g.countText = `${g.items.length} 条`
+  }
   return groups
 })
 
@@ -561,15 +726,18 @@ async function fetchItems(silent = false) {
       media_type: filterType.value,
       library: filterLibrary.value,
       search: searchQuery.value.trim(),
+      sort: sortMode.value,
       page: String(page.value),
-      page_size: String(pageSize),
+      page_size: String(pageSize.value),
     })
     const res = await props.api.get(`plugin/SequelCalendar/items?${qs.toString()}`)
     if (res && res.success && res.data) {
       const d = res.data
       items.value = d.items || []
       total.value = Number(d.total || 0)
-      counts.value = d.counts || counts.value
+      if (d.page) page.value = Number(d.page)
+      if (d.tab_counts) tabCounts.value = d.tab_counts
+      if (d.type_counts) typeCounts.value = d.type_counts
       libraryCounts.value = d.library_counts || {}
       trackedLibraries.value = d.tracked_libraries || []
       progress.value = d.progress || { running: false }
@@ -630,6 +798,12 @@ function ensurePolling() {
   }
 }
 
+function scrollToTop() {
+  try {
+    rootEl.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  } catch {}
+}
+
 function switchTab(k) {
   activeTab.value = k
   page.value = 1
@@ -640,14 +814,54 @@ function switchTab(k) {
   }
 }
 
+function isMovieLibName(name) {
+  return /电影|影片/.test(String(name || ''))
+}
+
+function isTvLibName(name) {
+  return /剧集|电视剧|番剧/.test(String(name || ''))
+}
+
 function setMediaType(k) {
   filterType.value = k
+  // 若当前选中的栏目与所选媒体类型天然互斥，自动重置为全部栏目避免空页
+  if (filterLibrary.value !== 'all') {
+    if (k === 'movie' && isTvLibName(filterLibrary.value)) filterLibrary.value = 'all'
+    if (k === 'tv' && isMovieLibName(filterLibrary.value)) filterLibrary.value = 'all'
+  }
   page.value = 1
   fetchItems()
 }
 
 function setLibrary(lib) {
   filterLibrary.value = lib
+  if (lib !== 'all') {
+    if (isTvLibName(lib) && filterType.value === 'movie') filterType.value = 'all'
+    if (isMovieLibName(lib) && filterType.value === 'tv') filterType.value = 'all'
+  }
+  page.value = 1
+  fetchItems()
+}
+
+function setPageSize(val) {
+  pageSize.value = val
+  page.value = 1
+  try {
+    localStorage.setItem('sc_page_size', String(val))
+  } catch {}
+  fetchItems()
+}
+
+function onSortChange() {
+  page.value = 1
+  fetchItems()
+}
+
+function resetFilters() {
+  filterType.value = 'all'
+  filterLibrary.value = 'all'
+  searchQuery.value = ''
+  sortMode.value = 'smart'
   page.value = 1
   fetchItems()
 }
@@ -668,7 +882,7 @@ function clearSearch() {
 
 function goPage(p) {
   page.value = p
-  fetchItems()
+  fetchItems().then(scrollToTop)
 }
 
 function openDetail(item) {
@@ -683,9 +897,8 @@ async function subscribeOne(item) {
     if (res && res.success) {
       item.is_subscribed = 1
       item.subscribe_id = res.subscribe_id || item.subscribe_id
-      counts.value.subscribed = (counts.value.subscribed || 0) + 1
       showToast(res.message || `已将《${item.title}》加入订阅`, 'success')
-      fetchItems(true)
+      await fetchItems(true)
     } else {
       showToast((res && res.message) || '添加订阅失败', 'error')
     }
@@ -772,7 +985,7 @@ onUnmounted(() => {
   color: rgb(var(--v-theme-on-surface));
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   position: relative;
-  padding: 4px 2px 20px;
+  padding: 4px 2px 24px;
 }
 
 /* 顶部极简导航栏 */
@@ -902,6 +1115,9 @@ onUnmounted(() => {
   padding: 8px 16px;
   font-size: 13px;
 }
+.sc-mt12 {
+  margin-top: 12px;
+}
 .sc-icon-btn {
   width: 32px;
   height: 32px;
@@ -998,7 +1214,8 @@ onUnmounted(() => {
   border-bottom: 1px solid rgba(var(--v-theme-on-surface), 0.08);
   margin-bottom: 16px;
 }
-.sc-filter-left {
+.sc-filter-left,
+.sc-filter-right {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1015,7 +1232,7 @@ onUnmounted(() => {
   width: 1px;
   height: 16px;
   background: rgba(var(--v-theme-on-surface), 0.14);
-  margin: 0 4px;
+  margin: 0 3px;
 }
 .sc-pill {
   display: inline-flex;
@@ -1025,24 +1242,74 @@ onUnmounted(() => {
   border-radius: 999px;
   border: 1px solid rgba(var(--v-theme-on-surface), 0.1);
   background: transparent;
-  color: rgba(var(--v-theme-on-surface), 0.72);
+  color: rgba(var(--v-theme-on-surface), 0.76);
   font-size: 12px;
   cursor: pointer;
   transition: all 0.14s ease;
 }
+.sc-pill.zero {
+  opacity: 0.4;
+}
 .sc-pill:hover {
-  border-color: rgba(var(--v-theme-on-surface), 0.25);
+  opacity: 1;
+  border-color: rgba(var(--v-theme-on-surface), 0.28);
   color: rgb(var(--v-theme-on-surface));
 }
 .sc-pill.active {
-  background: rgba(var(--v-theme-primary), 0.16);
-  border-color: rgba(var(--v-theme-primary), 0.45);
+  opacity: 1;
+  background: rgba(var(--v-theme-primary), 0.18);
+  border-color: rgba(var(--v-theme-primary), 0.5);
   color: rgb(var(--v-theme-primary));
   font-weight: 600;
 }
 .sc-pill-cnt {
   font-size: 10.5px;
-  opacity: 0.65;
+  opacity: 0.68;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 排序下拉 & 每页条数选择器 */
+.sc-select {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.12);
+  background: rgba(var(--v-theme-on-surface), 0.06);
+  color: rgb(var(--v-theme-on-surface));
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+}
+.sc-select option {
+  background: rgb(var(--v-theme-surface));
+  color: rgb(var(--v-theme-on-surface));
+}
+.sc-size-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(var(--v-theme-on-surface), 0.06);
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.09);
+}
+.sc-size-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: rgba(var(--v-theme-on-surface), 0.68);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.sc-size-btn:hover {
+  color: rgb(var(--v-theme-on-surface));
+}
+.sc-size-btn.active {
+  background: rgba(var(--v-theme-primary), 0.22);
+  color: rgb(var(--v-theme-primary));
+  font-weight: 700;
 }
 
 /* 搜索框 */
@@ -1054,7 +1321,7 @@ onUnmounted(() => {
   border-radius: 999px;
   background: rgba(var(--v-theme-on-surface), 0.06);
   border: 1px solid rgba(var(--v-theme-on-surface), 0.09);
-  width: 210px;
+  width: 190px;
 }
 .sc-search-ico {
   opacity: 0.5;
@@ -1064,7 +1331,7 @@ onUnmounted(() => {
   outline: none;
   background: transparent;
   color: rgb(var(--v-theme-on-surface));
-  font-size: 12.5px;
+  font-size: 12px;
   width: 100%;
 }
 .sc-search-clear {
@@ -1103,10 +1370,11 @@ onUnmounted(() => {
 }
 .sc-group-cnt {
   font-size: 11.5px;
-  padding: 1px 7px;
+  padding: 1px 8px;
   border-radius: 999px;
   background: rgba(var(--v-theme-on-surface), 0.08);
   opacity: 0.72;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 2:3 电影海报墙网格 */
@@ -1411,17 +1679,58 @@ onUnmounted(() => {
   opacity: 0.6;
 }
 
-/* 分页 */
+/* 分页栏 */
 .sc-pager {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 14px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
   margin-top: 24px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(var(--v-theme-on-surface), 0.08);
 }
 .sc-pager-info {
   font-size: 12.5px;
   opacity: 0.65;
+  font-variant-numeric: tabular-nums;
+}
+.sc-pager-pages {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.sc-pg-btn,
+.sc-pg-num {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.1);
+  background: rgba(var(--v-theme-on-surface), 0.05);
+  color: rgb(var(--v-theme-on-surface));
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+.sc-pg-num {
+  min-width: 28px;
+  padding: 0 6px;
+}
+.sc-pg-num.active {
+  background: rgb(var(--v-theme-primary));
+  border-color: rgb(var(--v-theme-primary));
+  color: #fff;
+  font-weight: 700;
+}
+.sc-pg-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.sc-pg-dots {
+  padding: 0 4px;
+  opacity: 0.45;
+  font-size: 12px;
 }
 
 /* 详情弹窗 */
@@ -1440,11 +1749,12 @@ onUnmounted(() => {
   position: relative;
   width: 100%;
   max-width: 660px;
+  max-height: 86vh;
+  overflow-y: auto;
   border-radius: 16px;
   background: rgb(var(--v-theme-surface));
   border: 1px solid rgba(var(--v-theme-on-surface), 0.12);
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
-  overflow: hidden;
 }
 .sc-modal-close {
   position: absolute;
@@ -1526,12 +1836,20 @@ onUnmounted(() => {
 .sc-fact-k {
   opacity: 0.52;
 }
+.sc-tmdb-link {
+  color: rgb(var(--v-theme-primary));
+  text-decoration: none;
+  font-weight: 600;
+}
+.sc-tmdb-link:hover {
+  text-decoration: underline;
+}
 .sc-modal-overview {
   margin: 4px 0 0;
   font-size: 12.5px;
   line-height: 1.6;
   opacity: 0.78;
-  max-height: 110px;
+  max-height: 120px;
   overflow-y: auto;
 }
 .sc-modal-actions {

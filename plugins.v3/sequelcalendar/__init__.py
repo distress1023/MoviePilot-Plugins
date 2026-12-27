@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+import time
 import urllib.parse
 from datetime import datetime
 from pathlib import Path
@@ -39,7 +40,7 @@ class SequelCalendar(_PluginBase):
         "2:3 海报墙按月份时间轴呈现并内置实时日志；仅在您点击「订阅」后才加入 MoviePilot 订阅。"
     )
     plugin_icon = "mdi-calendar-star"
-    plugin_version = "1.1.0"
+    plugin_version = "1.2.0"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "sequelcalendar_"
@@ -63,6 +64,7 @@ class SequelCalendar(_PluginBase):
         self._stop_event = threading.Event()
         self._scan_thread: Optional[threading.Thread] = None
         self._progress: Dict[str, Any] = {"running": False}
+        self._last_sub_sync_ts: float = 0.0
 
     def _ensure_store(self) -> SequelStore:
         if self._store is None:
@@ -80,6 +82,21 @@ class SequelCalendar(_PluginBase):
             logger.warning(f"[SequelCalendar] {msg}")
         else:
             logger.info(f"[SequelCalendar] {msg}")
+
+    def _seed_initial_log_if_empty(self) -> None:
+        """If upgraded from an earlier version that already scanned, seed one concise summary line so Logs tab isn't blank."""
+        store = self._ensure_store()
+        if store.list_logs(limit=1):
+            return
+        last_summary = store.get_meta_json("last_summary", None)
+        if isinstance(last_summary, dict) and last_summary.get("finished_at"):
+            store.append_log(
+                f"历史同步记录：追踪 {last_summary.get('movies_scanned', 0)} 部电影 / "
+                f"{last_summary.get('series_scanned', 0)} 部剧集，"
+                f"当前共收录 {last_summary.get('sequels_total', 0)} 条续集/新季（用时 {last_summary.get('elapsed_sec', 0)}s）",
+                level="SUCCESS",
+                ts=str(last_summary.get("finished_at")),
+            )
 
     def init_plugin(self, config: Optional[dict] = None) -> None:
         self._stop_event.clear()
@@ -106,6 +123,7 @@ class SequelCalendar(_PluginBase):
         except (TypeError, ValueError):
             self._max_workers = 4
         self._emby_server = str(config.get("emby_server") or "").strip()
+        self._seed_initial_log_if_empty()
 
         run_once = bool(config.get("run_once", False))
         if run_once:
@@ -177,7 +195,7 @@ class SequelCalendar(_PluginBase):
                 "endpoint": self.get_items_api,
                 "methods": ["GET"],
                 "auth": "bear",
-                "summary": "分页查询续集日历条目与统计",
+                "summary": "分页或全量查询续集日历条目与三维联动统计",
             },
             {
                 "path": "/logs",
@@ -313,11 +331,14 @@ class SequelCalendar(_PluginBase):
             cfg["emby_server"] = str(payload.get("emby_server") or "").strip()
 
         run_now = bool(payload.get("run_now", False))
+        force_refresh = bool(payload.get("force_refresh", False))
         self.update_config(cfg)
         self.init_plugin(cfg)
-        self._log(f"配置已保存（监控 {len(self._libraries)} 个 Emby 栏目）")
+        self._log(
+            f"配置已保存（监控 {len(self._libraries)} 个 Emby 栏目，电影仅追续集={'开' if self._only_newer_movies else '关'}，剧集仅追新季={'开' if self._only_newer_seasons else '关'}）"
+        )
         if run_now:
-            self.start_scan_async(force_refresh_tmdb=False)
+            self.start_scan_async(force_refresh_tmdb=force_refresh)
         return {"success": True, "message": "配置已保存", "data": self._current_config_dict()}
 
     # ------------------------------------------------------------------
@@ -331,36 +352,84 @@ class SequelCalendar(_PluginBase):
             logger.debug(f"[SequelCalendar] 读取 MP 订阅列表失败: {exc}")
             return {}
 
+    def _auto_sync_subscribes_throttled(self, interval_sec: float = 20.0) -> None:
+        now = time.time()
+        last = float(getattr(self, "_last_sub_sync_ts", 0.0) or 0.0)
+        if now - last < interval_sec:
+            return
+        self._last_sub_sync_ts = now
+        try:
+            live_map = self._live_subscribe_map()
+            if live_map is not None:
+                self._ensure_store().refresh_subscribe_flags(live_map)
+        except Exception:
+            pass
+
     def get_items_api(
         self,
         tab: str = Query(default="calendar"),
         media_type: str = Query(default="all"),
         library: str = Query(default="all"),
         search: str = Query(default=""),
+        sort: str = Query(default="smart"),
         page: int = Query(default=1, ge=1),
-        page_size: int = Query(default=30, ge=6, le=120),
+        page_size: int = Query(default=50, ge=0, le=5000),
     ) -> Dict[str, Any]:
         store = self._ensure_store()
+        self._auto_sync_subscribes_throttled(20.0)
+        valid_tab = tab if tab in ("calendar", "upcoming", "released", "tbd", "subscribed", "ignored") else "calendar"
+        valid_mt = media_type if media_type in ("all", "movie", "tv") else "all"
+        valid_sort = sort if sort in ("smart", "date_desc", "date_asc", "vote_desc") else "smart"
+
         items, total = store.query_items(
-            tab=tab,
-            media_type=media_type,
+            tab=valid_tab,
+            media_type=valid_mt,
             library=library,
             search=search,
+            sort=valid_sort,
             page=page,
             page_size=page_size,
         )
+        # If current page exceeded total after filtering, auto pull page 1
+        actual_page = page
+        if not items and total > 0 and page > 1 and page_size > 0:
+            actual_page = 1
+            items, total = store.query_items(
+                tab=valid_tab,
+                media_type=valid_mt,
+                library=library,
+                search=search,
+                sort=valid_sort,
+                page=1,
+                page_size=page_size,
+            )
+
         for it in items:
             it["poster_url"] = _proxy_poster(str(it.get("poster_path") or ""))
+
+        facets = store.get_faceted_counts(
+            tab=valid_tab,
+            media_type=valid_mt,
+            library=library,
+            search=search,
+        )
+        # Keep backward-compatible merged counts dict while exposing explicit faceted breakdowns
+        merged_counts = dict(facets["tab_counts"])
+        merged_counts["movie"] = facets["type_counts"]["movie"]
+        merged_counts["tv"] = facets["type_counts"]["tv"]
+
         progress = dict(self._progress) if self._progress.get("running") else {"running": False}
         return {
             "success": True,
             "data": {
                 "items": items,
                 "total": total,
-                "page": page,
+                "page": actual_page,
                 "page_size": page_size,
-                "counts": store.get_counts(),
-                "library_counts": store.get_library_counts(),
+                "counts": merged_counts,
+                "tab_counts": facets["tab_counts"],
+                "type_counts": facets["type_counts"],
+                "library_counts": facets["library_counts"],
                 "tracked_libraries": list(self._libraries),
                 "progress": progress,
                 "last_summary": store.get_meta_json("last_summary", None),
@@ -370,6 +439,7 @@ class SequelCalendar(_PluginBase):
 
     def get_logs_api(self, limit: int = Query(default=200, ge=10, le=400)) -> Dict[str, Any]:
         store = self._ensure_store()
+        self._seed_initial_log_if_empty()
         return {
             "success": True,
             "data": {
@@ -427,6 +497,7 @@ class SequelCalendar(_PluginBase):
 
         if sub_id:
             store.set_subscribed(item_key, int(sub_id))
+            self._last_sub_sync_ts = time.time()
             self._log(f"已手动订阅 {display_name}（订阅 ID: {sub_id}）", level="SUCCESS")
             return True, f"已将 {display_name} 加入 MoviePilot 订阅", int(sub_id)
         self._log(f"手动订阅 {display_name} 未成功：{err_msg or '未知错误'}", level="WARN")
@@ -463,6 +534,7 @@ class SequelCalendar(_PluginBase):
 
     def sync_subscribes_api(self) -> Dict[str, Any]:
         store = self._ensure_store()
+        self._last_sub_sync_ts = time.time()
         changed = store.refresh_subscribe_flags(self._live_subscribe_map())
         self._log(f"已与 MoviePilot 订阅列表同步状态（更新 {changed} 条）")
         return {"success": True, "changed": changed, "message": f"订阅状态已同步（更新 {changed} 条）"}
@@ -526,6 +598,7 @@ class SequelCalendar(_PluginBase):
             )
 
             live_subs = self._live_subscribe_map()
+            self._last_sub_sync_ts = time.time()
             scanner = SequelScanner(store=store, max_workers=self._max_workers)
             summary = scanner.scan(
                 movies=movies,

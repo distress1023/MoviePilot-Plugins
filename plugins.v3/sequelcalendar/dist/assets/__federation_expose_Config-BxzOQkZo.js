@@ -23,9 +23,11 @@ const _hoisted_16 = { class: "sc-field" };
 const _hoisted_17 = { class: "sc-field" };
 const _hoisted_18 = { class: "sc-field" };
 const _hoisted_19 = { class: "sc-cfg-foot" };
-const _hoisted_20 = ["disabled"];
-const _hoisted_21 = { class: "sc-cfg-foot-right" };
+const _hoisted_20 = { class: "sc-cfg-foot-left" };
+const _hoisted_21 = ["disabled"];
 const _hoisted_22 = ["disabled"];
+const _hoisted_23 = { class: "sc-cfg-foot-right" };
+const _hoisted_24 = ["disabled"];
 
 const {ref,onMounted} = await importShared('vue');
 
@@ -99,17 +101,20 @@ async function load() {
   }
 }
 
-async function save(runNow = false) {
+async function save(runNow = false, forceRefresh = false) {
   saving.value = true;
   msg.value = { text: '', type: 'success' };
   try {
     const res = await props.api.post('plugin/SequelCalendar/config', {
       ...config.value,
       run_now: runNow,
+      force_refresh: forceRefresh,
     });
     if (res && res.success) {
       msg.value = {
-        text: runNow ? '设置已保存并已启动后台扫描，可点击右上角「返回日历」查看实时日志。' : '设置已保存。',
+        text: runNow
+          ? (forceRefresh ? '已保存并启动强制全量 TMDB 刷新，请返回日历查看进度。' : '设置已保存并已启动后台扫描，正在返回日历...')
+          : '设置已保存。',
         type: 'success',
       };
       if (runNow) {
@@ -132,7 +137,7 @@ return (_ctx, _cache) => {
 
   return (_openBlock(), _createElementBlock("div", _hoisted_1, [
     _createElementVNode("div", _hoisted_2, [
-      _cache[14] || (_cache[14] = _createElementVNode("div", null, [
+      _cache[15] || (_cache[15] = _createElementVNode("div", null, [
         _createElementVNode("div", { class: "sc-cfg-title" }, "续集日历 · 设置"),
         _createElementVNode("div", { class: "sc-cfg-sub" }, "仅展示日历与提醒，绝不自动建订阅；点击海报卡片「订阅」后才加入 MoviePilot")
       ], -1)),
@@ -145,7 +150,7 @@ return (_ctx, _cache) => {
             icon: "mdi-calendar-star",
             size: "15"
           }),
-          _cache[13] || (_cache[13] = _createElementVNode("span", null, "返回日历", -1))
+          _cache[14] || (_cache[14] = _createElementVNode("span", null, "返回日历", -1))
         ]),
         _createElementVNode("button", {
           class: "sc-icon-btn",
@@ -165,8 +170,8 @@ return (_ctx, _cache) => {
         }, _toDisplayString(msg.value.text), 3))
       : _createCommentVNode("", true),
     _createElementVNode("div", _hoisted_4, [
-      _cache[15] || (_cache[15] = _createElementVNode("div", { class: "sc-sec-title" }, "监控的 Emby 媒体库", -1)),
-      _cache[16] || (_cache[16] = _createElementVNode("div", { class: "sc-sec-sub" }, "点击勾选需要追踪续集/新季的栏目（默认已选 7 个影视动画栏目）", -1)),
+      _cache[16] || (_cache[16] = _createElementVNode("div", { class: "sc-sec-title" }, "监控的 Emby 媒体库", -1)),
+      _cache[17] || (_cache[17] = _createElementVNode("div", { class: "sc-sec-sub" }, "点击勾选需要追踪续集/新季的栏目（默认已选 7 个影视动画栏目）", -1)),
       _createElementVNode("div", _hoisted_5, [
         (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(availableLibraries.value, (lib) => {
           return (_openBlock(), _createElementBlock("button", {
@@ -185,10 +190,10 @@ return (_ctx, _cache) => {
       ])
     ]),
     _createElementVNode("div", _hoisted_7, [
-      _cache[22] || (_cache[22] = _createElementVNode("div", { class: "sc-sec-title" }, "追踪规则", -1)),
+      _cache[23] || (_cache[23] = _createElementVNode("div", { class: "sc-sec-title" }, "追踪规则", -1)),
       _createElementVNode("div", _hoisted_8, [
         _createElementVNode("label", _hoisted_9, [
-          _cache[17] || (_cache[17] = _createElementVNode("div", null, [
+          _cache[18] || (_cache[18] = _createElementVNode("div", null, [
             _createElementVNode("div", { class: "sc-sw-label" }, "启用定时同步"),
             _createElementVNode("div", { class: "sc-sw-desc" }, "按下方 Cron 定时增量刷新续集日历")
           ], -1)),
@@ -201,7 +206,7 @@ return (_ctx, _cache) => {
           ])
         ]),
         _createElementVNode("label", _hoisted_10, [
-          _cache[18] || (_cache[18] = _createElementVNode("div", null, [
+          _cache[19] || (_cache[19] = _createElementVNode("div", null, [
             _createElementVNode("div", { class: "sc-sw-label" }, "发现新续集时推送提醒"),
             _createElementVNode("div", { class: "sc-sw-desc" }, "仅推送通知提醒查看，绝不自动订阅")
           ], -1)),
@@ -214,9 +219,9 @@ return (_ctx, _cache) => {
           ])
         ]),
         _createElementVNode("label", _hoisted_11, [
-          _cache[19] || (_cache[19] = _createElementVNode("div", null, [
+          _cache[20] || (_cache[20] = _createElementVNode("div", null, [
             _createElementVNode("div", { class: "sc-sw-label" }, "电影只追更新的续集"),
-            _createElementVNode("div", { class: "sc-sw-desc" }, "跳过早于库内同系列最新一部的老前传")
+            _createElementVNode("div", { class: "sc-sw-desc" }, "开启后自动跳过早于库内同系列最新一部的老前传")
           ], -1)),
           _withDirectives(_createElementVNode("input", {
             "onUpdate:modelValue": _cache[4] || (_cache[4] = $event => ((config.value.only_newer_movies) = $event)),
@@ -227,7 +232,7 @@ return (_ctx, _cache) => {
           ])
         ]),
         _createElementVNode("label", _hoisted_12, [
-          _cache[20] || (_cache[20] = _createElementVNode("div", null, [
+          _cache[21] || (_cache[21] = _createElementVNode("div", null, [
             _createElementVNode("div", { class: "sc-sw-label" }, "剧集只追更高的新季"),
             _createElementVNode("div", { class: "sc-sw-desc" }, "只提示高于 Emby 库内最高季号的续订新季")
           ], -1)),
@@ -240,7 +245,7 @@ return (_ctx, _cache) => {
           ])
         ]),
         _createElementVNode("label", _hoisted_13, [
-          _cache[21] || (_cache[21] = _createElementVNode("div", null, [
+          _cache[22] || (_cache[22] = _createElementVNode("div", null, [
             _createElementVNode("div", { class: "sc-sw-label" }, "忽略特别篇 (S00)"),
             _createElementVNode("div", { class: "sc-sw-desc" }, "过滤剧集与动画的 Season 0 番外/SP")
           ], -1)),
@@ -255,10 +260,10 @@ return (_ctx, _cache) => {
       ])
     ]),
     _createElementVNode("div", _hoisted_14, [
-      _cache[26] || (_cache[26] = _createElementVNode("div", { class: "sc-sec-title" }, "调度与性能", -1)),
+      _cache[27] || (_cache[27] = _createElementVNode("div", { class: "sc-sec-title" }, "调度与性能", -1)),
       _createElementVNode("div", _hoisted_15, [
         _createElementVNode("div", _hoisted_16, [
-          _cache[23] || (_cache[23] = _createElementVNode("label", null, "定时扫描 Cron", -1)),
+          _cache[24] || (_cache[24] = _createElementVNode("label", null, "定时扫描 Cron", -1)),
           _withDirectives(_createElementVNode("input", {
             "onUpdate:modelValue": _cache[7] || (_cache[7] = $event => ((config.value.cron) = $event)),
             type: "text",
@@ -268,7 +273,7 @@ return (_ctx, _cache) => {
           ])
         ]),
         _createElementVNode("div", _hoisted_17, [
-          _cache[24] || (_cache[24] = _createElementVNode("label", null, "最低 TMDB 评分（0 不过滤）", -1)),
+          _cache[25] || (_cache[25] = _createElementVNode("label", null, "最低 TMDB 评分（0 不过滤）", -1)),
           _withDirectives(_createElementVNode("input", {
             "onUpdate:modelValue": _cache[8] || (_cache[8] = $event => ((config.value.min_vote) = $event)),
             type: "number",
@@ -285,7 +290,7 @@ return (_ctx, _cache) => {
           ])
         ]),
         _createElementVNode("div", _hoisted_18, [
-          _cache[25] || (_cache[25] = _createElementVNode("label", null, "TMDB 并发线程数（1-8）", -1)),
+          _cache[26] || (_cache[26] = _createElementVNode("label", null, "TMDB 并发线程数（1-8）", -1)),
           _withDirectives(_createElementVNode("input", {
             "onUpdate:modelValue": _cache[9] || (_cache[9] = $event => ((config.value.max_workers) = $event)),
             type: "number",
@@ -304,33 +309,47 @@ return (_ctx, _cache) => {
       ])
     ]),
     _createElementVNode("div", _hoisted_19, [
-      _createElementVNode("button", {
-        class: "sc-btn sc-btn-ghost",
-        disabled: saving.value,
-        onClick: _cache[10] || (_cache[10] = $event => (save(true)))
-      }, [
-        _createVNode(_component_v_icon, {
-          icon: "mdi-radar",
-          size: "15"
-        }),
-        _cache[27] || (_cache[27] = _createElementVNode("span", null, "保存并立即扫描", -1))
-      ], 8, _hoisted_20),
-      _createElementVNode("div", _hoisted_21, [
+      _createElementVNode("div", _hoisted_20, [
         _createElementVNode("button", {
           class: "sc-btn sc-btn-ghost",
-          onClick: _cache[11] || (_cache[11] = $event => (emit('close')))
+          disabled: saving.value,
+          onClick: _cache[10] || (_cache[10] = $event => (save(true, false)))
+        }, [
+          _createVNode(_component_v_icon, {
+            icon: "mdi-radar",
+            size: "15"
+          }),
+          _cache[28] || (_cache[28] = _createElementVNode("span", null, "保存并立即扫描", -1))
+        ], 8, _hoisted_21),
+        _createElementVNode("button", {
+          class: "sc-btn sc-btn-ghost",
+          disabled: saving.value,
+          title: "忽略本地缓存，重新全量拉取 TMDB",
+          onClick: _cache[11] || (_cache[11] = $event => (save(true, true)))
+        }, [
+          _createVNode(_component_v_icon, {
+            icon: "mdi-database-refresh-outline",
+            size: "15"
+          }),
+          _cache[29] || (_cache[29] = _createElementVNode("span", null, "强制全量刷新 TMDB", -1))
+        ], 8, _hoisted_22)
+      ]),
+      _createElementVNode("div", _hoisted_23, [
+        _createElementVNode("button", {
+          class: "sc-btn sc-btn-ghost",
+          onClick: _cache[12] || (_cache[12] = $event => (emit('close')))
         }, "取消"),
         _createElementVNode("button", {
           class: "sc-btn sc-btn-primary",
           disabled: saving.value,
-          onClick: _cache[12] || (_cache[12] = $event => (save(false)))
+          onClick: _cache[13] || (_cache[13] = $event => (save(false, false)))
         }, [
           _createVNode(_component_v_icon, {
             icon: "mdi-content-save-outline",
             size: "15"
           }),
           _createElementVNode("span", null, _toDisplayString(saving.value ? '保存中...' : '保存设置'), 1)
-        ], 8, _hoisted_22)
+        ], 8, _hoisted_24)
       ])
     ])
   ]))
@@ -338,6 +357,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const Config = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-53a596d0"]]);
+const Config = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-9169a3ac"]]);
 
 export { Config as default };

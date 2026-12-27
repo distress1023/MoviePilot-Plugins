@@ -98,15 +98,15 @@ class SequelStore:
                 conn.close()
 
     # ---- run logs ----
-    def append_log(self, message: str, level: str = "INFO") -> None:
-        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    def append_log(self, message: str, level: str = "INFO", ts: Optional[str] = None) -> None:
+        log_ts = ts or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         lvl = str(level or "INFO").upper()
         with self._lock:
             conn = self._connect()
             try:
                 conn.execute(
                     "INSERT INTO run_logs(ts, level, message) VALUES(?, ?, ?)",
-                    (ts, lvl, str(message)),
+                    (log_ts, lvl, str(message)),
                 )
                 conn.execute(
                     "DELETE FROM run_logs WHERE id NOT IN (SELECT id FROM run_logs ORDER BY id DESC LIMIT 400)"
@@ -482,70 +482,19 @@ class SequelStore:
                 conn.close()
         return changed
 
-    def get_counts(self) -> Dict[str, int]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    "SELECT bucket, is_ignored, is_subscribed, media_type, count(*) AS cnt "
-                    "FROM sequel_items GROUP BY bucket, is_ignored, is_subscribed, media_type"
-                ).fetchall()
-            finally:
-                conn.close()
-        counts = {
-            "total": 0,
-            "upcoming": 0,
-            "released": 0,
-            "tbd": 0,
-            "subscribed": 0,
-            "ignored": 0,
-            "movie": 0,
-            "tv": 0,
-        }
-        for r in rows:
-            cnt = int(r["cnt"])
-            ign = int(r["is_ignored"] or 0)
-            sub = int(r["is_subscribed"] or 0)
-            bkt = str(r["bucket"] or "tbd")
-            mt = str(r["media_type"] or "")
-            if ign:
-                counts["ignored"] += cnt
-                continue
-            counts["total"] += cnt
-            if mt in ("movie", "tv"):
-                counts[mt] += cnt
-            if sub:
-                counts["subscribed"] += cnt
-            if bkt in ("upcoming", "released", "tbd"):
-                counts[bkt] += cnt
-        return counts
-
-    def get_library_counts(self) -> Dict[str, int]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    "SELECT source_library, count(*) AS cnt FROM sequel_items "
-                    "WHERE is_ignored=0 GROUP BY source_library"
-                ).fetchall()
-            finally:
-                conn.close()
-        return {str(r["source_library"]): int(r["cnt"]) for r in rows if r["source_library"]}
-
-    def query_items(
-        self,
-        tab: str = "calendar",
-        media_type: str = "all",
-        library: str = "all",
+    @staticmethod
+    def _build_where(
+        *,
+        tab: Optional[str] = None,
+        media_type: Optional[str] = None,
+        library: Optional[str] = None,
         search: str = "",
-        page: int = 1,
-        page_size: int = 24,
-    ) -> Tuple[List[Dict[str, Any]], int]:
+    ) -> Tuple[str, List[Any]]:
         where: List[str] = []
         params: List[Any] = []
         if tab == "ignored":
             where.append("is_ignored = 1")
-        else:
+        elif tab is not None:
             where.append("is_ignored = 0")
             if tab == "upcoming":
                 where.append("bucket = 'upcoming'")
@@ -568,29 +517,137 @@ class SequelStore:
             where.append("(title LIKE ? OR original_title LIKE ? OR source_titles LIKE ? OR collection_name LIKE ?)")
             params.extend([like, like, like, like])
 
-        where_sql = " WHERE " + " AND ".join(where) if where else ""
-        if tab == "released":
-            order_sql = "ORDER BY is_subscribed ASC, release_date DESC, vote_average DESC, title ASC"
-        elif tab == "tbd":
-            order_sql = "ORDER BY is_subscribed ASC, vote_average DESC, updated_at DESC, title ASC"
-        else:
-            order_sql = (
-                "ORDER BY "
-                "CASE bucket WHEN 'upcoming' THEN 0 WHEN 'released' THEN 1 ELSE 2 END ASC, "
-                "CASE WHEN bucket='upcoming' THEN release_date ELSE '' END ASC, "
-                "CASE WHEN bucket='released' THEN release_date ELSE '' END DESC, "
-                "vote_average DESC, title ASC"
-            )
+        return (" WHERE " + " AND ".join(where) if where else ""), params
 
-        offset = max(0, (max(1, int(page)) - 1) * max(1, int(page_size)))
+    def get_counts(self) -> Dict[str, int]:
+        """Global unfiltered counts (used by /status)."""
+        facets = self.get_faceted_counts(tab="calendar", media_type="all", library="all", search="")
+        out = dict(facets["tab_counts"])
+        out["movie"] = facets["type_counts"]["movie"]
+        out["tv"] = facets["type_counts"]["tv"]
+        return out
+
+    def get_library_counts(self) -> Dict[str, int]:
+        facets = self.get_faceted_counts(tab="calendar", media_type="all", library="all", search="")
+        return facets["library_counts"]
+
+    def get_faceted_counts(
+        self,
+        *,
+        tab: str = "calendar",
+        media_type: str = "all",
+        library: str = "all",
+        search: str = "",
+    ) -> Dict[str, Any]:
+        """
+        True faceted counts so every pill/tab number matches what the user will see when clicking it:
+        - tab_counts: filtered by (media_type, library, search) -> matches switching top tabs
+        - type_counts: filtered by (tab, library, search) -> matches switching all/movie/tv
+        - library_counts: filtered by (tab, media_type, search) -> matches switching Emby libraries
+        """
+        tab_counts = {"total": 0, "upcoming": 0, "released": 0, "tbd": 0, "subscribed": 0, "ignored": 0}
+        type_counts = {"all": 0, "movie": 0, "tv": 0}
+        library_counts: Dict[str, int] = {}
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                # 1. Tab counts (filtered by media_type + library + search)
+                w_tab, p_tab = self._build_where(tab=None, media_type=media_type, library=library, search=search)
+                rows_tab = conn.execute(
+                    f"SELECT bucket, is_ignored, is_subscribed, count(*) AS cnt FROM sequel_items{w_tab} "
+                    "GROUP BY bucket, is_ignored, is_subscribed",
+                    p_tab,
+                ).fetchall()
+                for r in rows_tab:
+                    cnt = int(r["cnt"])
+                    if int(r["is_ignored"] or 0):
+                        tab_counts["ignored"] += cnt
+                        continue
+                    tab_counts["total"] += cnt
+                    if int(r["is_subscribed"] or 0):
+                        tab_counts["subscribed"] += cnt
+                    bkt = str(r["bucket"] or "tbd")
+                    if bkt in ("upcoming", "released", "tbd"):
+                        tab_counts[bkt] += cnt
+
+                # 2. Media type counts (filtered by tab + library + search)
+                w_mt, p_mt = self._build_where(tab=tab, media_type=None, library=library, search=search)
+                rows_mt = conn.execute(
+                    f"SELECT media_type, count(*) AS cnt FROM sequel_items{w_mt} GROUP BY media_type",
+                    p_mt,
+                ).fetchall()
+                for r in rows_mt:
+                    mt = str(r["media_type"] or "")
+                    cnt = int(r["cnt"])
+                    type_counts["all"] += cnt
+                    if mt in ("movie", "tv"):
+                        type_counts[mt] += cnt
+
+                # 3. Library counts (filtered by tab + media_type + search)
+                w_lib, p_lib = self._build_where(tab=tab, media_type=media_type, library=None, search=search)
+                rows_lib = conn.execute(
+                    f"SELECT source_library, count(*) AS cnt FROM sequel_items{w_lib} GROUP BY source_library",
+                    p_lib,
+                ).fetchall()
+                for r in rows_lib:
+                    lib_name = str(r["source_library"] or "")
+                    if lib_name:
+                        library_counts[lib_name] = int(r["cnt"])
+            finally:
+                conn.close()
+
+        return {
+            "tab_counts": tab_counts,
+            "type_counts": type_counts,
+            "library_counts": library_counts,
+        }
+
+    def query_items(
+        self,
+        tab: str = "calendar",
+        media_type: str = "all",
+        library: str = "all",
+        search: str = "",
+        sort: str = "smart",
+        page: int = 1,
+        page_size: int = 50,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        where_sql, params = self._build_where(tab=tab, media_type=media_type, library=library, search=search)
+
+        if sort == "date_desc":
+            order_sql = "ORDER BY CASE WHEN release_date='' THEN 1 ELSE 0 END ASC, release_date DESC, vote_average DESC, title ASC"
+        elif sort == "date_asc":
+            order_sql = "ORDER BY CASE WHEN release_date='' THEN 1 ELSE 0 END ASC, release_date ASC, vote_average DESC, title ASC"
+        elif sort == "vote_desc":
+            order_sql = "ORDER BY vote_average DESC, release_date DESC, title ASC"
+        else:
+            if tab == "released":
+                order_sql = "ORDER BY is_subscribed ASC, release_date DESC, vote_average DESC, title ASC"
+            elif tab == "tbd":
+                order_sql = "ORDER BY is_subscribed ASC, vote_average DESC, updated_at DESC, title ASC"
+            else:
+                order_sql = (
+                    "ORDER BY "
+                    "CASE bucket WHEN 'upcoming' THEN 0 WHEN 'released' THEN 1 ELSE 2 END ASC, "
+                    "CASE WHEN bucket='upcoming' THEN release_date ELSE '' END ASC, "
+                    "CASE WHEN bucket='released' THEN release_date ELSE '' END DESC, "
+                    "vote_average DESC, title ASC"
+                )
+
         with self._lock:
             conn = self._connect()
             try:
                 total = int(conn.execute(f"SELECT count(*) FROM sequel_items{where_sql}", params).fetchone()[0])
-                rows = conn.execute(
-                    f"SELECT * FROM sequel_items{where_sql} {order_sql} LIMIT ? OFFSET ?",
-                    params + [int(page_size), offset],
-                ).fetchall()
+                if int(page_size) <= 0:
+                    rows = conn.execute(f"SELECT * FROM sequel_items{where_sql} {order_sql}", params).fetchall()
+                else:
+                    lim = max(1, int(page_size))
+                    offset = max(0, (max(1, int(page)) - 1) * lim)
+                    rows = conn.execute(
+                        f"SELECT * FROM sequel_items{where_sql} {order_sql} LIMIT ? OFFSET ?",
+                        params + [lim, offset],
+                    ).fetchall()
                 return [dict(r) for r in rows], total
             finally:
                 conn.close()

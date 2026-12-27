@@ -60,7 +60,7 @@
         <label class="sc-switch-row">
           <div>
             <div class="sc-sw-label">电影只追更新的续集</div>
-            <div class="sc-sw-desc">跳过早于库内同系列最新一部的老前传</div>
+            <div class="sc-sw-desc">开启后自动跳过早于库内同系列最新一部的老前传</div>
           </div>
           <input v-model="config.only_newer_movies" type="checkbox" class="sc-toggle" />
         </label>
@@ -102,13 +102,19 @@
     </div>
 
     <div class="sc-cfg-foot">
-      <button class="sc-btn sc-btn-ghost" :disabled="saving" @click="save(true)">
-        <v-icon icon="mdi-radar" size="15" />
-        <span>保存并立即扫描</span>
-      </button>
+      <div class="sc-cfg-foot-left">
+        <button class="sc-btn sc-btn-ghost" :disabled="saving" @click="save(true, false)">
+          <v-icon icon="mdi-radar" size="15" />
+          <span>保存并立即扫描</span>
+        </button>
+        <button class="sc-btn sc-btn-ghost" :disabled="saving" title="忽略本地缓存，重新全量拉取 TMDB" @click="save(true, true)">
+          <v-icon icon="mdi-database-refresh-outline" size="15" />
+          <span>强制全量刷新 TMDB</span>
+        </button>
+      </div>
       <div class="sc-cfg-foot-right">
         <button class="sc-btn sc-btn-ghost" @click="emit('close')">取消</button>
-        <button class="sc-btn sc-btn-primary" :disabled="saving" @click="save(false)">
+        <button class="sc-btn sc-btn-primary" :disabled="saving" @click="save(false, false)">
           <v-icon icon="mdi-content-save-outline" size="15" />
           <span>{{ saving ? '保存中...' : '保存设置' }}</span>
         </button>
@@ -182,17 +188,20 @@ async function load() {
   }
 }
 
-async function save(runNow = false) {
+async function save(runNow = false, forceRefresh = false) {
   saving.value = true
   msg.value = { text: '', type: 'success' }
   try {
     const res = await props.api.post('plugin/SequelCalendar/config', {
       ...config.value,
       run_now: runNow,
+      force_refresh: forceRefresh,
     })
     if (res && res.success) {
       msg.value = {
-        text: runNow ? '设置已保存并已启动后台扫描，可点击右上角「返回日历」查看实时日志。' : '设置已保存。',
+        text: runNow
+          ? (forceRefresh ? '已保存并启动强制全量 TMDB 刷新，请返回日历查看进度。' : '设置已保存并已启动后台扫描，正在返回日历...')
+          : '设置已保存。',
         type: 'success',
       }
       if (runNow) {
@@ -363,8 +372,10 @@ onMounted(load)
   gap: 10px;
   padding: 4px 2px;
 }
+.sc-cfg-foot-left,
 .sc-cfg-foot-right {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .sc-btn {
