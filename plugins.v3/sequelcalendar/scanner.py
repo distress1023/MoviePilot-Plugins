@@ -15,7 +15,8 @@ except ImportError:  # pragma: no cover
     TmdbApi = None
     MediaType = None
 
-from .store import SequelStore
+from .store import SequelStore, valid_day
+from .feeds import Extensions
 
 
 def _parse_iso_date(s: str) -> Optional[date]:
@@ -29,7 +30,7 @@ def _parse_iso_date(s: str) -> Optional[date]:
 
 
 def _classify_bucket(release_date: str, today: date) -> str:
-    dt = _parse_iso_date(release_date)
+    dt = _parse_iso_date(release_date) if valid_day(release_date) else None
     if dt is None:
         return "tbd"
     return "upcoming" if dt > today else "released"
@@ -109,6 +110,7 @@ class SequelScanner:
         series_list: List[Dict[str, Any]],
         active_subscribe_map: Dict[str, int],
         *,
+        extensions=None, owned=None,
         preserve_flags: bool = False,
         only_newer_movies: bool = True,
         only_newer_seasons: bool = True,
@@ -144,6 +146,7 @@ class SequelScanner:
         now_ts = time.time()
         movie_cache = self.store.get_movie_cache_map()
         tv_cache = self.store.get_tv_cache_map()
+        legacy = self.store.missing_vote_families()
 
         movies_to_fetch: List[Dict[str, Any]] = []
         for m in movies:
@@ -156,7 +159,9 @@ class SequelScanner:
         for s in series_list:
             tid = int(s["tmdb_id"])
             cached = tv_cache.get(tid)
-            if force_refresh_tmdb or not cached or (now_ts - float(cached.get("checked_at") or 0)) > _tv_cache_ttl(cached):
+            if force_refresh_tmdb or not cached or (now_ts - float(cached.get("checked_at") or 0)) > _tv_cache_ttl(cached) or (
+                f"tv:{tid}" in legacy and any("vote_count" not in s for s in cached.get("seasons", []))
+            ):
                 tv_to_fetch.append(s)
 
         total_steps = len(movies_to_fetch) + len(tv_to_fetch)
@@ -212,6 +217,7 @@ class SequelScanner:
                         "episode_count": int(se.get("episode_count") or 0),
                         "poster_path": str(se.get("poster_path") or ""),
                         "overview": str(se.get("overview") or ""),
+                        "vote_count": int(info.get("vote_count") or 0),
                         "vote_average": float(se.get("vote_average") or 0.0),
                     }
                 )
@@ -243,6 +249,8 @@ class SequelScanner:
                         if rec:
                             if rec.pop("_miss", False):
                                 miss_count += 1
+                                if int(rec["tmdb_id"]) in tv_cache:
+                                    continue
                             pending.append(rec)
                             tv_cache[int(rec["tmdb_id"])] = rec
                             fetched_tvs += 1
@@ -285,8 +293,6 @@ class SequelScanner:
                 tv_status_low = tv_status.lower()
                 tv_name = str(tc.get("name") or s.get("title") or f"TMDB-{tid}")
                 tv_vote = float(tc.get("vote_average") or 0.0)
-                if min_vote > 0 and tv_vote > 0 and tv_vote < min_vote:
-                    continue
 
                 for se in seasons:
                     snum = int(se.get("season_number") or 0)
@@ -301,6 +307,8 @@ class SequelScanner:
                     if not air_date and ep_cnt == 0 and tv_status_low in ("ended", "canceled", "cancelled"):
                         continue
                     bucket = _classify_bucket(air_date, today)
+                    if bucket == "released" and 0 < tv_vote < min_vote:
+                        continue
                     key = f"tv:{tid}:s{snum}"
                     season_poster = str(se.get("poster_path") or "") or str(tc.get("poster_path") or "")
                     se_vote = float(se.get("vote_average") or 0.0) or tv_vote
@@ -318,6 +326,8 @@ class SequelScanner:
                         "status": tv_status or ("即将开播" if bucket == "upcoming" else ("已开播" if bucket == "released" else "已续订")),
                         "poster_path": season_poster,
                         "vote_average": round(se_vote, 1),
+                        "vote_count": int(se.get("vote_count") or 0),
+                        "relation_label": "正统续集", "family_key": f"tv:{tid}", "family_name": tv_name,
                         "overview": str(se.get("overview") or "")[:240],
                         "episode_count": ep_cnt,
                         "collection_name": "",
@@ -389,6 +399,8 @@ class SequelScanner:
                         if rec:
                             if rec.pop("_miss", False):
                                 miss_count += 1
+                                if int(rec["tmdb_id"]) in movie_cache:
+                                    continue
                             pending.append(rec)
                             movie_cache[int(rec["tmdb_id"])] = rec
                             fetched_movies += 1
@@ -428,6 +440,7 @@ class SequelScanner:
             col_owned_movies.setdefault(cid, []).append(entry)
 
         discovered: Dict[str, Dict[str, Any]] = {}
+        owned_movie_ids.update(n for kind, n in (owned or ()) if kind == "movie")
         col_ids = list(col_owned_movies.keys())
 
         if col_ids and not aborted and not _stopped():
@@ -440,7 +453,7 @@ class SequelScanner:
             )
 
         collection_cache = (self.store.get_collection_cache_map(col_ids)
-                            if col_ids and not force_refresh_tmdb and not aborted else {})
+                            if col_ids and not aborted else {})
         pending_cols = []
         for idx_c, cid in enumerate(col_ids, 1):
             if _stopped():
@@ -448,12 +461,20 @@ class SequelScanner:
                 break
             cached_col = collection_cache.get(cid)
             parts: List[Dict[str, Any]] = []
-            if not force_refresh_tmdb and cached_col and (now_ts - float(cached_col.get("checked_at") or 0)) <= 24 * 3600:
+            stale_votes = f"collection:{cid}" in legacy and cached_col and any(
+                "vote_count" not in p for p in cached_col["parts"])
+            if not force_refresh_tmdb and not stale_votes and cached_col and (now_ts - float(cached_col.get("checked_at") or 0)) <= 24 * 3600:
                 parts = cached_col.get("parts") or []
                 col_name = cached_col.get("name") or col_names.get(cid, "")
             else:
-                raw_parts = tmdb.get_collection(cid) or []
+                try:
+                    raw_parts = tmdb.get_collection(cid) or []
+                except Exception:
+                    raw_parts = []
                 parts = []
+                if not raw_parts and cached_col:
+                    parts = cached_col.get("parts") or []
+                    miss_count += 1
                 for p in raw_parts:
                     if not isinstance(p, dict) or not p.get("id"):
                         continue
@@ -464,12 +485,14 @@ class SequelScanner:
                             "original_title": str(p.get("original_title") or ""),
                             "release_date": str(p.get("release_date") or ""),
                             "poster_path": str(p.get("poster_path") or ""),
+                            "vote_count": int(p.get("vote_count") or 0),
                             "vote_average": float(p.get("vote_average") or 0.0),
                             "overview": str(p.get("overview") or ""),
                         }
                     )
                 col_name = col_names.get(cid, "")
-                pending_cols.append((cid, col_name, parts))
+                if raw_parts:
+                    pending_cols.append((cid, col_name, parts))
                 if len(pending_cols) >= 25:
                     self.store.upsert_collection_batch(pending_cols)
                     pending_cols.clear()
@@ -499,7 +522,7 @@ class SequelScanner:
                     if rdt <= max_owned_date:
                         continue
                 vote = float(part.get("vote_average") or 0.0)
-                if min_vote > 0 and vote > 0 and vote < min_vote:
+                if rdt and rdt <= today and 0 < vote < min_vote:
                     continue
                 bucket = _classify_bucket(rdate, today)
                 key = f"movie:{pid}"
@@ -516,6 +539,9 @@ class SequelScanner:
                     "status": "即将上映" if bucket == "upcoming" else ("已上映" if bucket == "released" else "已立项"),
                     "poster_path": str(part.get("poster_path") or ""),
                     "vote_average": round(vote, 1),
+                    "vote_count": int(part.get("vote_count") or 0),
+                    "relation_label": "正统续集", "family_key": f"collection:{cid}",
+                    "family_name": col_name or owned_sorted[0]["title"],
                     "overview": str(part.get("overview") or "")[:240],
                     "episode_count": 0,
                     "collection_name": col_name,
@@ -540,13 +566,21 @@ class SequelScanner:
                 if x["item_key"] not in seen_new:
                     newly_discovered.append(x)
 
+        if not aborted and extensions is not None:
+            self._log(f"正统续集已落盘 {total_active} 条，开始扩展扫描")
+            try:
+                extras = Extensions(self.store, tmdb, extensions, self._log, _emit, _stopped, today)
+                newly_discovered.extend(extras.run(movies, series_list, owned, active_subscribe_map))
+            except Exception as exc:
+                self._log(f"扩展扫描跳过（{type(exc).__name__}），保留正统续集", level="WARN")
+            aborted = _stopped()
         elapsed = round(time.time() - started_at, 1)
         if aborted:
             self._log(f"扫描已提前停止（已用时 {elapsed}s），当前已保留 {total_active} 条续集记录", level="WARN")
         else:
             self._log(
                 f"全部扫描完成（用时 {elapsed}s）：电影续集 {movie_found_cnt} 部 + 剧集新季 {len(tv_discovered)} 部 = "
-                f"共 {total_active} 条（本次新增 {len(newly_discovered)} 条，TMDB 无记录/跳过 {miss_count} 条）",
+                f"正统 {total_active} 条（含衍生共新增 {len(newly_discovered)} 条，TMDB 无记录/跳过 {miss_count} 条）",
                 level="SUCCESS",
             )
 

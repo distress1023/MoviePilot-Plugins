@@ -4,20 +4,15 @@
     :class="{ subscribed: item.is_subscribed }"
   >
     <!-- 2:3 海报区 -->
-    <div class="sc-poster-wrap" @click="emit('detail')">
+    <div class="sc-poster-wrap" :data-title="item.title" @click="emit('detail')">
       <img
-        v-if="src"
+        v-if="src && src !== broken" @error="broken = src"
         :src="src"
         :alt="item.title"
         class="sc-poster"
         :loading="first ? 'eager' : 'lazy'"
         decoding="async" width="342" height="513"
       />
-      <div v-else class="sc-poster-fallback">
-        <v-icon :icon="item.media_type === 'tv' ? 'mdi-television-classic' : 'mdi-filmstrip'" size="28" />
-        <span>{{ item.title }}</span>
-      </div>
-
       <!-- 左上角倒计时角标 -->
       <span class="sc-tag-tl" :class="'tone-' + badge.tone">
         {{ badge.text }}
@@ -28,6 +23,10 @@
         ★ {{ Number(item.vote_average).toFixed(1) }}
       </span>
 
+      <span class="sc-relation" :title="item.source_titles"
+        :class="{ series: item.season_number > 0, marked: item.is_subscribed }">
+        {{ item.relation_label || '正统续集' }}
+      </span>
       <!-- 左下角季号 -->
       <span v-if="item.media_type === 'tv' && item.season_number > 0" class="sc-tag-bl">
         S{{ String(item.season_number).padStart(2, '0') }}
@@ -49,14 +48,14 @@
       </div>
 
       <div class="sc-card-ops">
-        <template v-if="item.is_ignored">
+        <template v-if="item.is_ignored || item.family_muted">
           <button
             class="sc-op-btn sc-op-restore"
             :disabled="busy"
             @click="emit('ignore', false)"
           >
             <v-icon icon="mdi-restore" size="14" />
-            <span>恢复显示</span>
+            <span>{{ item.is_ignored ? '恢复单部' : '恢复系列/宇宙' }}</span>
           </button>
         </template>
         <template v-else>
@@ -88,7 +87,7 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { badgeInfo, displayTitle, cardSubLine, cardSubTooltip, posterUrl } from './calendar.js'
 
 const props = defineProps({ item: Object, busy: Boolean, first: Boolean, day: Number })
@@ -97,10 +96,19 @@ const badge = computed(() => badgeInfo(props.item, props.day))
 const title = computed(() => displayTitle(props.item))
 // Reuse warmed w342 URLs on desktop/HiDPI. Opt down only on low-DPR data-saving clients.
 const small = window.devicePixelRatio <= 1 && navigator.connection?.saveData === true
+const broken = ref(null)
 const src = computed(() => posterUrl(props.item, small))
 </script>
 
 <style scoped>
+.sc-relation {
+  position: absolute; bottom: 8px; left: 8px; max-width: calc(100% - 16px);
+  color: #fff; background: rgba(33, 24, 55, .88); border-radius: 6px;
+  padding: 3px 6px; line-height: 1.25; font-size: 10px; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sc-relation.series { left: 45px; max-width: calc(100% - 53px); }
+.sc-relation.marked { right: 32px; width: fit-content; }
 .sc-card {
   content-visibility: auto;
   contain-intrinsic-size: auto 100px;
@@ -118,15 +126,21 @@ const src = computed(() => posterUrl(props.item, small))
   aspect-ratio: 2 / 3;
   border-radius: 11px;
   overflow: hidden;
-  background: rgba(var(--v-theme-on-surface), 0.07);
+  background: linear-gradient(145deg, #4c3678, #182746);
   cursor: pointer;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
   transition: transform 0.18s ease;
+}
+.sc-poster-wrap::before {
+  content: attr(data-title); position: absolute; inset: 20% 10%; display: grid;
+  place-items: center; text-align: center; font-size: 13px; color: #ece7ff;
+  overflow: hidden; overflow-wrap: anywhere;
 }
 .sc-poster-wrap:hover {
   transform: translateY(-3px);
 }
 .sc-poster {
+  position: relative; color: transparent;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -136,22 +150,6 @@ const src = computed(() => posterUrl(props.item, small))
 .sc-poster-wrap:hover .sc-poster {
   transform: scale(1.03);
 }
-.sc-poster-fallback {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 14px;
-  text-align: center;
-  font-size: 12px;
-  opacity: 0.72;
-  background: linear-gradient(155deg, rgba(124, 77, 255, 0.24), rgba(15, 23, 42, 0.55));
-}
-
-/* 海报四角半透明标签 */
 .sc-tag-tl,
 .sc-tag-tr,
 .sc-tag-bl,

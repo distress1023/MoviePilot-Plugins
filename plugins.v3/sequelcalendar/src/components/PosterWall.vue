@@ -60,36 +60,42 @@ const visible = computed(() => {
   return rows.slice(lo, last)
 })
 
-let frame = 0, observer
+let frame = 0, observer, results, root
 function measure() {
   frame = 0
   if (!wall.value) return
   width.value = wall.value.clientWidth
-  // MoviePilot may scroll a dialog, a nested panel or the document itself.
-  const top = -wall.value.getBoundingClientRect().top
-  const buffer = Math.max(550, window.innerHeight * 0.75)
-  // Recompute only when scrolling close to an edge of the overscan window.
-  if (top < from.value + buffer / 2 || top + window.innerHeight > to.value - buffer / 2) {
+  // Use the plugin's actual scrollport, not the entire browser window.
+  const viewport = getComputedStyle(results).overflowY === 'visible' ? root : results
+  const top = viewport.getBoundingClientRect().top - wall.value.getBoundingClientRect().top
+  const height = viewport.clientHeight
+  const buffer = Math.max(540, height * 0.85)
+  if (top < from.value + buffer / 2 || top + height > to.value - buffer / 2) {
     from.value = top - buffer
-    to.value = top + window.innerHeight + buffer
+    to.value = top + height + buffer
   }
 }
 function requestMeasure() {
   if (!frame) frame = requestAnimationFrame(measure)
 }
-watch(() => props.groups, requestMeasure, { flush: 'post' })
+watch(() => props.groups, () => {
+  if (frame) cancelAnimationFrame(frame)
+  measure()
+}, { flush: 'post' })
 onMounted(() => {
+  results = wall.value.parentElement
+  root = results.closest('.sc-root')
   measure()
   observer = new ResizeObserver(requestMeasure)
-  observer.observe(wall.value)
-  window.addEventListener('resize', requestMeasure)
-  window.addEventListener('scroll', requestMeasure, { passive: true, capture: true })
+  for (const element of [root, results]) {
+    observer.observe(element)
+    element.addEventListener('scroll', requestMeasure, { passive: true })
+  }
 })
 onUnmounted(() => {
   observer?.disconnect()
   cancelAnimationFrame(frame)
-  window.removeEventListener('resize', requestMeasure)
-  window.removeEventListener('scroll', requestMeasure, true)
+  for (const element of [root, results]) element.removeEventListener('scroll', requestMeasure)
 })
 </script>
 

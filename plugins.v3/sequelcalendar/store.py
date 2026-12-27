@@ -6,9 +6,18 @@ from contextlib import contextmanager
 import sqlite3
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, date
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+
+def valid_day(value):
+    if not isinstance(value, str) or len(value) != 10:
+        return False
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
 
 
 class SequelStore:
@@ -47,13 +56,15 @@ class SequelStore:
         with self.reader() as db:
             rev = self.get_meta("revision", "0", conn=db)
             summary = self.get_meta_json("last_summary", conn=db)
+            muted = dict(db.execute("SELECT family_key, name FROM muted_families"))
             rows = db.execute("""
                 SELECT item_key, media_type, tmdb_id, season_number, title, original_title,
                        release_date, vote_average, source_library, source_titles, collection_name,
-                       bucket, poster_path, is_subscribed, is_ignored, updated_at, episode_count
+                       bucket, poster_path, is_subscribed, is_ignored, updated_at, episode_count,
+                       origin, rel_type, relation_label, family_key, family_name, vote_count, popularity
                 FROM sequel_items ORDER BY rowid
             """).fetchall()
-        return {"revision": rev, "last_summary": summary, "items": [dict(r) for r in rows]}
+        return {"revision": rev, "last_summary": summary, "muted": muted, "items": [dict(r) for r in rows]}
 
     def _init_db(self) -> None:
         with self._lock:
@@ -123,6 +134,19 @@ class SequelStore:
                         key TEXT PRIMARY KEY,
                         value TEXT NOT NULL DEFAULT ''
                     );
+                    CREATE TABLE IF NOT EXISTS relation_cache (
+                        key TEXT PRIMARY KEY, payload TEXT NOT NULL, checked REAL NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS premiere_cache (
+                        key TEXT PRIMARY KEY, payload TEXT NOT NULL, checked REAL NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS enrichment_cache (
+                        key TEXT PRIMARY KEY, payload TEXT NOT NULL, checked REAL NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS pending_dates (item_key TEXT PRIMARY KEY);
+                    CREATE TABLE IF NOT EXISTS muted_families (
+                        family_key TEXT PRIMARY KEY, name TEXT NOT NULL
+                    );
                     CREATE TABLE IF NOT EXISTS run_logs (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         ts TEXT NOT NULL,
@@ -131,6 +155,18 @@ class SequelStore:
                     );
                     """
                 )
+                columns = {r["name"] for r in conn.execute("PRAGMA table_info(sequel_items)")}
+                for name, spec in {
+                    "origin": "TEXT NOT NULL DEFAULT 'sequel'",
+                    "rel_type": "TEXT NOT NULL DEFAULT ''",
+                    "relation_label": "TEXT NOT NULL DEFAULT ''",
+                    "family_key": "TEXT NOT NULL DEFAULT ''",
+                    "family_name": "TEXT NOT NULL DEFAULT ''",
+                    "vote_count": "INTEGER NOT NULL DEFAULT 0",
+                    "popularity": "REAL NOT NULL DEFAULT 0",
+                }.items():
+                    if name not in columns:
+                        conn.execute(f"ALTER TABLE sequel_items ADD COLUMN {name} {spec}")
                 conn.commit()
             finally:
                 conn.close()
@@ -356,6 +392,67 @@ class SequelStore:
             finally:
                 conn.close()
 
+    def cache_rows(self, table):
+        if table not in ("relation_cache", "premiere_cache", "enrichment_cache"):
+            raise ValueError("invalid cache")
+        with self.reader() as conn:
+            rows = conn.execute(f"SELECT * FROM {table}").fetchall()
+        result = {}
+        for row in rows:
+            try:
+                result[row["key"]] = (row["checked"], json.loads(row["payload"]))
+            except ValueError:
+                continue
+        return result
+
+    def cache_put(self, table, values):
+        if table not in ("relation_cache", "premiere_cache", "enrichment_cache"):
+            raise ValueError("invalid cache")
+        if not values:
+            return
+        stamp = time.time()
+        records = [(k, json.dumps(v, ensure_ascii=False, separators=(",", ":")), stamp)
+                   for k, v in values.items()]
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.executemany(f"INSERT OR REPLACE INTO {table}(key,payload,checked) VALUES(?,?,?)", records)
+                conn.execute(f"DELETE FROM {table} WHERE checked < ?", (stamp - 120 * 86400,))
+                conn.commit()
+            finally:
+                conn.close()
+
+    def mute_family(self, key, name, muted):
+        if not key:
+            return False
+        with self._lock:
+            conn = self._connect()
+            try:
+                if muted:
+                    conn.execute("INSERT OR REPLACE INTO muted_families VALUES(?,?)", (key, name))
+                else:
+                    conn.execute("DELETE FROM muted_families WHERE family_key=?", (key,))
+                self._touch(conn)
+                conn.commit()
+                return True
+            finally:
+                conn.close()
+
+    def remove_owned_extras(self, owned):
+        # Never prune a new season from an owned show. Only whole-show/film suggestions.
+        with self._lock:
+            conn = self._connect()
+            try:
+                stale = [(r["item_key"],) for r in conn.execute(
+                    "SELECT item_key, media_type, tmdb_id FROM sequel_items WHERE origin!='sequel'"
+                ) if (r["media_type"], r["tmdb_id"]) in owned]
+                if stale:
+                    conn.executemany("DELETE FROM sequel_items WHERE item_key=?", stale)
+                    self._touch(conn)
+                    conn.commit()
+            finally:
+                conn.close()
+
     # ---- sequel items ----
     def sync_sequel_items(
         self,
@@ -363,6 +460,7 @@ class SequelStore:
         active_subscribe_map: Dict[str, int],
         prune_missing: bool = True,
         preserve_flags: bool = False,
+        origin: str = "sequel",
     ) -> Tuple[List[Dict[str, Any]], int]:
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         newly_discovered: List[Dict[str, Any]] = []
@@ -375,10 +473,12 @@ class SequelStore:
                     str(r["item_key"]): dict(r)
                     for r in conn.execute("SELECT * FROM sequel_items").fetchall()
                 }
+                muted = {r[0] for r in conn.execute("SELECT family_key FROM muted_families")}
                 for it in items:
                     key = str(it["item_key"])
                     keep_keys.add(key)
                     prev = existing.get(key)
+                    family_key = str(it.get("family_key") or "")
                     # A scan can take minutes. Live/manual writes since its start take precedence.
                     sub_id = prev["subscribe_id"] if preserve_flags and prev else active_subscribe_map.get(key)
                     is_sub = 1 if sub_id is not None else 0
@@ -398,8 +498,9 @@ class SequelStore:
                             release_date, year, status, poster_path, vote_average, overview, episode_count,
                             collection_name, source_library, source_titles, bucket,
                             is_ignored, is_subscribed, subscribe_id, subscribed_at,
-                            first_seen_at, updated_at, notified
-                        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            first_seen_at, updated_at, notified,
+                            origin, rel_type, relation_label, family_key, family_name, vote_count, popularity
+                        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(item_key) DO UPDATE SET
                             title=excluded.title,
                             season_name=excluded.season_name,
@@ -418,16 +519,23 @@ class SequelStore:
                             is_subscribed=excluded.is_subscribed,
                             subscribe_id=excluded.subscribe_id,
                             subscribed_at=excluded.subscribed_at,
-                            updated_at=excluded.updated_at
+                            updated_at=excluded.updated_at,
+                            origin=excluded.origin, rel_type=excluded.rel_type,
+                            relation_label=excluded.relation_label,
+                            family_key=excluded.family_key, family_name=excluded.family_name,
+                            vote_count=excluded.vote_count, popularity=excluded.popularity
                         WHERE (title, season_name, original_title, release_date, year, status,
                                poster_path, vote_average, overview, episode_count, collection_name,
-                               source_library, source_titles, bucket, is_subscribed, subscribe_id)
+                               source_library, source_titles, bucket, is_subscribed, subscribe_id,
+                               origin, rel_type, relation_label, family_key, family_name, vote_count, popularity)
                            IS NOT (excluded.title, excluded.season_name, excluded.original_title,
                                    excluded.release_date, excluded.year, excluded.status,
                                    excluded.poster_path, excluded.vote_average, excluded.overview,
                                    excluded.episode_count, excluded.collection_name, excluded.source_library,
                                    excluded.source_titles, excluded.bucket, excluded.is_subscribed,
-                                   excluded.subscribe_id)
+                                   excluded.subscribe_id, excluded.origin, excluded.rel_type,
+                                   excluded.relation_label, excluded.family_key, excluded.family_name,
+                                   excluded.vote_count, excluded.popularity)
                         """,
                         (
                             key,
@@ -455,25 +563,51 @@ class SequelStore:
                             first_seen,
                             now_str,
                             notified,
+                            origin, it.get("rel_type", ""), it.get("relation_label", ""),
+                            family_key, it.get("family_name", ""), int(it.get("vote_count") or 0),
+                            float(it.get("popularity") or 0),
                         ),
                     )
-                    if prev is None and not is_ignored and not is_sub:
+                    ready = valid_day(it.get("release_date")) and bool(it.get("poster_path"))
+                    was_ready = prev and valid_day(prev["release_date"]) and prev["poster_path"]
+                    if (origin != "premiere" and ready and not was_ready and not is_ignored
+                            and not is_sub and family_key not in muted):
+                        if prev:
+                            conn.execute("INSERT OR IGNORE INTO pending_dates VALUES(?)", (key,))
                         newly_discovered.append(dict(it))
 
                 if prune_missing:
                     stale_keys = [
-                        k for k, r in existing.items() if k not in keep_keys and not int(r.get("is_ignored") or 0)
+                        k for k, r in existing.items() if r["origin"] == origin
+                        and k not in keep_keys and not int(r.get("is_ignored") or 0)
                     ]
                     if stale_keys:
                         conn.executemany("DELETE FROM sequel_items WHERE item_key=?", [(k,) for k in stale_keys])
 
                 if conn.total_changes:
                     self._touch(conn)
+                    conn.execute("DELETE FROM pending_dates WHERE item_key NOT IN (SELECT item_key FROM sequel_items)")
                 conn.commit()
-                total_cnt = conn.execute("SELECT count(*) FROM sequel_items WHERE is_ignored=0").fetchone()[0]
+                total_cnt = conn.execute("SELECT count(*) FROM sequel_items WHERE origin='sequel' AND is_ignored=0").fetchone()[0]
                 return newly_discovered, int(total_cnt)
             finally:
                 conn.close()
+
+    def missing_vote_families(self):
+        # v1.3.x did not persist vote counts. Refresh only affected cached families.
+        with self.reader() as db:
+            return {r[0] for r in db.execute("""
+                SELECT DISTINCT family_key FROM sequel_items
+                WHERE origin='sequel' AND bucket='released' AND vote_average>0 AND vote_count=0
+            """) if r[0]}
+
+    def pending_dates(self):
+        with self.reader() as db:
+            return [dict(r) for r in db.execute("""
+                SELECT i.* FROM sequel_items i JOIN pending_dates p ON i.item_key=p.item_key
+                WHERE NOT i.is_ignored AND NOT i.is_subscribed AND i.origin != 'premiere'
+                AND i.family_key NOT IN (SELECT family_key FROM muted_families)
+            """) if valid_day(r["release_date"]) and r["poster_path"]]
 
     def mark_notified(self, item_keys: Iterable[str]) -> None:
         keys = [(str(k),) for k in item_keys if k]
@@ -482,6 +616,7 @@ class SequelStore:
         with self._lock:
             conn = self._connect()
             try:
+                conn.executemany("DELETE FROM pending_dates WHERE item_key=?", keys)
                 conn.executemany("UPDATE sequel_items SET notified=1 WHERE item_key=?", keys)
                 conn.commit()
             finally:

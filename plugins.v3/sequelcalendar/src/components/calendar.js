@@ -43,6 +43,8 @@ function comparator(tab, sort) {
     if (sort === 'date_desc' || sort === 'date_asc') {
       result = Number(!a.release_date) - Number(!b.release_date) || (sort === 'date_desc' ? -date : date) || vote
     } else if (sort === 'vote_desc') result = vote || -date
+    else if (tab === 'premiere') result = cmp(a.release_date.slice(0, 7), b.release_date.slice(0, 7)) ||
+      (b.popularity || 0) - (a.popularity || 0) || date
     else if (tab === 'released') result = sub || -date || vote
     else if (tab === 'tbd') result = sub || vote || cmp(b.updated_at, a.updated_at)
     else result = rank[a.bucket] - rank[b.bucket] ||
@@ -51,31 +53,48 @@ function comparator(tab, sort) {
   }
 }
 
-export function selectItems(rows, tab, type, library, search, sort) {
+export function selectItems(rows, tab, type, library, search, sort, opts = {}) {
   const matches = matcher(search)
-  const tabs = { total: 0, upcoming: 0, released: 0, tbd: 0, subscribed: 0, ignored: 0 }
+  const tabs = { total: 0, upcoming: 0, released: 0, tbd: 0, subscribed: 0, ignored: 0, premiere: 0 }
   const types = { all: 0, movie: 0, tv: 0 }
   const libraries = Object.create(null)
   const list = []
+  const day = opts.today
+  const boundary = offset => new Date(Date.parse(day) + offset * 86400000).toISOString().slice(0, 10)
+  const earliest = day && boundary(-14), latest = day && boundary(opts.future_days || 90)
   for (const row of rows) {
     if (matches && !matches(row)) continue
+    const fresh = row.origin === 'premiere'
+    const ignored = row.is_ignored || row.family_muted
+    let bucket = row.bucket
+    if (day) {
+      const d = row.release_date
+      const dated = d?.length === 10 && Number.isFinite(Date.parse(d)) && new Date(d).toISOString().slice(0, 10) === d
+      if (!row.poster_path?.trim() || (!dated && (!opts.show_undated || fresh))) continue
+      if (fresh && (d < earliest || d > latest)) continue
+      if (dated && d <= day && ((row.vote_average || 0) < opts.minRating || (row.vote_count || 0) < opts.minVotes)) continue
+      bucket = !dated ? 'tbd' : d > day ? 'upcoming' : 'released'
+    }
+    const status = fresh ? 'premiere' : bucket === 'tbd' && opts.show_undated ? 'upcoming' : bucket
+    const relationOK = !opts.relation || opts.relation === 'all' || (row.origin || 'sequel') === opts.relation
+    const eligible = fresh || relationOK
     const media = type === 'all' || type === row.media_type
     const lib = library === 'all' || library === row.source_library
-    const category = tab === 'ignored' ? row.is_ignored :
-      !row.is_ignored && (tab === 'calendar' || tab === row.bucket || (tab === 'subscribed' && row.is_subscribed))
-    // Each facet ignores its own selection, while respecting the other two and search.
+    const category = tab === 'ignored' ? ignored :
+      !ignored && (tab === 'calendar' || (eligible && tab === status) || (tab === 'subscribed' && row.is_subscribed))
+    // Each facet ignores exactly its own selection. Status filters apply only to the two relation tabs.
     if (media && lib) {
-      if (row.is_ignored) tabs.ignored++
+      if (ignored) tabs.ignored++
       else {
         tabs.total++
-        tabs[row.bucket]++
+        if (eligible) tabs[status]++
         if (row.is_subscribed) tabs.subscribed++
       }
     }
     if (!category) continue
     if (lib) { types.all++; types[row.media_type]++ }
     if (media && row.source_library) libraries[row.source_library] = (libraries[row.source_library] || 0) + 1
-    if (media && lib) list.push(row)
+    if (media && lib) list.push(bucket === row.bucket ? row : { ...row, bucket })
   }
   return { tabs, types, libraries, list: list.sort(comparator(tab, sort)) }
 }
@@ -109,6 +128,7 @@ export function cardSubLine(item) {
     // 待定档卡片左上角已经标了“待定档/已续订”，底部直接显示库内来源，避免重复
     return src || item.source_library || '待定档'
   }
+  if (item.origin === 'related') return `${rdate} · ${src}`
   if (item.source_library) {
     return `${rdate} · ${item.source_library}`
   }

@@ -19,7 +19,8 @@ from app.schemas.types import MediaSource, MediaType, NotificationType
 
 from .emby_reader import DEFAULT_TRACKED_LIBRARIES, EmbyLibraryReader
 from .scanner import SequelScanner, build_active_subscribe_map
-from .store import SequelStore
+from .store import SequelStore, valid_day
+from .feeds import settings
 
 
 def _proxy_poster(poster_path: str) -> str:
@@ -35,12 +36,9 @@ def _proxy_poster(poster_path: str) -> str:
 
 class SequelCalendar(_PluginBase):
     plugin_name = "续集日历"
-    plugin_desc = (
-        "面向个人 Emby 媒体库的专属影视续集日历：自动追踪库内电影系列续集与剧集/动画新季，"
-        "2:3 海报墙按月份时间轴呈现并内置实时日志；仅在您点击「订阅」后才加入 MoviePilot 订阅。"
-    )
+    plugin_desc = "追踪 Emby 正统续集、动画关联与衍生宇宙，按月精选新片定档。只有手动点击订阅才会创建订阅。"
     plugin_icon = "mdi-calendar-star"
-    plugin_version = "1.3.0"
+    plugin_version = "1.4.0"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "sequelcalendar_"
@@ -49,6 +47,7 @@ class SequelCalendar(_PluginBase):
 
     def __init__(self):
         super().__init__()
+        self._extras = settings({})
         self._enabled: bool = False
         self._cron: str = "30 4 * * *"
         self._libraries: List[str] = list(DEFAULT_TRACKED_LIBRARIES)
@@ -106,6 +105,7 @@ class SequelCalendar(_PluginBase):
         self._ensure_store()
         if config is None:
             config = {}
+        self._extras = settings(config)
         self._enabled = bool(config.get("enabled", False))
         self._cron = str(config.get("cron") or "30 4 * * *").strip()
         raw_libs = config.get("libraries")
@@ -230,6 +230,10 @@ class SequelCalendar(_PluginBase):
                 "summary": "手动点击加入 MoviePilot 订阅",
             },
             {
+                "path": "/family", "endpoint": self.family_api,
+                "methods": ["POST"], "auth": "bear", "summary": "忽略或恢复系列与宇宙",
+            },
+            {
                 "path": "/ignore",
                 "endpoint": self.ignore_api,
                 "methods": ["POST"],
@@ -271,6 +275,7 @@ class SequelCalendar(_PluginBase):
     # ------------------------------------------------------------------
     def _current_config_dict(self) -> Dict[str, Any]:
         return {
+            **self._extras,
             "enabled": self._enabled,
             "run_once": False,
             "notify_new": self._notify_new,
@@ -357,6 +362,7 @@ class SequelCalendar(_PluginBase):
         if "emby_server" in payload:
             cfg["emby_server"] = str(payload.get("emby_server") or "").strip()
 
+        cfg.update(settings({**cfg, **payload}))
         run_now = bool(payload.get("run_now", False))
         force_refresh = bool(payload.get("force_refresh", False))
         self.update_config(cfg)
@@ -416,7 +422,12 @@ class SequelCalendar(_PluginBase):
         self._auto_sync_subscribes_throttled()
         syncing = self._sub_lock.locked()
         data = store.snapshot()
-        data.update(version=self.plugin_version, tracked_libraries=list(self._libraries),
+        options = getattr(self, "_extras", settings({}))
+        data["items"] = [r for r in data["items"] if r["poster_path"].strip()
+                         and (valid_day(r["release_date"]) or (options["show_undated"] and r["origin"] != "premiere"))
+                         and options.get(r["rel_type"], True)]
+        libs = list(dict.fromkeys([*DEFAULT_TRACKED_LIBRARIES, *self._libraries]))
+        data.update(version=self.plugin_version, tracked_libraries=libs, options=options,
                     progress=dict(self._progress), syncing=syncing)
         return {"success": True, "data": data}
 
@@ -584,6 +595,19 @@ class SequelCalendar(_PluginBase):
             ok, msg, sid = self.subscribe_item(key)
         return {"success": ok, "message": msg, "subscribe_id": sid}
 
+    def family_api(self, payload: dict = Body(default={})) -> Dict[str, Any]:
+        store = self._ensure_store()
+        if payload.get("ignored") is False:
+            key = str(payload.get("family_key") or "")
+            ok = store.mute_family(key, "", False)
+            return {"success": ok, "message": "已恢复系列或宇宙" if ok else "缺少系列标识"}
+        item = store.get_item(str(payload.get("key") or ""))
+        if not item or not item["family_key"]:
+            return {"success": False, "message": "未找到系列或宇宙"}
+        name = item["family_name"] or item["title"]
+        store.mute_family(item["family_key"], name, True)
+        return {"success": True, "message": f"已忽略《{name}》所在系列或宇宙"}
+
     def ignore_api(self, payload: dict = Body(default={})) -> Dict[str, Any]:
         store = self._ensure_store()
         key = str((payload or {}).get("key") or "").strip()
@@ -677,7 +701,27 @@ class SequelCalendar(_PluginBase):
                 self._log(err, level="ERROR")
                 return {"error": err}
 
-            movies, series_list, matched_libs = reader.load_libraries_snapshot(self._libraries)
+            libraries = list(dict.fromkeys([*DEFAULT_TRACKED_LIBRARIES, *self._libraries]))
+            # The reader is private to this scan. Fail closed on truncated Emby pages,
+            # without changing the merged-season fallback in emby_reader.py.
+            original_get = reader._get_json
+
+            def checked_get(path, params=None):
+                result = original_get(path, params)
+                if params and "StartIndex" in params and not isinstance((result or {}).get("Items"), list):
+                    raise RuntimeError("Emby 分页读取不完整，保留上次日历")
+                return result
+
+            reader._get_json = checked_get
+            all_movies, all_shows, matched_libs = reader.load_libraries_snapshot(libraries)
+            if not set(self._libraries).issubset(matched_libs):
+                raise RuntimeError("Emby 监控栏目未全部读取，保留上次日历")
+            extensions = self._extras if set(DEFAULT_TRACKED_LIBRARIES).issubset(matched_libs) else None
+            if extensions is None:
+                self._log("Emby 七库未读取完整，本轮不新增扩展作品", level="WARN")
+            owned = {(kind, int(i["tmdb_id"])) for kind, items in (("movie", all_movies), ("tv", all_shows)) for i in items}
+            movies = [m for m in all_movies if m["library"] in self._libraries]
+            series_list = [s for s in all_shows if s["library"] in self._libraries]
             self._log(
                 f"Emby 读取完成：命中 {len(matched_libs)} 个栏目（{', '.join(matched_libs)}），电影 {len(movies)} 部，剧集 {len(series_list)} 部"
             )
@@ -689,7 +733,7 @@ class SequelCalendar(_PluginBase):
                 movies=movies,
                 series_list=series_list,
                 active_subscribe_map=live_subs or {},
-                preserve_flags=True,
+                preserve_flags=True, extensions=extensions, owned=owned,
                 only_newer_movies=self._only_newer_movies,
                 only_newer_seasons=self._only_newer_seasons,
                 ignore_specials=self._ignore_specials,
@@ -703,6 +747,9 @@ class SequelCalendar(_PluginBase):
             new_items = summary.pop("new_items", [])
             store.set_meta_json("last_summary", summary)
 
+            if send_notify and self._notify_new:
+                new_items = list({it["item_key"]: it for it in [*store.pending_dates(), *new_items]
+                                  if self._extras.get(it.get("rel_type"), True)}.values())
             if send_notify and self._notify_new and new_items and not summary.get("aborted"):
                 lines: List[str] = []
                 for it in new_items[:8]:
@@ -711,12 +758,12 @@ class SequelCalendar(_PluginBase):
                     rdate = it.get("release_date") or "待定档"
                     lines.append(f"• {name}（{rdate}）[{it.get('source_library') or ''}]")
                 if len(new_items) > 8:
-                    lines.append(f"• … 共发现 {len(new_items)} 部新续集/新季")
+                    lines.append(f"• … 共发现 {len(new_items)} 部续集或衍生作品")
                 lines.append("\n👉 请打开 MoviePilot「续集日历」查看并手动点击订阅。")
                 try:
                     self.post_message(
                         mtype=NotificationType.Plugin,
-                        title=f"续集日历发现 {len(new_items)} 部新续集/新季",
+                        title=f"续集日历发现 {len(new_items)} 部续集或衍生作品",
                         text="\n".join(lines),
                     )
                     store.mark_notified([it["item_key"] for it in new_items])
@@ -725,8 +772,9 @@ class SequelCalendar(_PluginBase):
 
             return summary
         except Exception as exc:
-            self._log(f"扫描过程异常：{exc}", level="ERROR")
-            return {"error": str(exc)}
+            reason = f"扫描过程异常（{type(exc).__name__}），请检查 Emby 与 TMDB 状态"
+            self._log(reason, level="ERROR")
+            return {"error": reason}
         finally:
             self._progress = {"running": False}
             try:

@@ -86,6 +86,26 @@
     </div>
 
     <div class="sc-cfg-section">
+      <div class="sc-sec-title">衍生追踪与新片定档</div>
+      <label v-for="(desc, key) in sourceChoices" :key="key" class="sc-switch-row">
+        <div>
+          <div class="sc-sw-label">{{ desc[0] }}</div>
+          <div class="sc-sw-desc">{{ desc[1] }}</div>
+        </div>
+        <input v-model="config[key]" type="checkbox" class="sc-toggle" />
+      </label>
+      <div class="sc-input-grid" v-if="config.premiere">
+        <div class="sc-field">
+          <label>未来天数（1–365）</label>
+          <input v-model.number="config.future_days" type="number" min="1" max="365" />
+        </div>
+        <div class="sc-field">
+          <label>每栏目上限（1–100）</label>
+          <input v-model.number="config.per_library" type="number" min="1" max="100" />
+        </div>
+      </div>
+    </div>
+    <div class="sc-cfg-section">
       <div class="sc-sec-title">调度与性能</div>
       <div class="sc-input-grid">
         <div class="sc-field">
@@ -93,7 +113,7 @@
           <input v-model="config.cron" type="text" placeholder="30 4 * * *" />
         </div>
         <div class="sc-field">
-          <label>最低 TMDB 评分（0 不过滤）</label>
+          <label>已上线续集最低评分（0 不过滤）</label>
           <input v-model.number="config.min_vote" type="number" min="0" max="10" step="0.5" />
         </div>
         <div class="sc-field">
@@ -146,7 +166,16 @@ const availableLibraries = ref([
   '动画电影',
   '动画剧集',
 ])
+const sourceChoices = {
+  anime: ['动画关联', '通过 AniList 查询剧场版、OVA、续篇与番外'],
+  spinoff: ['影视衍生', '按 Wikidata 的衍生和改编关系追踪'],
+  universe: ['同宇宙', '追踪 Wikidata 同系列跨影视作品'],
+  premiere: ['新片定档', '按 TMDB 热度精选，含最近 14 天已上线作品'],
+  show_undated: ['显示无日期待定档条目', '在即将上线末尾显示有海报的待定档作品，关闭后继续后台巡检'],
+}
 const config = ref({
+  anime: true, spinoff: true, universe: true, premiere: true,
+  show_undated: false, future_days: 90, per_library: 20,
   enabled: true,
   notify_new: true,
   libraries: ['外语影片', '外语剧集', '日韩剧集', '华语电影', '华语剧集', '动画电影', '动画剧集'],

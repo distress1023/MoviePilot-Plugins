@@ -233,7 +233,7 @@ class TestCalendarPerformance(unittest.TestCase):
         self.items = [
             {"item_key": f"movie:{n}", "media_type": "movie", "tmdb_id": n,
              "title": f"电影{n}", "overview": "单独读取简介", "poster_path": "/cover.jpg",
-             "source_library": "外语影片", "bucket": "released"}
+             "source_library": "外语影片", "bucket": "released", "release_date": "2024-04-02"}
             for n in (1, 2)
         ]
         self.store.sync_sequel_items(self.items, {})
@@ -247,7 +247,7 @@ class TestCalendarPerformance(unittest.TestCase):
         self.assertNotIn("poster_url", data["items"][0])
         self.assertEqual(self.plugin.get_detail_api("movie:1")["data"]["overview"], "单独读取简介")
         self.assertFalse(self.plugin.get_detail_api("missing")["success"])
-        self.assertEqual(data["version"], "1.3.0")
+        self.assertEqual(data["version"], "1.4.0")
 
     def test_progress_lightweight_and_single_reader_per_request(self):
         with patch.object(self.store, "_connect", wraps=self.store._connect) as connect:
@@ -358,6 +358,184 @@ class TestCalendarPerformance(unittest.TestCase):
         self.assertEqual([e["methods"] for e in endpoints if e["path"] == "/subscribe"], [["POST"]])
         for endpoint in endpoints:
             self.assertEqual(endpoint.get("auth"), "apikey" if endpoint["path"] == "/status" else "bear")
+
+
+    def test_dormant_items_and_first_confirmed_date(self):
+        from sequelcalendar.feeds import settings
+        for value in ("", "2028", "2028-02-31", "2028-1-1"):
+            self.store.sync_sequel_items([dict(self.items[0], release_date=value)], {})
+            self.assertEqual(self.plugin.get_snapshot_api()["data"]["items"], [])
+        self.plugin._extras = settings({"show_undated": True})
+        self.assertEqual(len(self.plugin.get_snapshot_api()["data"]["items"]), 1)
+        self.plugin._extras = settings({})
+        self.store.mark_notified(["movie:1"])  # legacy notifications must not swallow the date transition
+        fresh = dict(self.items[0], release_date="2029-01-03", bucket="upcoming")
+        new, _ = self.store.sync_sequel_items([fresh], {})
+        self.assertEqual([r["item_key"] for r in new], ["movie:1"])
+        self.assertEqual(self.plugin.get_snapshot_api()["data"]["items"][0]["bucket"], "upcoming")
+        self.assertEqual(self.store.sync_sequel_items([fresh], {})[0], [])
+        self.assertEqual(len(self.store.pending_dates()), 1)
+        self.store.mark_notified(["movie:1"])
+        self.assertFalse(self.store.pending_dates())
+        self.store.sync_sequel_items([dict(fresh, poster_path="")], {})
+        self.assertEqual(self.plugin.get_snapshot_api()["data"]["items"], [])
+
+    def test_bulk_only_wikidata_and_relations(self):
+        from sequelcalendar.feeds import wiki_batches, wiki_query, parse_wiki
+        ids = list(range(1, 149))
+        batches = list(wiki_batches(ids, ids))
+        self.assertEqual(list(map(len, batches)), [70, 70, 50])
+        self.assertEqual(set().union(*map(set, batches)), set(ids))
+        with self.assertRaises(ValueError):
+            wiki_query("movie", [1], "spinoff")
+        for kind, prop in (("tv", "P4983"), ("movie", "P4947")):
+            query = wiki_query(kind, batches[0], "spinoff")
+            self.assertIn("VALUES ?id", query)
+            self.assertIn(f"?s wdt:{prop}", query)
+            self.assertIn("wdt:P4969|^wdt:P144", query)
+            self.assertIn("wdt:P179", wiki_query(kind, batches[0], "universe"))
+        result = parse_wiki({"results": {"bindings": [
+            {"id": {"value": "2"}, "group": {"value": "urn/Q123"}, "tv": {"value": "511"}},
+            {"id": {"value": "2"}, "movie": {"value": "300"}},
+            {"id": {"value": "7"}, "movie": {"value": "501"}}]}}, [1, 2])
+        self.assertEqual(result, {1: [], 2: [{"kind": "tv", "group": "Q123", "id": 511},
+                                              {"kind": "movie", "group": "", "id": 300}]})
+
+    def test_anime_cross_media_exact_unique_match(self):
+        from sequelcalendar.feeds import anime_edges, anime_match, anime_query
+        seed = {"kind": "tv", "year": 2019, "title": "鬼灭之刃", "original_title": "鬼滅の刃"}
+        node = {"type": "ANIME", "format": "MOVIE", "title": {"native": "鬼滅の刃 無限列車編"},
+                "startDate": {"year": 2020}, "id": 24}
+        candidate = {"id": 9, "startDate": {"year": 2019}, "format": "TV", "title": {"native": "鬼滅の刃"},
+                     "relations": {"edges": [{"relationType": "SEQUEL", "node": node},
+                                              {"relationType": "OTHER", "node": node}]}}
+        self.assertEqual(len(anime_query([seed] * 4)["variables"]), 4)
+        self.assertFalse(anime_edges(seed, [candidate, candidate]))
+        self.assertFalse(anime_edges(dict(seed, year=2018), [candidate]))
+        edge, = anime_edges(seed, [candidate])
+        hit = dict(id=635302, genre_ids=[16], original_title="劇場版「鬼滅の刃」無限列車編", release_date="2020-10-16")
+        self.assertEqual(anime_match(edge, "movie", [hit]), 635302)
+        self.assertIsNone(anime_match(edge, "movie", [hit, dict(hit, id=333)]))
+        self.assertIsNone(anime_match(edge, "movie", [dict(hit, genre_ids=[])]))
+        self.assertIsNone(anime_match(edge, "movie", [dict(hit, release_date="2021-10-16")]))
+
+    def test_premiere_quality_seven_libraries_and_zero_vote_future(self):
+        from datetime import date
+        from sequelcalendar.feeds import premieres
+        base = dict(id=1, title="电影", name="剧", popularity=10, vote_count=0, poster_path="/poster.jpg",
+                    first_air_date="2027-03-01", release_date="2027-03-01", original_language="en")
+        pool = [(kind, dict(base, id=i, original_language=lang, genre_ids=genres))
+                for i, (kind, lang, genres) in enumerate([
+                    ("movie", "en", []), ("tv", "en", []), ("tv", "ja", []), ("movie", "zh", []),
+                    ("tv", "zh", []), ("movie", "en", [16]), ("tv", "ja", [16])], 1)]
+        pool += [("movie", dict(base, id=8, popularity=100)), ("tv", dict(base, id=9, popularity=99))]
+        pool += [("movie", dict(base, id=i, popularity=99, **bad)) for i, bad in enumerate([
+            {"poster_path": ""}, {"release_date": "2027-04-02"}, {"release_date": "2026-12-17"},
+            {"release_date": "2027-02-30"}, {"adult": True}, {"genre_ids": [10763]}, {"genre_ids": [10764]},
+            {"genre_ids": [10766]}, {"genre_ids": [10767]}], 10)]
+        rows = premieres(pool * 2, {("movie", 8), ("tv", 9)}, date(2027, 1, 1), 90, 1)
+        self.assertCountEqual([r["source_library"] for r in rows], DEFAULT_TRACKED_LIBRARIES)
+        self.assertEqual([r["tmdb_id"] for r in rows], list(range(1, 8)))
+        self.assertEqual(premieres(pool, set(), date(2027, 1, 1), 90, 1)[0]["tmdb_id"], 8)
+
+    def test_family_mute_restore_does_not_erase_single_ignore(self):
+        linked = [dict(i, family_key="wd:Q9", family_name="宇宙") for i in self.items]
+        self.store.sync_sequel_items(linked, {})
+        self.plugin.ignore_api({"key": "movie:1", "ignored": True})
+        self.assertTrue(self.plugin.family_api({"key": "movie:2"})["success"])
+        self.assertEqual(self.store.snapshot()["muted"], {"wd:Q9": "宇宙"})
+        extra = dict(linked[0], item_key="movie:3", tmdb_id=3)
+        self.assertFalse(self.store.sync_sequel_items(linked + [extra], {})[0])
+        self.assertTrue(self.plugin.family_api({"family_key": "wd:Q9", "ignored": False})["success"])
+        self.assertFalse(self.store.snapshot()["muted"])
+        self.assertEqual([self.store.get_item(f"movie:{i}")["is_ignored"] for i in (1, 2, 3)], [1, 0, 0])
+
+    def test_only_manual_click_subscribes_season_one_for_extensions(self):
+        from datetime import date
+        from sequelcalendar.feeds import card
+        with patch("sequelcalendar.SubscribeChain") as chain, patch.object(self.plugin, "_live_subscribe_map", return_value={}):
+            chain.return_value.add.return_value = (66, "")
+            for n, origin in enumerate(("related", "premiere"), 10):
+                it = card("tv", dict(id=n, name="新剧", first_air_date="2027-02-28", poster_path="/p"), date(2027, 1, 1))
+                self.store.sync_sequel_items([it], {}, origin=origin)
+                self.assertEqual(chain.return_value.add.call_count, n-10)
+                self.assertTrue(self.plugin.subscribe_api({"key": it["item_key"]})["success"])
+                self.assertEqual(chain.return_value.add.call_args.kwargs["season"], 1)
+                self.assertEqual(chain.return_value.add.call_args.kwargs["media_id"], str(n))
+
+    def test_partial_failure_cache_ttl_and_seven_library_dedup(self):
+        from datetime import date
+        from sequelcalendar.feeds import Extensions
+        tmdb = MagicMock()
+        log = MagicMock()
+        def make():
+            return Extensions(self.store, tmdb, {"universe": False}, log, MagicMock(), lambda: False, date.today())
+        movie = dict(id=8, title="新作", release_date=date.today().isoformat(), poster_path="/x")
+        tmdb.discover_movies.return_value = [movie, dict(movie, id=1), dict(movie, id=51), dict(movie, id=190)]
+        tmdb.discover_tvs.return_value = [dict(movie, id=51, name="同号剧", first_air_date=date.today().isoformat())]
+        tmdb.get_info.return_value = dict(movie, id=190)
+        movies = [dict(title=f"源 {n}", tmdb_id=n, library="华语电影") for n in range(50, 105)]
+        shows = [dict(title="动画", tmdb_id=7, library="动画剧集", year=2024)]
+        owned = {("movie", n) for n in range(50, 105)} | {("tv", 7)}
+        def response(method, url, **kwargs):
+            if method == "POST":
+                raise TimeoutError()
+            return {"results": {"bindings": [{"id": {"value": "55"}, "movie": {"value": "190"}}]}}
+        with patch.object(Extensions, "request", side_effect=response) as req:
+            make().run(movies, shows, owned, {})
+            self.assertIn("WARN", [x.kwargs.get("level") for x in log.call_args_list])
+            self.assertEqual(self.store.get_item("movie:1")["origin"], "sequel")
+            self.assertIsNone(self.store.get_item("movie:51"))
+            self.assertEqual(self.store.get_item("tv:51:s1")["origin"], "premiere")
+            self.assertEqual(self.store.get_item("movie:190")["origin"], "related")
+            self.assertEqual(self.store.get_item("movie:8")["origin"], "premiere")
+            self.assertNotIn("vote_count.gte", tmdb.discover_movies.call_args.args[0])
+            tmdb.discover_movies.reset_mock()
+            make().run(movies, shows, owned | {("movie", 8)}, {})
+            self.assertIsNone(self.store.get_item("movie:8"))
+            self.assertEqual(sum(c.args[0] == "GET" for c in req.call_args_list), 1)
+            tmdb.discover_movies.assert_not_called()
+            tmdb.get_info.assert_called_once()
+            with self.store.reader() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM relation_cache").fetchone()[0], 55)
+
+    def test_discover_timeout_preserves_orthodox_scan_and_prior_cache(self):
+        from datetime import date
+        from sequelcalendar.feeds import Extensions
+        tmdb, log = MagicMock(), MagicMock()
+        tmdb.discover_movies.side_effect = TimeoutError()
+        ext = Extensions(self.store, tmdb, {}, log, MagicMock(), lambda: False, date.today())
+        self.store.sync_sequel_items([dict(self.items[0], item_key="movie:800", tmdb_id=800)], {}, origin="premiere")
+        with patch("sequelcalendar.SubscribeChain") as chain:
+            ext.run([], [], set(), {})
+            chain.assert_not_called()
+        self.assertIn("TMDB Discover", ext.failed)
+        self.assertEqual(self.store.get_item("movie:800")["origin"], "premiere")
+        self.assertEqual(self.store.get_item("movie:1")["origin"], "sequel")
+
+
+    def test_vote_backfill_targets_only_legacy_released_titles(self):
+        self.store.sync_sequel_items([
+            dict(self.items[0], family_key="collection:10", vote_average=8.3),
+            dict(self.items[1], family_key="collection:11", vote_average=7, vote_count=100),
+        ], {})
+        self.assertEqual(self.store.missing_vote_families(), {"collection:10"})
+
+    def test_daily_premiere_cache_and_future_window(self):
+        from datetime import date
+        from sequelcalendar.feeds import Extensions, settings
+        self.assertEqual(settings({})["future_days"], 90)
+        self.assertEqual(settings({"future_days": 555})["future_days"], 365)
+        tmdb = MagicMock()
+        item = dict(id=300, title="新作", name="新作", release_date=date.today().isoformat(),
+                    first_air_date=date.today().isoformat(), poster_path="/p")
+        tmdb.discover_movies.return_value = tmdb.discover_tvs.return_value = [item]
+        for ignored in range(2):
+            ext = Extensions(self.store, tmdb, {}, MagicMock(), MagicMock(), lambda: False, date.today())
+            ext.discover(set(), {})
+        self.assertEqual(tmdb.discover_movies.call_count, 3)
+        self.assertEqual(tmdb.discover_tvs.call_count, 5)
+        self.assertEqual(self.store.get_item("tv:300:s1")["season_number"], 1)
 
 
 if __name__ == "__main__":
