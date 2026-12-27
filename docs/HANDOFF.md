@@ -54,20 +54,21 @@
 
 ---
 
-## 三点五、续集日历（`SequelCalendar v1.3.0`）架构与维护规范
+## 三点五、续集日历（`SequelCalendar v1.4.4`）架构与维护规范
 
 - **定位与红线**：个人 Emby 媒体库专属续集日历。**严禁自动创建 MoviePilot 订阅**——定时任务仅增量扫描并可选推送提醒，**必须仅在用户手动点击卡片/详情页「订阅」按钮后**，才通过 `POST /plugin/SequelCalendar/subscribe` 调用 `SubscribeChain().add()`。
 - **默认监控的 7 个 Emby 栏目**：`外语影片`、`外语剧集`、`日韩剧集`、`华语电影`、`华语剧集`、`动画电影`、`动画剧集`（自动排除综艺纪录片/B站视频/演唱会/成人库）。
 - **核心文件**（`plugins.v3/sequelcalendar/`）：
-  - `emby_reader.py`：只读 Emby HTTP 客户端，自动复用 `MediaServerHelper` / `SystemConfigOper` 已启用的 Emby 配置，一次性分页拉取 `Movie,Series` 与 `Season` 精确季号（7 库 ~4,650 部影视实测耗时 ~2.3s）。
-  - `store.py`：SQLite 数据与缓存库（运行路径 `/config/plugins/SequelCalendar/sequel_calendar.db`，表：`tmdb_movie_cache`、`tmdb_collection_cache`、`tmdb_tv_cache`、`sequel_items`、`meta_state`、`run_logs`）；实现 `get_faceted_counts()` 三维联动统计、`query_items(page_size=0)` 全量显示与多种排序。 v1.3.0 在支持时启用 WAL，读请求独立事务，列表变更与 revision 在同一事务内提交。
+  - `emby_reader.py`：只读 Emby HTTP 客户端，自动复用 `MediaServerHelper` / `SystemConfigOper` 已启用的 Emby 配置，一次性分页拉取 `Movie,Series` 与 `Season` 精确季号，并对多文件夹合并剧集回退 `Shows/{series_id}/Seasons` 补齐次目录新季。
+  - `store.py`：SQLite WAL 数据与缓存库（运行路径 `/config/plugins/SequelCalendar/sequel_calendar.db`，表：`tmdb_movie_cache`、`tmdb_collection_cache`、`tmdb_tv_cache`、`sequel_items`、`meta_state`、`run_logs`、`relation_cache`、`premiere_cache`、`enrichment_cache`、`pending_dates`、`muted_families`）；列表变更与 `revision` 在同一事务内提交。
   - `scanner.py`：先扫剧集并提前落盘、再并发扫电影系列并比对 Collection；支持分层 TTL（已完结剧集 & 5 年以上独立老片 30 天、系列电影 3 天、连载剧 24h）及双通道实时日志。
-  - `__init__.py`：`get_render_mode() -> ("vue", "dist/assets")`，提供 `/config`、`/items`、`/snapshot`、`/progress`、`/detail`、`/libraries`、`/logs`、`/logs/clear`、`/subscribe`、`/ignore`、`/scan`、`/stop`、`/sync_subscribes`、`/status` REST API；打开日历后后台单任务对齐 MP（最短 20 秒间隔） `SubscribeOper` 订阅状态。
-  - `src/components/Page.vue`、`PosterWall.vue`、`PosterCard.vue`、`Config.vue` 和 `calendar.js` 组成 Vue 3 Module Federation 前端。保持行高与卡片两行文字加按钮的尺寸一致。改动排序或筛选需对照 SQLite 语义及三维计数。
+  - `feeds.py`：Wikidata（衍生/同宇宙，过滤 `wd:Q2155186` 播放档期并取真实 `family_name`）+ AniList（动画关联 + 429 退避）+ TMDB Discover 双轨新片定档（未来定档 + 电影 120 天 / 剧集 90 天近期补漏、7 栏目差异门禁、每栏目 45 条候补池、外语电影 `digital_date` 数字版探测）。
+  - `__init__.py`：`get_render_mode() -> ("vue", "dist/assets")`，提供 `/config`、`/items`、`/snapshot`、`/progress`、`/detail`、`/libraries`、`/logs`、`/logs/clear`、`/subscribe`、`/ignore`、`/ignore/family`、`/scan`、`/stop`、`/sync_subscribes`、`/status` REST API；后台节流（20s）对齐 MP `SubscribeOper` 订阅状态。
+  - `src/components/Page.vue`、`PosterWall.vue`、`PosterCard.vue`、`Config.vue`、`PerfStats.vue`、`calendar.js` 组成 Vue 3 Module Federation 前端：必须通过宿主官方 `emit('layout', { maxWidth })` 控宽，**严禁对 `.v-overlay__content` 写入 `transform`、严禁触发外层 `.v-card-text` 第二滚动条、严禁给卡片群加 `backdrop-filter` 或 `content-visibility: auto`**。
 - **前端改动构建要求**（容器与 fnOS 宿主机均无 Node.js）：
   - 修改 `src/` 后，需在有 Node.js 的本机（Windows 下用 `npm.cmd install && npm.cmd run build`）编译生成 `dist/assets/`（含 `remoteEntry.js`），切勿提交 `node_modules/` 与 `package-lock.json`。
-  - 同步到 `/config/local_plugins/JavOrganizer/plugins.v3/sequelcalendar`、`/config/plugin-repo/plugins.v3/sequelcalendar`、`/app/app/plugins/sequelcalendar`，并更新两处 `package.v3.json`，提示用户浏览器 `Ctrl + F5` 强刷加载新联邦 JS。
-- **单元测试**：`tests/test_sequelcalendar.py`（全仓当前共 **100 项单元测试**，运行 `docker exec moviepilot-v3 bash /config/local_plugins/sync_javorganizer_github.sh "<msg>"` 自动执行全量单测 + 脱敏扫描 + 提交推送）。 在前端目录另运行 `npm.cmd test`（5 项）。
+  - 同步到 `/config/local_plugins/JavOrganizer/plugins.v3/sequelcalendar`、`/config/plugin-repo/plugins.v3/sequelcalendar`、`/app/app/plugins/sequelcalendar`，并更新两处 `package.v3.json`（保留 `YingdianSign`），提示用户浏览器 `Ctrl + F5` 强刷加载新联邦 JS。
+- **单元测试与专项交接文档**：全仓当前共 **118 项后端单测**（`tests/test_sequelcalendar*.py` 等）+ **8 项前端单测**（`npm.cmd test`）；提交推送运行 `docker exec moviepilot-v3 bash /config/local_plugins/sync_javorganizer_github.sh "<msg>"`。Codex 全面核查与界面美化专案规范见 `docs/CODEX_SEQUELCALENDAR_REVIEW_AND_UI.md`。
 
 ---
 
