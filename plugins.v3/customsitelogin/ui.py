@@ -9,7 +9,7 @@ ENDPOINT = 'plugin/CustomSiteLogin/view'
 PAGE_SIZE = 10
 MUTED = 'opacity:.68;font-size:12px;line-height:1.6;'
 COLORS = {'success':'#2ea87b','failed':'#e46e73','unconfirmed':'#d9a74b','pending':'#8492a6'}
-MARKET_URL = 'https://github.com/Sunytshine/MoviePilot-Plugins'
+MARKET_URL = 'https://github.com/wei9527633/MoviePilot-Plugins'
 PRIVATE_PATH = '/config/plugins/CustomSiteLogin/sources.json'
 
 
@@ -52,9 +52,12 @@ def table(headers, rows, *, label):
 def state_of(row, today=None):
     if not row or (today and row.get('day') != today):return 'pending','今日待执行' if today else '尚未执行'
     if not row.get('logged_in'):
+        if row.get('dian_error') == 'NoCookieCloudSession':
+            return 'failed','未找到可用 Cookie'
         if any(item.get('status') in ('uid_mismatch', 'AccountMismatch') for item in row.get('attempts', [])):
             return 'failed','UID 不一致'
         return 'failed','登录未通过'
+    if row.get('checkin_status')=='unsigned':return 'unconfirmed','今日未签到'
     if row.get('checkin_status')=='failed':
         recognition=row.get('checkin_recognition') or {}
         if recognition and not row.get('checkin_captcha_submissions'):
@@ -63,7 +66,7 @@ def state_of(row, today=None):
             return 'unconfirmed','登录成功 · 验证码提交未确认'
         return 'unconfirmed','登录成功 · 签到失败'
     if row.get('checkin_reward_confirmed'):return 'success','登录与签到奖励已确认'
-    if row.get('checkin_confirmed'):return 'unconfirmed','已签到 · 新增奖励待核验'
+    if row.get('checkin_confirmed'):return 'success','已签到 · 新增奖励待核验'
     if row.get('reward_confirmed'):return 'success','奖励已确认'
     return 'unconfirmed','登录成功 · 奖励待确认'
 
@@ -167,45 +170,45 @@ def deployment_help():
 
 def form(plugin):
     def col(child, md=12):
-        return node('VCol', content=[child], cols=12, md=md, style='min-width:0;padding-top:16px;padding-bottom:16px;')
+        return node('VCol', content=[child], cols=12, md=md, style='min-width:0;padding-top:6px;padding-bottom:6px;')
 
     def field(model, label, **extra):
         hint = extra.pop('hint', '')
         children = [node('VTextField', model=model, label=label, variant='outlined',
                          density='comfortable', **{'hide-details': True, **extra})]
         if hint:
-            children.append(node('p', text=hint, style=MUTED + 'margin:10px 0 0;'))
-        return node('div', content=children, style='padding-top:10px;margin-bottom:20px;')
+            children.append(node('p', text=hint, style=MUTED + 'margin:4px 0 0;'))
+        return node('div', content=children, style='padding-top:4px;margin-bottom:8px;')
 
-    def switch(model, label, hint):
-        return node('div', content=[
-            node('VSwitch', model=model, label=label, color='primary', **{'hide-details': True}),
-            node('p', text=hint, style=MUTED + 'margin:8px 0 0;'),
-        ], style='margin-bottom:24px;')
+    def switch(model, label, hint=''):
+        children = [node('VSwitch', model=model, label=label, color='primary', **{'hide-details': True})]
+        if hint:
+            children.append(node('p', text=hint, style=MUTED + 'margin:2px 0 0;'))
+        return node('div', content=children, style='margin-bottom:10px;')
 
     def note(text, kind='info'):
         return node('VAlert', text=text, type=kind, variant='tonal', density='compact',
-                    style='line-height:1.7;margin-bottom:16px;')
+                    style='line-height:1.5;margin-bottom:10px;')
 
     def section(title, subtitle, children):
-        heading = [node('h3', text=title, style='font-size:17px;margin:0 0 8px;'),
-                   node('p', text=subtitle, style='opacity:.75;line-height:1.7;margin:0 0 18px;')]
-        return node('VCard', content=[node('VCardText', content=heading + children)],
-                    variant='outlined', style='margin-bottom:18px;')
+        heading = [node('h3', text=title, style='font-size:16px;font-weight:600;margin:0 0 4px;'),
+                   node('p', text=subtitle, style='opacity:.72;font-size:12px;line-height:1.5;margin:0 0 12px;')]
+        return node('VCard', content=[node('VCardText', content=heading + children, style='padding:16px 18px;')],
+                    variant='outlined', style='margin-bottom:14px;')
 
     def schedule(site_id):
         spec = core.SITES[site_id]
         defaults[site_id + '_cron'] = spec['cron']
         defaults[site_id + '_proxy'] = spec['proxy']
         return node('VExpansionPanels', content=[node('VExpansionPanel', content=[
-            node('VExpansionPanelTitle', text='检查时间与网络 · 进阶设置'),
+            node('VExpansionPanelTitle', text='定时与代理'),
             node('VExpansionPanelText', content=[node('VRow', content=[
-                col(field(site_id + '_cron', '定时检查周期（北京时间）',
-                          hint=spec['cron'] + ' 表示每天 ' + {'sehuatang':'09:43、21:43','chiphell':'09:37、21:37'}[site_id] + ' 检查。修改时需使用 Cron 表达式。')),
-                col(switch(site_id + '_proxy', '通过 MoviePilot 的代理访问',
-                           '代理地址沿用 MP 系统设置。色花堂的验证码签到需要可用代理。' if site_id == 'sehuatang' else '开启后沿用 MP 系统代理；关闭时直接连接本站。')),
+                col(field(site_id + '_cron', 'Cron 表达式（北京时间）',
+                          hint='默认 ' + spec['cron'] + '（每天 ' + {'sehuatang':'09:43 / 21:43','chiphell':'09:37 / 21:37'}[site_id] + '）'), md=6),
+                col(switch(site_id + '_proxy', '使用 MP 系统代理',
+                           '色花堂建议开启代理' if site_id == 'sehuatang' else '关闭则直连本站'), md=6),
             ])]),
-        ], value=site_id)], style='margin-top:12px;')
+        ], value=site_id)], style='margin-top:8px;')
 
     defaults = {'enabled': False, 'enabled_sites': list(core.SITES), 'notify': False,
                 'mac_key': '', 'mac_password': '', 'sehuatang_checkin': False,
@@ -227,45 +230,40 @@ def form(plugin):
         if not account.get('enabled') or account.get('legacy'):
             continue
         prefix = 'sehuatang_edit_' + account['id'] + '_'
-        src_type = account.get('source_type') or 'manual'
+        src_type = (account.get('sources') or [{}])[0].get('type', 'manual')
         src_badge = 'MP CookieCloud' if src_type == 'mp' else '手动 Cookie'
         defaults.update({prefix + 'name': '', prefix + 'uid': '', prefix + 'cookie': '',
-                         prefix + 'source': '', prefix + 'delete': False})
+                         prefix + 'source': '', prefix + 'delete': False, prefix + 'delete_confirm': ''})
         account_panels.append(node('VExpansionPanel', content=[
             node('VExpansionPanelTitle', content=[
-                node('VChip', text='已绑定账号：' + account['name'] +
+                node('VChip', text='已绑定：' + account['name'] +
                      '（UID ' + account['expected_uid'] + ' · ' + src_badge + '）', variant='tonal', size='small'),
                 node('span', text='编辑', style='margin-left:10px;color:rgb(var(--v-theme-primary));font-size:13px;font-weight:600;'),
-            ], **{'hide-actions':True}, style='min-height:52px;'),
+            ], **{'hide-actions':True}, style='min-height:48px;'),
             node('VExpansionPanelText', content=[
-                note('只填写需要修改的项目，留空会保留现有值。Cookie 永不回显。'),
-                node('VSelect', model=prefix + 'source', label='切换凭据来源（不改请保持默认）',
-                     items=[{'title':'保持当前来源不变（' + src_badge + '）','value':''},
-                            {'title':'从 MoviePilot CookieCloud 读取','value':'mp'},
-                            {'title':'手动输入 Cookie','value':'manual'}],
-                     variant='outlined', density='comfortable', **{'hide-details':True},
-                     style='margin-bottom:16px;'),
                 node('VRow', content=[
-                    col(field(prefix + 'name', '新的显示名称（可留空）', autocomplete='off',
-                              hint='当前：' + account['name'])),
-                    col(field(prefix + 'uid', '新的数字 UID（可留空）', autocomplete='off',
-                              hint='当前：' + account['expected_uid'])),
+                    col(field(prefix + 'name', '新显示名称（留空不改）', autocomplete='off',
+                              hint='当前：' + account['name']), md=4),
+                    col(field(prefix + 'uid', '新数字 UID（留空不改）', autocomplete='off',
+                              hint='当前：' + account['expected_uid']), md=4),
+                    col(node('VSelect', model=prefix + 'source', label='切换登录来源（留空不改）',
+                             items=[{'title':'保持当前（' + src_badge + '）','value':''},
+                                    {'title':'MP CookieCloud','value':'mp'},
+                                    {'title':'手动 Cookie','value':'manual'}],
+                             variant='outlined', density='comfortable', **{'hide-details':True}), md=4),
                 ]),
-                col(field(prefix + 'cookie', '新的完整 Cookie（MP 来源可留空）', type='password',
-                          autocomplete='new-password',
-                          hint='选择手动模式时填写会覆盖旧 Cookie，留空保持原值；选择 MP 来源无需填写。')),
-                node('p', text='修改后点击设置页底部的“保存”即可生效并自动执行一次核验。',
-                     style=MUTED),
-                node('VDivider', style='margin:18px 0;'),
-                node('VCheckbox', model=prefix + 'delete', label='删除这个账号（勾选后点保存立即移除，历史记录保留）',
+                field(prefix + 'cookie', '新完整 Cookie（仅手动 Cookie 模式填写，留空不改）', autocomplete='off',
+                      hint='明文便于核对；保存后写入私密文件，不回显旧值。'),
+                node('VDivider', style='margin:10px 0;'),
+                node('VCheckbox', model=prefix + 'delete', label='勾选删除此账号（点击底部保存立即移除）',
                      color='error', **{'hide-details':True}),
             ]),
         ]))
     account_editor = node(
         'VExpansionPanels', content=account_panels, multiple=True,
-        style='display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin-bottom:16px;align-items:start;') if account_panels else node(
+        style='display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;margin-bottom:12px;align-items:start;') if account_panels else node(
             'VChip', text='尚未绑定色花堂账号', variant='tonal', size='small',
-            style='margin-bottom:16px;')
+            style='margin-bottom:12px;')
 
     def site_credential_panel(site_id, cookie_hint):
         chiphell = site_id == 'chiphell'
@@ -274,97 +272,163 @@ def form(plugin):
             str(status.get('message') or '') +
             ((' · ' + str(status.get('at'))) if status.get('at') else ''),
             'success' if status.get('success') else 'error') if status else node('div')
-        return node('VExpansionPanels', content=[node('VExpansionPanel', content=[
-            node('VExpansionPanelTitle', text='登录来源与手动凭据'),
+        raw_uid = uids.get(site_id)
+        has_uid = raw_uid not in (None, '', '0')
+        chip_label = f'已绑定账号：主账号（UID {raw_uid}）' if has_uid else '主账号：尚未绑定 UID'
+        return node('VExpansionPanel', content=[
+            node('VExpansionPanelTitle', content=[
+                node('VChip', text=chip_label, variant='tonal', size='small'),
+                node('span', text='编辑', style='margin-left:10px;color:rgb(var(--v-theme-primary));font-size:13px;font-weight:600;'),
+            ], **{'hide-actions': True}, style='min-height:48px;'),
             node('VExpansionPanelText', content=[
                 node('VSelect', model=site_id + '_source_mode', label='Cookie 来源',
-                     items=[{'title':'从 MoviePilot CookieCloud 读取','value':'mp'},
+                     items=[{'title':'MoviePilot CookieCloud','value':'mp'},
                             {'title':'手动输入 Cookie','value':'manual'}],
                      variant='outlined', density='comfortable',
-                     **{'hide-details':True}, style='margin-bottom:16px;'),
+                     **{'hide-details':True}, style='margin-bottom:12px;'),
                 node('VRow', content=[
-                    col(field(site_id + '_manual_uid', '数字 UID' if chiphell else '数字 UID（MP 来源可留空）', autocomplete='off',
-                              hint=('不知道 UID 可先留空并保存 Cookie，再到「查看数据 → Chiphell」从个人主页读取。'
-                                    if chiphell else 'MP CookieCloud 模式可留空，首次登录成功后从站点响应自动识别并绑定；手动 Cookie 模式必须填写。'))),
+                    col(field(site_id + '_manual_uid', '数字 UID（可留空自动识别）', autocomplete='off',
+                              hint='手动模式建议填写以防串号' if not chiphell else '留空可在站点页点击读取 UID'), md=6),
                     col(field(site_id + '_manual_cookie', '完整 Cookie（手动模式必填）',
-                              type='password', autocomplete='new-password', hint=cookie_hint)),
+                              autocomplete='off', hint=cookie_hint), md=6),
                 ]),
-                note('保存后凭据只写入私密 sources.json。' + ('手动 Cookie 尚未绑定 UID 时，不会自动执行。' if chiphell else '总开关开启且站点已选中时，约 5 秒后自动执行一次。')),
-                *([note('默认从 MoviePilot CookieCloud 读取。已绑定 UID 时只接受该账号；旧登录态失效后，只有同 UID 的新 Cookie 验证成功才会替换。手动模式单独保存。')]
-                  if chiphell else []),
                 feedback,
             ]),
-        ], value=site_id + '-credential')], style='margin-bottom:16px;')
-    site_select = node('VSelect', model='enabled_sites', label='要自动执行的网站',
+        ], value=site_id + '-credential')
+
+    site_select = node('VSelect', model='enabled_sites', label='启用的签到网站',
                        multiple=True, chips=True,
                        items=[{'title': site['name'], 'value': key} for key, site in core.SITES.items()],
-                       variant='outlined', style='margin-top:10px;',
+                       variant='outlined', density='comfortable',
                        **{'closable-chips': True, 'hide-details': True})
-    basic = section('1 · 开启任务与选择网站', '操作顺序：同步浏览器 Cookie → 选择网站 → 开启任务 → 保存。', [
-        switch('enabled', '开启自动任务（总开关）', '保存后生效。开启时运行所选网站的定时检查；关闭时停止自动任务。'),
-        site_select,
-        node('p', text='选中后，再按下方对应站点的设置执行。', style=MUTED + 'margin:12px 0 0;'),
-        note('如果插件在当天第一个计划时间之后才启动，且该站点当天没有任何执行记录，会自动安排一次启动补跑；不会补跑未选择的网站。'),
+    basic = section('1 · 基础设置', '选择启用站点并开启总开关，保存后生效。', [
+        node('VRow', content=[
+            col(switch('enabled', '开启自动签到（总开关）', '错过首轮计划时间且当日无记录时自动补跑'), md=6),
+            col(site_select, md=6),
+        ], align='center'),
     ])
-    sehuatang = section('2 · 色花堂', '登录检查和验证码签到是两个步骤，奖励会分别核验。', [
+    sehuatang = section('2 · 色花堂', '支持 MP CookieCloud 与手动多账号 Cookie，兼容 .org/.net，登录后按开关执行新版验证码签到。', [
         account_editor,
         manual_feedback,
-        note('色花堂支持 MP CookieCloud（默认推荐，只需填数字 UID 即可）和手动多账号 Cookie。保存后输入框会自动清空，上方出现「已绑定账号」标签即表示已保存成功。'),
         node('VExpansionPanels', content=[node('VExpansionPanel', content=[
-            node('VExpansionPanelTitle', text='添加或更新色花堂账号（支持 MP CookieCloud / 手动 Cookie）'),
+            node('VExpansionPanelTitle', text='+ 添加或更新色花堂账号'),
             node('VExpansionPanelText', content=[
-                node('VSelect', model='sehuatang_manual_source', label='凭据来源',
-                     items=[{'title':'从 MoviePilot CookieCloud 读取（推荐，无需填 Cookie）','value':'mp'},
-                            {'title':'手动输入 Cookie（适合额外多账号）','value':'manual'}],
-                     variant='outlined', density='comfortable', **{'hide-details':True},
-                     style='margin-bottom:16px;'),
                 node('VRow', content=[
+                    col(node('VSelect', model='sehuatang_manual_source', label='登录来源',
+                             items=[{'title':'MP CookieCloud（推荐，免手动填 Cookie）','value':'mp'},
+                                    {'title':'手动填写完整 Cookie','value':'manual'}],
+                             variant='outlined', density='comfortable', **{'hide-details':True}), md=6),
                     col(field('sehuatang_manual_uid', '数字 UID（必填）', autocomplete='off',
-                              hint='填写个人资料链接 uid= 后面的数字。')),
-                    col(field('sehuatang_manual_name', '显示名称（可留空）', autocomplete='off',
-                              hint='例如 主账号；仅用于界面和日志标签。')),
+                              hint='个人资料页 uid= 后的数字'), md=6),
                 ]),
                 node('VRow', content=[
+                    col(field('sehuatang_manual_name', '显示名称（可选）', autocomplete='off',
+                              hint='界面与通知标签，如 MP默认账号'), md=6),
                     col(field('sehuatang_manual_id', '账号标识（可留空自动生成）', autocomplete='off',
-                              hint='留空自动生成 mp 或 acc1；如填英文小写标识（如 main）可用于更新已有账号。')),
-                    col(field('sehuatang_manual_cookie', '完整 Cookie（MP 来源可留空）', type='password',
-                              autocomplete='new-password',
-                              hint='仅选择手动模式时必填，需包含 xxx_saltkey=...; xxx_auth=...')),
+                              hint='英文/数字，如 mp、acc2；留空自动生成'), md=6),
                 ]),
-                note('保存后凭据写入 /config/plugins/CustomSiteLogin/sources.json，输入框自动清空不回显。'),
+                field('sehuatang_manual_cookie', '完整 Cookie（仅手动 Cookie 模式必填）', autocomplete='off',
+                      hint='选 MP CookieCloud 时此处留空即可；明文便于核对，保存后不回显'),
             ]),
-        ], value='manual-account')], style='margin-bottom:16px;'),
-        note('① 登录检查：使用已选来源的 Cookie 访问网站，核对账号与每日登录奖励。保存后会自动执行一次；开启下方签到开关时继续完成验证码签到。'),
-        switch('sehuatang_checkin', '开启验证码签到', '开启后，在登录检查通过时继续进入签到页，识别验证码、提交签到并核对金钱到账。关闭时仅检查登录与每日登录奖励。'),
-        node('p', text='当天已签到就跳过提交。失败后随机等待 60–120 分钟，每天最多 5 轮；最终以账号一致、签到状态和奖励证据判断结果。', style=MUTED),
-        note('余额示例：上次 116 → 登录后 117（每日登录 +1）→ 签到后 119（签到 +2）。通知中的签到前后余额为 117 → 119，实际奖励以站点为准。'),
+        ], value='manual-account')], style='margin-bottom:10px;'),
+        switch('sehuatang_checkin', '开启验证码签到', '关闭时仅核验登录与每日登录奖励'),
         schedule('sehuatang'),
     ])
-    chiphell = section('3 · Chiphell', '主动触发站点每日登录，并查询奖励记录确认是否到账。', [
-        node('VChip', text='已绑定 UID ' + uids['chiphell'] if uids.get('chiphell') not in (None, '0') else '尚未绑定 UID',
-             variant='tonal', size='small', style='margin-bottom:16px;'),
-        site_credential_panel('chiphell', '从浏览器请求头复制；需要包含匹配的 *_saltkey 和 *_auth。选择 MP 来源时 Cookie 可留空。'),
-        note('默认从 MP CookieCloud 读取；UID 可留空，首次登录成功后自动识别并绑定。也可切换为手动 Cookie。'),
-        node('p', text='每天最多 5 轮，失败后随机等待 60–120 分钟；确认奖励到账后停止当天检查。页面没有独立的验证码签到开关。', style=MUTED),
+    grid_style = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;margin-bottom:12px;align-items:start;'
+    chiphell = section('3 · Chiphell', '访问领取每日登录奖励并核验流水。', [
+        node('VExpansionPanels', content=[site_credential_panel('chiphell', '需包含 *_saltkey 与 *_auth')],
+             multiple=True, style=grid_style),
         schedule('chiphell'),
     ])
     channel_options = plugin.notification_channel_options()
-    notifications = section('4 · 结果通知', '色花堂合并同批多账号签到结果；Chiphell 发送登录与每日奖励核验结果。', [
-        switch('notify', '推送执行结果', '通过 MoviePilot 统一通知发送结果。'),
-        node('VSelect', model='notification_channels', label='通知渠道（可多选）',
-             items=channel_options, multiple=True, chips=True,
-             variant='outlined', density='comfortable', style='margin:12px 0 16px;',
-             **{'closable-chips':True, 'hide-details':True,
-                'no-data-text':'未读取到已启用的 MoviePilot 通知渠道'}),
-        note('留空：按 MoviePilot 默认规则发送到所有允许「站点」消息的渠道；选中：仅发送到这些名称对应的渠道。为兼容旧版 MP，选择按渠道类型和名称保存；渠道改名后需重新选择。'),
-        note('接收平台及「站点」消息开关仍在「MP 设定 → 通知」中管理。插件不会读取或显示渠道 Token。'),
-        note('这里选择的通知渠道对色花堂与 Chiphell 全部生效。色花堂定时批量执行时，同批成功账号合并为一条消息。'),
-        node('p', text='色花堂每天成功后发送一条签到结果，包含签到奖励、签到前后余额和核验依据。失败进入重试时，可能另有待重试提醒。', style=MUTED),
+    defaults.update(evening_review=True, daily_summary=True, proof_keep_days=30)
+    maintenance = section('5 · 每日查漏与凭证', '按北京时间运行。手动补签单独执行，仍受站点限额和未决提交保护。', [
+        node('VRow', content=[
+            col(switch('evening_review', '22:30 查漏补签', '跳过已完成账号，先复核再决定是否补签'), md=6),
+            col(switch('daily_summary', '22:30 每日汇总', '需开启结果通知，汇总所有已启用账号'), md=6),
+            col(field('proof_keep_days', '签到凭证保留天数', type='number', min=0, max=3650,
+                      hint='默认 30 天，每天 03:15 清理过期余额截图。填 0 关闭清理。')),
+        ]),
+    ])
+    notifications = section('4 · 结果通知', '通过 MoviePilot 渠道推送卡片式汇总通知。', [
+        node('VRow', content=[
+            col(switch('notify', '推送执行结果', '多账号结果合并为卡片消息'), md=6),
+            col(node('VSelect', model='notification_channels', label='通知渠道（留空走默认规则）',
+                     items=channel_options, multiple=True, chips=True,
+                     variant='outlined', density='comfortable',
+                     **{'closable-chips':True, 'hide-details':True,
+                        'no-data-text':'未读取到已启用的通知渠道'}), md=6),
+        ], align='center'),
     ])
     defaults['notification_channels'] = list(
         getattr(plugin, '_notification_channel_ids', []))
-    return [node('VContainer', content=[basic, sehuatang, chiphell, notifications],
+    return [node('VContainer', content=[basic, sehuatang, chiphell, notifications, maintenance],
                  fluid=True, style='padding:4px 2px;max-width:100%;')], defaults
+
+
+def account_calendar(plugin, view, site, account, now):
+    from . import daily as report
+    aid, uid = account.get('id', ''), account.get('uid')
+    today = now.date()
+    stats = report.statistics(account['history'], site, uid, today)
+    count = stats['observed']
+    rate = f"{stats['wins'] / count:.0%}" if count else '—'
+    earned = stats['earned']
+    gain = f"{earned:+d} {core.SITES[site]['currency']}" if earned is not None else '—'
+    last = account.get('last') or {}
+    label = report.health(site, last)
+    retry_key = (f'sehuatang_account_{aid}_retry_v1' if site == 'sehuatang' and aid != 'default'
+                 else site + '_retry_v1')
+    state = plugin.get_data(retry_key) or {}
+    if state.get('day') != today.isoformat() or state.get('uid') != str(uid or ''):
+        state = {}
+    if state.get('failure_kind') in report.PAUSES:
+        label = report.PAUSES[state['failure_kind']]
+    due = state.get('next_retry_at') or '暂无'
+    if stats['days'].get(today, {}).get('ok') and site == 'sehuatang':
+        label, due = '今日已签到', '暂无'
+    metrics = [
+        value(str(stats['streak']) + ' 天', '连续签到' if site != 'chiphell' else '连续领取'),
+        value(rate, f"本月成功率 · {stats['wins']}/{count} 天"),
+        value(gain, '本月已确认收益'),
+    ]
+    first = today - timedelta(days=29)
+    days = [node('span', text=day, style=MUTED + 'text-align:center;') for day in '一二三四五六日']
+    days.extend(node('span') for _ in range(first.weekday()))
+    for offset in range(30):
+        when = first + timedelta(days=offset)
+        entry = stats['days'].get(when)
+        tone, mark = ('secondary', '·') if not entry else ('success', '✓') if entry['ok'] else ('warning', '!')
+        stamp = when.isoformat()
+        cell = button(f'{when.day} {mark}', base_params(view, account_id=aid, days=0, day=stamp,
+                      section='runs', status='all', page=1, record_id=''), variant='tonal')
+        cell['props'].update(color=tone, title=stamp, disabled=not entry,
+                             style='min-width:0;padding:0;font-variant-numeric:tabular-nums;letter-spacing:0;'
+                                   + ('outline:1px solid currentColor;' if when == today else ''))
+        days.append(cell)
+    controls = []
+    if plugin.get_state() and site in plugin._sites:
+        for action, text, icon in [
+                ('verify_account', '只读核验', 'mdi-eye-outline'),
+                ('run_account', '手动补签' if site != 'chiphell' else '领取奖励', 'mdi-play-circle-outline')]:
+            if site == 'sehuatang' and not plugin._checkin_enabled and action == 'run_account':
+                text = '核验登录'
+            controls.append(button(text, base_params(view, account_id=aid, action=action),
+                                   icon=icon, variant='tonal' if action == 'run_account' else 'text'))
+    hint = {'sehuatang': '登录与签到奖励', 'chiphell': '登录奖励'}[site]
+    return node('VCard', content=[node('VCardText', content=[
+        node('div', content=[node('strong', text=account.get('name') or '主账号'), *controls],
+             style='display:flex;gap:6px;align-items:center;flex-wrap:wrap;'),
+        node('div', text=label, style='font-size:13px;margin:6px 0 12px;'),
+        node('div', content=metrics, style='display:grid;grid-template-columns:repeat(3,1fr);gap:8px;'),
+        node('div', text='近 30 天 · ' + first.strftime('%m/%d') + ' – ' + today.strftime('%m/%d'),
+             style='margin:14px 0 6px;font-weight:600;'),
+        node('div', content=days, style='display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;'),
+        node('div', text='✓ 已完成　! 未确认　· 无记录　点日期查看日志', style=MUTED + 'margin-top:8px;'),
+        node('div', text='按有记录的日期统计，每日仅计一次' + hint, style=MUTED),
+        node('div', text='最近成功 ' + (stats['last'] or '暂无') + '　下次重试 ' + due,
+             style=MUTED + 'margin-top:6px;'),
+    ], style='padding:14px;')], variant='outlined', style='min-width:0;')
 
 
 def page(plugin):
@@ -385,7 +449,7 @@ def page(plugin):
             configured=[account for account in getattr(plugin,'_sehuatang_accounts',[])
                         if account.get('enabled') and not account.get('legacy')]
             for account in configured:
-                prefix='sehuatang_account_'+account['id']+'_'
+                prefix='sehuatang_' if account['id']=='default' else 'sehuatang_account_'+account['id']+'_'
                 account_history=plugin.get_data(prefix+'history_v1') or []
                 account_last=core.normalise(plugin.get_data(prefix+'last_v1')) or {}
                 account_balance=core.normalise(plugin.get_data(prefix+'balance_v1')) or {}
@@ -409,32 +473,52 @@ def page(plugin):
                           'status':status,'label':label,'balance':balance,
                           'accounts':accounts_view,
                           'latest_account_name':last.get('account_name') or ''})
-    metrics=[('已接入站点',len(summaries)),('今日登录成功',sum(x['status'] in ['success','unconfirmed'] for x in summaries)),('今日奖励确认',sum(x['status']=='success' for x in summaries)),('今日登录异常',sum(x['status']=='failed' for x in summaries))]
-    header=node('div',content=[node('div',text='自定义网站 · 登录监控',style='font-size:22px;font-weight:650;letter-spacing:-.3px;'),node('div',text='北京时间 · '+now.strftime('%Y-%m-%d %H:%M:%S'),style=MUTED)],style='margin:0 0 18px;')
-    counters=node('VRow',content=[node('VCol',content=[node('VCard',content=[node('VCardText',content=[node('div',text=title,style=MUTED),node('div',text=number,style='font-size:26px;font-weight:650;font-variant-numeric:tabular-nums;margin-top:4px;')])],variant='tonal')],cols=6,md=3) for title,number in metrics],style='margin-bottom:18px;')
-    children=[header,counters]
-    update=plugin.get_data('source_update_status_v1')
-    if update:children.append(node('VAlert',text=update.get('at','')+' · '+update.get('message',''),type='success' if update.get('success') else 'warning',variant='tonal',density='compact',style='margin:0 0 18px;'))
-    source_status = ('远程来源 · 执行时核验' if any(s.get('remote') for s in sources) else
-                     f'{sum(s.get("decrypted", False) for s in sources)}/{len(sources)} 份本地快照可解密')
-    source_detail=node('details',content=[node('summary',text='MP CookieCloud 状态 · '+source_status,style='cursor:pointer;font-size:13px;font-weight:500;padding:12px 0;'),source_cards(sources)],style='margin:4px 0 20px;')
-    if not view['site_id']:
-        children+=[source_detail,deployment_help(),node('h3',text='站点总览',style='font-size:16px;margin:12px 0;'),filters(view,overview=True)]
-        rows=[]
-        for summary in summaries:
-            if summary['id']=='sehuatang' and summary['accounts']:
-                for account in summary['accounts']:
-                    account_status,account_label=state_of(account['last'],today)
-                    rows.append(dict(summary,last=account['last'],history=account['history'],
+    # Build account-level overview rows (used by both top counters and overview table)
+    all_rows=[]
+    for summary in summaries:
+        if summary['id']=='sehuatang' and summary['accounts']:
+            for account in summary['accounts']:
+                account_status,account_label=state_of(account['last'],today)
+                all_rows.append(dict(summary,last=account['last'],history=account['history'],
                                      balance=account['balance'],status=account_status,
                                      label=account_label,account_id=account['id'],
                                      account_uid=account['uid'],
                                      latest_account_name=account['name']))
-            else:
-                rows.append(dict(summary,account_id='',account_uid=''))
-        rows=sorted(rows,key=lambda x:(0 if x['status']=='failed' else 1,
-                                      x['spec']['name'],x.get('latest_account_name','')))
-        if view['status']!='all':rows=[x for x in rows if matches(x['status'],view['status'])]
+        else:
+            all_rows.append(dict(summary,account_id='',account_uid=''))
+
+    enabled_rows=[x for x in all_rows if x['id'] in plugin._sites]
+    metrics=[
+        ('已启用账号',len(enabled_rows)),
+        ('今日已达标',sum(x['status']=='success' for x in enabled_rows)),
+        ('今日待确认',sum(x['status']=='unconfirmed' for x in enabled_rows)),
+        ('今日异常',sum(x['status']=='failed' for x in enabled_rows)),
+    ]
+
+    cc_ok=any(s.get('decrypted',False) for s in sources)
+    cc_remote=any(s.get('remote') for s in sources)
+    cc_text=('CookieCloud 远程' if cc_remote else
+             f'CookieCloud {"正常" if cc_ok else "异常"} {sum(s.get("decrypted", False) for s in sources)}/{len(sources)}')
+    cc_color='info' if cc_remote else ('success' if cc_ok else 'warning')
+    header=node('div',content=[
+        node('div',content=[
+            node('div',text='站点自动签到',style='font-size:20px;font-weight:650;letter-spacing:-.2px;'),
+            node('div',text='北京时间 · '+now.strftime('%Y-%m-%d %H:%M:%S'),style=MUTED),
+        ]),
+        node('VChip',text=cc_text,color=cc_color,variant='tonal',size='small'),
+    ],style='display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 14px;')
+
+    counters=node('VRow',content=[node('VCol',content=[node('VCard',content=[node('VCardText',content=[node('div',text=title,style=MUTED),node('div',text=number,style='font-size:24px;font-weight:650;font-variant-numeric:tabular-nums;margin-top:2px;')],style='padding:12px 14px;')],variant='tonal')],cols=6,md=3) for title,number in metrics],style='margin-bottom:14px;')
+
+    site_tabs=[button('总览',{'site_id':'','account_id':'','section':'overview','page':1,'status':'all','record_id':'','day':''},active=not view['site_id'],icon='mdi-view-dashboard-outline')]
+    for key,spec in core.SITES.items():
+        site_tabs.append(button(spec['name'],{'site_id':key,'account_id':'','section':'daily','page':1,'status':'all','record_id':'','day':''},active=view['site_id']==key))
+    nav_bar=node('div',content=site_tabs,style='display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:0 0 12px;margin-bottom:14px;border-bottom:1px solid rgba(var(--v-theme-on-surface),.10);')
+
+    children=[header,counters,nav_bar]
+    if not view['site_id']:
+        rows=sorted(all_rows,key=lambda x:(0 if x['status']=='failed' else 1,
+                                           x['spec']['name'],x.get('latest_account_name','')))
         display,p,last,total=pages(rows,view);table_rows=[]
         for item in display:
             spec=item['spec'];latest=item['last'];balance=item['balance']
@@ -459,6 +543,12 @@ def page(plugin):
     else:
         item=next(x for x in summaries if x['id']==view['site_id']);spec=item['spec']
         selected_account=None
+        site_account_tabs=[]
+        if item['id']=='sehuatang' and len(item['accounts'])>1:
+            site_account_tabs.append(button('全部账号',base_params(view,account_id='',page=1,record_id=''),active=not view.get('account_id')))
+            for acct in item['accounts']:
+                site_account_tabs.append(button(acct['name'],base_params(view,account_id=acct['id'],page=1,record_id=''),active=view.get('account_id')==acct['id']))
+
         if item['id']=='sehuatang' and view.get('account_id'):
             selected_account=next((account for account in item['accounts']
                                    if account['id']==view['account_id']),None)
@@ -469,18 +559,39 @@ def page(plugin):
                           label=account_label,accounts=[selected_account])
         history=item['history'];balance=item['balance']
         page_title=spec['name']+(' · '+selected_account['name'] if selected_account else '')
-        back=button('所有站点',{'site_id':'','account_id':'','section':'overview','page':1,'status':'all','record_id':'','day':''},icon='mdi-arrow-left')
-        children += [node('div',content=[back,node('h2',text=page_title,style='font-size:20px;margin:0;'),badge(item['label'],item['status'])],style='display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:8px 0 18px;'),
-                     node('div',text=f'最近有效余额：积分 {balance.get("total", "—")} · {spec["currency"]} {balance.get(spec["balance_field"], "—")}（{balance.get("day", "暂无记录")}）',style=MUTED+'margin:0 0 14px;'),
-                     node('div',content=[button('每日变化',base_params(view,section='daily',page=1,day='',record_id=''),active=view['section']=='daily',icon='mdi-chart-timeline-variant'),button('执行日志',base_params(view,section='runs',page=1,day='',record_id=''),active=view['section']=='runs',icon='mdi-format-list-bulleted')],style='display:flex;gap:8px;border-bottom:1px solid rgba(var(--v-theme-on-surface),.12);padding:0 0 12px;margin-bottom:12px;'),filters(view)]
-        if item['id'] == 'chiphell':
+        run_btn=button('执行全部账号',base_params(view,action='run_site_now'),icon='mdi-play-circle-outline',variant='tonal')
+        title_right = [button('刷新', base_params(view), icon='mdi-refresh')]
+        if item['id']=='sehuatang' and len(item['accounts']) > 1 and not selected_account:
+            title_right.append(run_btn)
+        if item['id']=='chiphell':
+            title_right.append(button('读取 UID',base_params(view,action='read_chiphell_profile'),icon='mdi-account-search-outline',variant='outlined'))
+        children += [node('div',content=[
+            node('div',content=[node('h2',text=page_title,style='font-size:19px;margin:0;'),badge(item['label'],item['status'])],style='display:flex;align-items:center;gap:12px;flex-wrap:wrap;'),
+            node('div',content=title_right,style='display:flex;align-items:center;gap:8px;flex-wrap:wrap;'),
+        ],style='display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:2px 0 10px;')]
+        manual_notice=getattr(plugin,'_manual_run_notice',None)
+        if (manual_notice and manual_notice.get('site_id')==item['id'] and
+                (not view.get('account_id') or manual_notice.get('account_id')==view['account_id'])):
+            children.append(node('VAlert',text=manual_notice['text'],type='info',variant='tonal',density='compact',style='margin-bottom:10px;'))
+        if item['id']=='chiphell':
             lookup = getattr(plugin, '_chiphell_profile_result', None)
-            controls = [button('从个人主页读取 UID', base_params(view, action='read_chiphell_profile'),
-                               icon='mdi-account-search-outline', variant='tonal')]
             if lookup:
-                controls.append(node('span', text=lookup['message'],
-                                     style='user-select:text;color:'+COLORS['success' if lookup['ok'] else 'failed']+';'))
-            children.append(node('div', content=controls, style='display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:0 0 16px;'))
+                children.append(node('div',text=lookup['message'],style='font-size:12px;margin:0 0 10px;color:'+COLORS['success' if lookup['ok'] else 'failed']+';'))
+        if site_account_tabs:
+            children.append(node('div',content=site_account_tabs,style='display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 10px;'))
+        if view['section'] == 'daily':
+            if item['id'] == 'sehuatang':
+                cards = list(item['accounts'])
+            else:
+                cards = [dict(selected_account or {'name': '主账号', 'id': '', 'uid': plugin._uids.get(item['id'])},
+                              history=history, last=item['last'])]
+            if cards:
+                children.append(node('div', content=[account_calendar(plugin, view, item['id'], a, now) for a in cards],
+                    style='display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px;margin:0 0 14px;'))
+            else:
+                children.append(node('VAlert', text='尚未配置启用的账号，请先在设置中添加。', type='info', variant='tonal'))
+        children += [node('div',text=f'最近有效余额：积分 {balance.get("total", "—")} · {spec["currency"]} {balance.get(spec["balance_field"], "—")}（{balance.get("day", "暂无记录")}）',style=MUTED+'margin:0 0 12px;'),
+                     node('div',content=[button('每日变化',base_params(view,section='daily',page=1,day='',record_id=''),active=view['section']=='daily',icon='mdi-chart-timeline-variant'),button('执行日志',base_params(view,section='runs',page=1,day='',record_id=''),active=view['section']=='runs',icon='mdi-format-list-bulleted')],style='display:flex;gap:8px;border-bottom:1px solid rgba(var(--v-theme-on-surface),.12);padding:0 0 10px;margin-bottom:10px;'),filters(view)]
         if item['id'] in ('chiphell','sehuatang'):
             budget_key=(f'sehuatang_account_{selected_account["id"]}_retry_v1'
                         if selected_account else item['id']+'_retry_v1')
@@ -506,7 +617,7 @@ def page(plugin):
                     daily.extend(account_daily)
                 daily.sort(key=lambda row:str(row.get('checked_at') or row.get('day') or ''),reverse=True)
             else:
-                daily=core.daily_history(history,item['id'],plugin._uids.get(item['id']))
+                daily=core.daily_history(history,item['id'],selected_account['uid'] if selected_account else plugin._uids.get(item['id']))
             rows=[r for r in daily if (not cutoff or r['day']>=cutoff) and (view['status']=='all' or matches('failed' if not r['logged_in'] else 'success' if r['reward_status'].startswith('已确认') else 'unconfirmed',view['status']))]
             display,p,last,total=pages(rows,view);rendered=[]
             for row in display:
@@ -522,7 +633,7 @@ def page(plugin):
                 if row.get('account_name'):day_secondary=row['account_name']+' · '+day_secondary
                 rendered.append([value(row['day'],day_secondary),value(row['total'],delta(row['total_change'],row.get('previous_total_observed_day'))),value(row['balance'],delta(row['balance_change'],row.get('previous_observed_day'))),
                     badge('曾登录，最近未通过' if row['logged_in'] and row['latest_failed'] else '登录成功' if row['logged_in'] else '登录未通过','failed' if row['latest_failed'] else st),
-                    badge(row['reward_status'],'success' if st=='success' else 'pending'),button('查看当天',base_params(view,section='runs',day=row['day'],page=1,status='all',record_id=''))])
+                    badge(row['reward_status'],'success' if st=='success' else 'pending'),button('查看当天',base_params(view,section='runs',account_id=row.get('account_id',view.get('account_id','')),day=row['day'],page=1,status='all',record_id=''))])
             headers=['日期','总积分',spec['currency'],'登录','登录奖励','']
             if item['id']=='sehuatang':
                 headers.insert(-1,'签到奖励')
@@ -533,7 +644,7 @@ def page(plugin):
                             and r.get('checkin_status')]
                     confirmed=[r for r in events if r.get('checkin_reward_confirmed')]
                     signed=[r for r in events if r.get('checkin_confirmed')]
-                    label='已确认 +'+str(confirmed[-1]['checkin_reward_amount']) if confirmed else '已签到，金额待核验' if signed else '签到失败' if events else '尚无签到记录'
+                    label='已确认 +'+str(confirmed[-1]['checkin_reward_amount']) if confirmed else '已签到，金额待核验' if signed else '今日未签到' if events and events[-1].get('checkin_status')=='unsigned' else '签到失败' if events else '尚无签到记录'
                     rendered_row.insert(-1,badge(label,'success' if confirmed else 'unconfirmed' if signed else 'failed' if events else 'pending'))
             children += [table(headers,rendered,label='每日积分变化'),pager(view,p,last,total),
                 node('p',text='变化按相邻有效观测日计算；缺测日期不记作 0。余额变化可能包含其他操作，登录 +1 单独以站点奖励记录核验。',style=MUTED)]
@@ -564,7 +675,7 @@ def page(plugin):
                     label='已确认签到金钱 +'+str(selected.get('checkin_reward_amount')) if selected.get('checkin_reward_confirmed') else '站点显示已签到，新增奖励待核验' if selected.get('checkin_confirmed') else '签到失败：'+str(selected.get('checkin_failure_reason') or selected.get('checkin_error_type','未取得完整证据'))
                     details += [node('p',text='签到：'+label,style='font-size:13px;line-height:1.8;'),node('p',text='签到前后金钱：'+str(selected.get('checkin_money_before','—'))+' → '+str(selected.get('checkin_money_after','—'))+'；累计签到 '+str(selected.get('checkin_days','—'))+' 天；验证码：'+', '.join(selected.get('checkin_captcha_types') or []),style=MUTED)]
                 if selected.get('checkin_retry_attempt'):
-                    text=f'本日第 {selected["checkin_retry_attempt"]}/5 次'
+                    text=('手动补签 · ' if selected.get('checkin_manual') else '') + f'自动尝试 {selected["checkin_retry_attempt"]}/5 次'
                     if selected.get('checkin_failure_reason'):text+='；失败原因：'+selected['checkin_failure_reason']
                     text+='；下次尝试：'+(selected.get('checkin_next_retry_at') or '今日停止')
                     details.append(node('p',text=text,style=MUTED+'line-height:1.8;'))

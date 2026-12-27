@@ -14,7 +14,7 @@ from app.sdk.services import NotificationHelper
 from app.log import logger
 from app.runtime.settings import get_runtime_setting
 from app.foundation.crypto import CryptoJsUtils, HashUtils
-from . import accounts, core, ui, checkin, retry, notification, chiphell_browser
+from . import accounts, core, ui, checkin, retry, notification, daily, review
 from fastapi import Body
 
 _LOCKS = {key: threading.Lock() for key in core.SITES}
@@ -23,12 +23,12 @@ _STATE_LOCK = threading.RLock()
 
 
 class CustomSiteLogin(_PluginBase):
-    plugin_name = '自定义网站自动登录'
-    plugin_desc = '集中管理自定义网站登录、每日奖励与分站点日志，支持 CookieCloud 和手动账号 Cookie。'
-    plugin_version = '1.8.6'
-    plugin_author = 'Sunytshine'
-    author_url = 'https://github.com/Sunytshine'
-    plugin_icon = 'mdi-web-check'
+    plugin_name = '站点自动签到'
+    plugin_desc = '色花堂、Chiphell 自动签到与每日奖励核验，支持色花堂新版签到弹窗、MP CookieCloud 与多账号管理、近 30 天日历及晚间查漏汇总。'
+    plugin_version = '2.0.2'
+    plugin_author = 'distress1023'
+    author_url = 'https://github.com/distress1023/MoviePilot-Plugins'
+    plugin_icon = 'https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/customsitelogin.png'
     plugin_config_prefix = 'customsitelogin_'
     plugin_order = 99
     auth_level = 2
@@ -131,9 +131,18 @@ class CustomSiteLogin(_PluginBase):
             transient_site_values = any(
                 item['uid'] or item['cookie'] for item in site_credentials.values())
             if (mac_key or mac_password or manual_id or manual_name or manual_uid
-                    or manual_cookie or transient_site_values or account_edit_fields_present):
+                    or manual_cookie or transient_site_values or account_edit_fields_present
+):
                 # Never retain transient credential fields in public MP plugin config.
                 self.update_config(config)
+            self._evening = bool(config.get('evening_review', True))
+            self._daily_summary = bool(config.get('daily_summary', True))
+            try:
+                self._keep_days = int(config.get('proof_keep_days', 30))
+                if not 0 <= self._keep_days <= 3650:
+                    raise ValueError
+            except (TypeError, ValueError):
+                self._keep_days = 30
             self._enabled = bool(config.get('enabled', False))
             self._notify = bool(config.get('notify', False))
             self._notification_channel_ids = notification.selected_ids(
@@ -305,7 +314,7 @@ class CustomSiteLogin(_PluginBase):
                 core.SITES[site_id]['name'], '找到可用登录态' if candidates else '未找到可用登录态'))
             status = {'attempted': True, 'found': bool(candidates), 'kind': 'remote'}
             if not candidates:
-                status['reason'] = 'chiphell_cloud_missing_auth' if downloaded else 'cloud_download_empty'
+                status['reason'] = ('chiphell_cloud_missing_auth' if site_id == 'chiphell' else 'dian_missing_portal_token') if downloaded else 'cloud_download_empty'
             return candidates, status
         except Exception as exc:
             logger.warning('自定义网站自动登录 [{}]：MP CookieCloud 即时同步未完成 {}'.format(
@@ -462,10 +471,18 @@ class CustomSiteLogin(_PluginBase):
             lock.release()
 
     def _prepare_private_storage(self):
-        """Set permissions for the plugin's private credential storage."""
+        """Set permissions and transparently migrate legacy sources.json if needed."""
         private = self._private_path()
         private.parent.mkdir(parents=True, exist_ok=True)
         private.parent.chmod(0o700)
+        legacy = Path('/config/custom-site-login/sources.json')
+        if not private.exists() and legacy.is_file():
+            try:
+                import shutil
+                shutil.copy2(legacy, private)
+                logger.info('自定义网站自动登录：已将原有私密凭据配置兼容迁移至插件专属目录')
+            except Exception as exc:
+                logger.warning('自定义网站自动登录：兼容迁移原有私密凭据失败：' + type(exc).__name__)
         if private.exists():
             private.chmod(0o600)
 
@@ -490,72 +507,58 @@ class CustomSiteLogin(_PluginBase):
                 temporary.unlink()
 
     def _apply_manual_account(self, account_id, name, uid, cookie, source_mode='mp'):
-        raw_id = str(account_id or '').strip()
-        name = str(name or '').strip()
-        uid = str(uid or '').strip()
-        cookie = str(cookie or '').strip()
+        """Save or update one Sehuatang account supporting both MP CookieCloud and manual Cookie."""
         source_mode = str(source_mode or 'mp').strip().lower()
         if source_mode not in ('mp', 'manual'):
-            source_mode = 'manual' if cookie else 'mp'
+            source_mode = 'mp'
+        uid = str(uid or '').strip()
+        name = str(name or '').strip()
+        cookie = str(cookie or '').strip()
         if not uid.isdigit() or uid == '0':
             raise ValueError('请填写正确的色花堂数字 UID')
+        raw_id = str(account_id or '').strip().lower()
+        if not raw_id:
+            if source_mode == 'mp':
+                raw_id = 'mp'
+            else:
+                slug = re.sub(r'[^a-z0-9_-]+', '', name.lower())
+                raw_id = slug if (slug and accounts.ACCOUNT_ID.fullmatch(slug)) else ('u' + uid)
+        elif not accounts.ACCOUNT_ID.fullmatch(raw_id):
+            slug = re.sub(r'[^a-z0-9_-]+', '', raw_id)
+            raw_id = slug if (slug and accounts.ACCOUNT_ID.fullmatch(slug)) else ('u' + uid)
+        account_id = raw_id
+        name = name or ('MP默认账号' if source_mode == 'mp' else account_id)
         if source_mode == 'manual':
             accounts.parse_manual_cookie(cookie)
+            sources_entry = [{'type': 'manual', 'label': name + ' · 手动 Cookie', 'cookie': cookie}]
+        else:
+            sources_entry = [{'type': 'mp', 'label': name + ' · MP CookieCloud'}]
         try:
             private = self._private_path()
             data = json.loads(private.read_text()) if private.exists() else {}
         except Exception:
             raise ValueError('现有私密配置无法读取，未覆盖原文件') from None
         data.setdefault('mac', {'key': '', 'password': ''})
-        sites = data.setdefault('sites', {})
-        site = sites.setdefault('sehuatang', {'expected_uid': '0'})
-        configured = site.get('accounts')
-        if not isinstance(configured, list):
-            configured = []
-        existing_ids = {
-            str(item.get('id') or '').strip().lower()
-            for item in configured if isinstance(item, dict)
+        site = data.setdefault('sites', {}).setdefault('sehuatang', {})
+        configured = [item for item in (site.get('accounts') or []) if isinstance(item, dict)]
+        replacement = {
+            'id': account_id, 'name': name, 'expected_uid': uid,
+            'enabled': True, 'sources': sources_entry,
         }
-        candidate_id = raw_id.lower()
-        if candidate_id and accounts.ACCOUNT_ID.fullmatch(candidate_id):
-            account_id = candidate_id
-        else:
-            if raw_id and not name:
-                name = raw_id
-            if source_mode == 'mp' and 'mp' not in existing_ids:
-                account_id = 'mp'
-            else:
-                idx = 1
-                while f'acc{idx}' in existing_ids:
-                    idx += 1
-                account_id = f'acc{idx}'
-        display_name = name or ('MP默认账号' if source_mode == 'mp' else account_id)
-        if source_mode == 'mp':
-            source_entry = {'type': 'mp', 'label': display_name + ' · MP CookieCloud'}
-        else:
-            source_entry = {'type': 'manual', 'label': display_name + ' 手动 Cookie', 'cookie': cookie}
-        entry = {
-            'id': account_id, 'name': display_name,
-            'expected_uid': uid, 'enabled': True,
-            'sources': [source_entry],
-        }
-        replaced = False
-        updated = []
-        for current in configured:
-            if isinstance(current, dict) and str(current.get('id') or '').lower() == account_id:
-                updated.append(entry)
-                replaced = True
-            else:
-                updated.append(current)
-        if not replaced:
-            updated.append(entry)
-        site['accounts'] = updated
+        updated = False
+        for idx, item in enumerate(configured):
+            if str(item.get('id') or '').strip().lower() == account_id:
+                configured[idx] = replacement
+                updated = True
+                break
+        if not updated:
+            configured.append(replacement)
+        site['accounts'] = configured
         accounts.load_sehuatang_accounts(data)
         self._write_private(data)
         return account_id, source_mode
-
     def _apply_site_credential(self, site_id, uid, cookie, mode):
-        if site_id not in ('chiphell',):
+        if site_id != 'chiphell':
             raise ValueError('不支持的手动登录站点')
         if mode not in ('mp', 'manual'):
             raise ValueError('登录来源必须为 MP CookieCloud 或手动 Cookie')
@@ -589,7 +592,7 @@ class CustomSiteLogin(_PluginBase):
     def _bind_discovered_uid(self, site_id, uid):
         """Persist an identity proven by the authenticated site response."""
         uid = str(uid or '').strip()
-        if site_id not in ('chiphell',) or not uid.isdigit() or uid == '0':
+        if site_id != 'chiphell' or not uid.isdigit() or uid == '0':
             raise ValueError('site did not return a valid UID')
         current = self._uids.get(site_id)
         if current:
@@ -607,7 +610,7 @@ class CustomSiteLogin(_PluginBase):
         return True
 
     def _update_manual_account(self, account_id, name='', uid='', cookie='', source_mode=''):
-        """Update one saved Sehuatang account (MP CookieCloud or manual Cookie)."""
+        """Update one saved Sehuatang account (supports both MP CookieCloud and manual Cookie)."""
         account_id = str(account_id or '').strip().lower()
         if not accounts.ACCOUNT_ID.fullmatch(account_id):
             raise ValueError('账号标识格式错误')
@@ -619,32 +622,28 @@ class CustomSiteLogin(_PluginBase):
         current = next((item for item in catalog if item['id'] == account_id), None)
         if current is None:
             raise ValueError('要编辑的色花堂账号不存在')
-        if current.get('legacy') or len(current.get('sources') or []) != 1:
-            raise ValueError('该账号类型不支持直接编辑，请重新添加')
+        if current.get('legacy') or not current.get('sources'):
+            raise ValueError('该账号为旧版遗留配置，请重新添加')
         cur_src = current['sources'][0]
-        cur_type = cur_src.get('type')
-        if cur_type not in ('manual', 'mp'):
-            raise ValueError('该账号类型不支持直接编辑，请重新添加')
-        new_name = str(name or '').strip() or current['name']
-        new_uid = str(uid or '').strip() or current['expected_uid']
-        raw_cookie = str(cookie or '').strip()
+        cur_type = cur_src.get('type', 'manual')
         target_mode = str(source_mode or '').strip().lower() or cur_type
         if target_mode not in ('mp', 'manual'):
             target_mode = cur_type
+        new_name = str(name or '').strip() or current['name']
+        new_uid = str(uid or '').strip() or current['expected_uid']
         if not new_uid.isdigit() or new_uid == '0':
             raise ValueError('请填写正确的色花堂数字 UID')
         if target_mode == 'mp':
-            source_entry = {'type': 'mp', 'label': new_name + ' · MP CookieCloud'}
+            new_sources = [{'type': 'mp', 'label': new_name + ' · MP CookieCloud'}]
         else:
-            new_cookie = raw_cookie or cur_src.get('cookie', '')
+            new_cookie = str(cookie or '').strip() or str(cur_src.get('cookie') or '')
             if not new_cookie:
                 raise ValueError('切换为手动 Cookie 模式时必须填写完整 Cookie')
             accounts.parse_manual_cookie(new_cookie)
-            source_entry = {'type': 'manual', 'label': new_name + ' 手动 Cookie', 'cookie': new_cookie}
+            new_sources = [{'type': 'manual', 'label': new_name + ' · 手动 Cookie', 'cookie': new_cookie}]
         replacement = {
             'id': account_id, 'name': new_name, 'expected_uid': new_uid,
-            'enabled': current['enabled'],
-            'sources': [source_entry],
+            'enabled': current['enabled'], 'sources': new_sources,
         }
         site = data['sites']['sehuatang']
         configured = site.get('accounts') or []
@@ -655,7 +654,6 @@ class CustomSiteLogin(_PluginBase):
         ]
         accounts.load_sehuatang_accounts(data)
         self._write_private(data)
-
     def _delete_manual_account(self, account_id):
         """Remove one manual account and its Cookie; retain audit history."""
         account_id = str(account_id or '').strip().lower()
@@ -737,8 +735,8 @@ class CustomSiteLogin(_PluginBase):
         if not account['enabled']:
             raise ValueError('Sehuatang account disabled')
         if account.get('legacy') or any(
-                source.get('type') not in ('manual', 'mp') for source in account['sources']):
-            raise ValueError('Sehuatang accounts require MP CookieCloud or manual Cookie')
+                source.get('type') != 'manual' for source in account['sources']):
+            raise ValueError('Sehuatang accounts require manual Cookie')
         specs = accounts.resolve_sources(
             account,
             mp_key=get_runtime_setting('COOKIECLOUD_KEY') or '',
@@ -789,143 +787,128 @@ class CustomSiteLogin(_PluginBase):
         """Verify one configured account without CAPTCHA or check-in submission."""
         return self._run_sehuatang_account(account_id, submit_checkin=False)
 
-    def _run_sehuatang_account(self, account_id: str, submit_checkin=False,
-                                notify=True):
+    def _run_sehuatang_account(self, account_id: str, submit_checkin=False, notify=True,
+                               *, manual=False, verify_only=False):
+        """One lock per identity, including login failures and read-only recovery."""
         account_id = str(account_id or '').strip().lower()
         if not accounts.ACCOUNT_ID.fullmatch(account_id):
             return {'success': False, 'message': '账号标识格式错误'}
-        with _STATE_LOCK:
-            generation = self._generation
+        if not self.get_state() or 'sehuatang' not in self._sites:
+            return {'success': False, 'message': '站点未启用'}
+        generation = self._generation
+        cancelled = lambda: self._generation != generation
         lock = self._account_lock(account_id)
         if not lock.acquire(blocking=False):
-            return {'success': False, 'message': '该账号已有登录核验正在执行'}
-        now = self._now()
+            return {'success': False, 'message': '该账号已有任务正在执行'}
         try:
+            now = self._now()
+            today = now.date().isoformat()
             account, specs = self._find_sehuatang_account(account_id)
-            cloud_specs = [spec for spec in specs if not spec.get('manual_cookie')]
-            manual_specs = [spec for spec in specs if spec.get('manual_cookie')]
-            candidates, errors = core.load_candidates(
-                cloud_specs, Path(get_runtime_setting('COOKIE_PATH')), self._decrypt,
-                now, core.SITES['sehuatang']['domains'])
-            for spec in manual_specs:
-                try:
-                    candidates.append(accounts.manual_candidate(spec, now))
-                except Exception as exc:
-                    errors.append({'source': spec['label'], 'reason': type(exc).__name__})
-            candidates.sort(key=lambda row: core.stamp(row['updated_at']), reverse=True)
-            proxy = get_runtime_setting('PROXY_HOST') if self._proxies.get('sehuatang', True) else None
-            if self._proxies.get('sehuatang', True) and not proxy:
-                raise ValueError('configured proxy missing')
-            cancelled = lambda: self._generation != generation
-            result = core.run_check(
-                'sehuatang', candidates, account['expected_uid'], now,
-                self.get_data(self._account_state_key(account_id, 'balance')),
-                should_stop=cancelled, clock=self._now,
-                proxies={'http': proxy, 'https': proxy} if proxy else None)
-            if submit_checkin and result.get('logged_in') and not cancelled():
-                existing = self.get_data(self._account_state_key(account_id, 'checkin_success'))
-                if checkin.done_today(existing, self._now(), account['expected_uid']):
-                    result.update({key: value for key, value in existing.items()
-                                   if key.startswith('checkin_')})
-                    result['checkin_confirmed'] = True
+            uid = account['expected_uid']
+            key = self._account_state_key(account_id, 'retry')
+            state = retry.state_for(self.get_data(key), now, uid)
+            existing = self.get_data(self._account_state_key(account_id, 'checkin_success'))
+            submit = submit_checkin and self._checkin_enabled and not verify_only
+            gate = retry.gate(state, now, uid)
+            if submit and checkin.done_today(existing, now, uid):
+                return {'success': True, 'data': dict(existing, skipped=True, reason='already_done')}
+            if submit and (state.get('failure_kind') == 'quota' or gate == 'running'
+                           or (not manual and gate not in ('ready', 'stale'))):
+                return {'success': True, 'data': dict(skipped=True, reason=gate,
+                                                     next_retry_at=state.get('next_retry_at'))}
+            # An interrupted or uncertain submission must first be reconciled
+            # without sending another write. Keep the previous attempt charged.
+            recovery = submit and (gate == 'stale' or state.get('failure_kind') == 'verify')
+            budget = None
+            permit = None
+            if submit and not recovery:
+                if manual:
+                    permit = dict(day=today, uid=uid, number=1, manual=True,
+                                  id='manual-' + os.urandom(12).hex())
                 else:
-                    retry_key = self._account_state_key(account_id, 'retry')
-                    state = self.get_data(retry_key) or {}
-                    decision = retry.gate(state, self._now(), account['expected_uid'])
-                    if decision == 'ready':
-                        budget = retry.reserve(state, self._now(), account['expected_uid'])
-                        self.save_data(retry_key, budget)
-                        try:
-                            chosen = next(c for c in candidates
-                                          if c['label'] == result.get('source_label'))
-                            addition = checkin.run_worker(
-                                chosen, account['expected_uid'], proxy,
-                                should_stop=cancelled, read_only=False,
-                                retry_permit=retry.permit(budget))
-                            if (addition.get('day') != result.get('day')
-                                    or addition.get('uid') != account['expected_uid']):
-                                addition = {
-                                    'checkin_confirmed': False,
-                                    'checkin_reward_confirmed': False,
-                                    'checkin_status': 'failed',
-                                    'checkin_error_type': 'AccountOrDayMismatch',
-                                }
-                        except Exception as exc:
-                            addition = {
-                                'checkin_confirmed': False,
-                                'checkin_reward_confirmed': False,
-                                'checkin_status': 'failed',
-                                'checkin_error_type': type(exc).__name__,
-                            }
-                        result.update({key: value for key, value in addition.items()
-                                       if key.startswith('checkin_')})
-                        if isinstance(addition.get('checkin_money_after'), int):
-                            result['money'] = addition['checkin_money_after']
-                        succeeded = bool(result.get('checkin_confirmed'))
-                        state = retry.finish(
-                            budget, self._now(), succeeded,
-                            '' if succeeded else retry.failure_reason(result),
-                            stop_for_day=bool(result.get('checkin_stop_for_day')))
-                        self.save_data(retry_key, state)
-                        result.update(
-                            checkin_retry_attempt=state['attempts'],
-                            checkin_retry_limit=5,
-                            checkin_next_retry_at=state['next_retry_at'],
-                            checkin_retry_status=state['status'])
-                    else:
-                        result.update(
-                            checkin_confirmed=False,
-                            checkin_status='skipped_retry_' + decision,
-                            checkin_retry_status=decision,
-                            checkin_next_retry_at=state.get('next_retry_at'))
-            if cancelled() or result.get('status') == 'cancelled':
-                return {'success': False, 'message': '设置已变更，本次核验已停止'}
-            result.update(
-                site_id='sehuatang', account_id=account_id,
-                account_name=account['name'], source_errors=errors,
-                checkin_requested=bool(submit_checkin))
+                    budget = retry.reserve(state, now, uid)
+                    self.save_data(key, budget)
+                    permit = retry.permit(budget)
+            try:
+                candidates, errors = self._load_site_candidates('sehuatang', specs, now)
+                proxy = get_runtime_setting('PROXY_HOST') if self._proxies.get('sehuatang', True) else None
+                if self._proxies.get('sehuatang', True) and not proxy:
+                    raise ValueError('configured proxy missing')
+                result = core.run_check(
+                    'sehuatang', candidates, uid, now,
+                    self.get_data(self._account_state_key(account_id, 'balance')),
+                    should_stop=cancelled, clock=self._now,
+                    proxies={'http': proxy, 'https': proxy} if proxy else None)
+                result['source_errors'] = errors
+                if not candidates:
+                    result['error_type'] = 'MissingCredential'
+                if (submit or verify_only) and result.get('logged_in') and not cancelled():
+                    selected = next(c for c in candidates if c['label'] == result.get('source_label'))
+                    try:
+                        addition = checkin.run_worker(selected, uid, proxy, should_stop=cancelled,
+                                                      read_only=verify_only or recovery, retry_permit=permit)
+                    except Exception as exc:
+                        addition = dict(day=today, uid=uid, checkin_status='failed',
+                                        checkin_error_type=type(exc).__name__)
+                    if addition.get('uid') != uid or addition.get('day') != today:
+                        addition = dict(checkin_status='failed', checkin_error_type='AccountOrDayMismatch')
+                    result.update({k: v for k, v in addition.items() if k.startswith('checkin_')})
+                    if type(addition.get('checkin_money_after')) is int:
+                        result['money'] = addition['checkin_money_after']
+            except Exception as exc:
+                result = dict(day=today, logged_in=False, reward_confirmed=False,
+                              status='failed', error_type=type(exc).__name__)
+            end = self._now()
+            if cancelled() or end.date() != now.date() or result.get('day') != today:
+                return {'success': False, 'message': '配置或日期已变更，本次已停止'}
+            result.update(site_id='sehuatang', account_id=account_id, account_name=account['name'],
+                          checked_at=end.isoformat(), checkin_requested=bool(submit or verify_only),
+                          checkin_read_only=bool(verify_only or recovery))
+            if submit or verify_only:
+                result.setdefault('checkin_confirmed', False)
+                result['checkin_manual'] = bool(manual)
+                if not result['checkin_confirmed']:
+                    result.setdefault('checkin_status', 'failed')
+                    result['checkin_failure_reason'] = retry.failure_reason(result)
+                if submit:
+                    if recovery:
+                        budget = state
+                        if result.get('checkin_site_state') == 'unsigned':
+                            result['checkin_failure_reason'] = '中断后已复核，今日未签到，等待下一轮'
+                    if budget:
+                        state = daily.next_attempt(budget, end, result)
+                    elif manual:
+                        # Manual checks do not spend or replenish automatic attempts.
+                        if result['checkin_confirmed']:
+                            state.update(status='done', next_retry_at=None, last_error='', failure_kind='')
+                        elif daily.failure_kind(result) in daily.PAUSES:
+                            state.update(status='blocked', next_retry_at=None,
+                                         failure_kind=daily.failure_kind(result),
+                                         last_error=result['checkin_failure_reason'])
+                        elif not state['attempts']:
+                            state.update(status='waiting', next_retry_at=(end + timedelta(hours=1)).strftime('%Y-%m-%d %H:%M:%S'))
+                    self.save_data(key, state)
+                    result.update(checkin_retry_attempt=state['attempts'], checkin_retry_limit=retry.MAX_ATTEMPTS,
+                                  checkin_next_retry_at=state.get('next_retry_at'), checkin_retry_status=state['status'])
             with _STATE_LOCK:
-                self._record_sehuatang_account(account_id, result, self._now())
-            if submit_checkin and notify:
-                self._notify_sehuatang_account(account, result)
-            logger.info('自定义网站自动登录 [色花堂/' + account['name'] + ']：' + self._result_text(result))
-            if submit_checkin:
-                if result.get('checkin_confirmed'):
-                    logger.info('自定义网站自动登录 [色花堂/' + account['name'] +
-                                ']：验证码签到成功' +
-                                (('，金钱 +' + str(result.get('checkin_reward_amount')))
-                                 if result.get('checkin_reward_confirmed') else '，奖励待核验'))
-                elif str(result.get('checkin_status') or '').startswith('skipped_retry_'):
-                    logger.info('自定义网站自动登录 [色花堂/' + account['name'] +
-                                ']：本次未提交验证码签到，重试状态=' +
-                                str(result.get('checkin_retry_status') or '未知'))
-                else:
-                    logger.info('自定义网站自动登录 [色花堂/' + account['name'] +
-                                ']：验证码签到未成功，原因=' +
-                                str(result.get('checkin_failure_reason') or
-                                    result.get('checkin_error_type') or '未取得完整证据'))
-            success = bool(result.get('logged_in')) and (
-                not submit_checkin or bool(result.get('checkin_confirmed')))
-            return {'success': success, 'data': core.normalise(result)}
+                if cancelled():
+                    return {'success': False, 'message': '设置已变更'}
+                self._record_sehuatang_account(account_id, result, end)
+            if submit and notify:
+                self._notify_sehuatang_batch([account], {account_id: {'data': result}})
+            logger.info('色花堂 [' + account['name'] + '] ' + daily.health('sehuatang', result))
+            ok = result.get('checkin_confirmed') if submit else result.get('logged_in')
+            return {'success': bool(ok), 'data': core.normalise(result)}
         except Exception as exc:
-            failed = {
-                'site_id': 'sehuatang', 'account_id': account_id,
-                'day': now.date().isoformat(), 'checked_at': now.isoformat(),
-                'logged_in': False, 'reward_confirmed': False,
-                'status': 'failed', 'error_type': type(exc).__name__,
-                'checkin_requested': bool(submit_checkin),
-            }
-            with _STATE_LOCK:
-                self._record_sehuatang_account(account_id, failed, now)
-            logger.warning('自定义网站自动登录 [色花堂/' + account_id + ']：账号核验未完成 ' + type(exc).__name__)
-            return {'success': False, 'message': '账号核验未完成：' + type(exc).__name__}
+            logger.warning('色花堂核验未完成：' + type(exc).__name__)
+            return {'success': False, 'message': '账号不可用，请检查配置'}
         finally:
             lock.release()
 
     def _run_saved_credential(self, kind, target):
         if kind == 'sehuatang_account':
             return self._run_sehuatang_account(
-                target, submit_checkin=bool(self._checkin_enabled))
+                target, submit_checkin=bool(self._checkin_enabled), manual=True)
         if kind == 'site':
             return self.run_site(target)
         return {'success': False, 'message': '未知的保存后任务'}
@@ -946,9 +929,13 @@ class CustomSiteLogin(_PluginBase):
             'history': history,
         }}
 
-    def run_site(self, site_id: str, verify_only=False):
+    def run_site(self, site_id: str, verify_only=False, notify=True):
         if site_id not in core.SITES:
             return {'success': False, 'message': '未知站点'}
+        if site_id == 'sehuatang' and verify_only:
+            return self.verify_sehuatang()
+        if site_id == 'sehuatang':
+            return self.run_sehuatang_accounts(notify_batch=notify)
         with _STATE_LOCK:
             if not self._enabled or site_id not in self._sites:
                 return {'success': False, 'message': '插件或站点未启用'}
@@ -963,16 +950,14 @@ class CustomSiteLogin(_PluginBase):
         budget = None
         try:
             success = self.get_data(site_id + '_success_v1')
-            pending_checkin = verify_only or site_id == 'sehuatang' and self._checkin_enabled and not checkin.done_today(self.get_data('sehuatang_checkin_success_v1'), self._now(), self._uids.get(site_id))
-            if core.done_today(success, self._now(), self._uids.get(site_id)) and not pending_checkin:
+            if core.done_today(success, self._now(), self._uids.get(site_id)) and not verify_only:
                 with _STATE_LOCK:
                     if cancelled():
                         return {'success': False, 'message': '设置已变更，本次检查已停止'}
-                    self._notify_login(site_id, success)
-                    if site_id == 'sehuatang' and (self._checkin_enabled or verify_only):
-                        self._notify_checkin(self.get_data('sehuatang_checkin_success_v1') or {})
+                    if notify:
+                        self._notify_login(site_id, success)
                 return {'success': True, 'data': {'site_id': site_id, 'skipped': True, 'message': '今日登录奖励已确认，跳过重复检查'}}
-            if site_id == 'chiphell' or site_id == 'sehuatang' and self._checkin_enabled and not verify_only:
+            if not verify_only:
                 now = self._now()
                 state = self.get_data(site_id + '_retry_v1') or {}
                 if site_id=='chiphell':
@@ -999,8 +984,7 @@ class CustomSiteLogin(_PluginBase):
             def run(rows):
                 return core.run_check(site_id, rows, uid, self._now(), self.get_data(site_id + '_balance_v1'),
                                       should_stop=cancelled, clock=self._now,
-                                      proxies={'http': proxy, 'https': proxy} if proxy else None,
-                                      browser_fetch=chiphell_browser.run_worker if site_id == 'chiphell' else None)
+                                      proxies={'http': proxy, 'https': proxy} if proxy else None)
 
             if site_id == 'chiphell' and self._source_modes.get(site_id) == 'mp':
                 result, refresh_status, verified_candidate = self._check_chiphell_cookiecloud(
@@ -1008,27 +992,6 @@ class CustomSiteLogin(_PluginBase):
             else:
                 result = run(candidates)
                 result.pop('_candidate_index', None)
-            if site_id == 'sehuatang' and (self._checkin_enabled or verify_only) and result.get('logged_in') and not cancelled():
-                try:
-                    chosen = next(c for c in candidates if c['label'] == result.get('source_label'))
-                    addition = checkin.run_worker(chosen, uid, proxy, should_stop=cancelled, read_only=verify_only, retry_permit=retry.permit(budget) if budget else None)
-                    # Browser failures never discard the independently verified login.
-                    if addition.get('day') != result.get('day') or addition.get('uid') != uid or result.get('day') != self._now().date().isoformat():
-                        addition = {'checkin_confirmed':False, 'checkin_reward_confirmed':False, 'checkin_status':'failed', 'checkin_error_type':'AccountOrDayMismatch'}
-                    result.update({k:v for k,v in addition.items() if k.startswith('checkin_')})
-                    if isinstance(addition.get('checkin_money_after'), int):
-                        result['money'] = addition['checkin_money_after']
-                        old = self.get_data(site_id + '_balance_v1') or {}
-                        if isinstance(old.get('money'), int) and not isinstance(old.get('money'), bool) and old.get('uid') in (None, uid):
-                            result['money_change'] = result['balance_change'] = result['money'] - old['money']
-                    if result.get('day') == self._now().date().isoformat():
-                        result['checked_at'] = self._now().isoformat()
-                except InterruptedError:
-                    return {'success': False, 'message': '设置已变更，本次检查已停止'}
-                except Exception as exc:
-                    result.update(checkin_confirmed=False, checkin_reward_confirmed=False, checkin_status='failed', checkin_error_type=type(exc).__name__)
-            if site_id == 'sehuatang' and (self._checkin_enabled or verify_only) and not result.get('logged_in'):
-                result.update(checkin_confirmed=False, checkin_reward_confirmed=False, checkin_status='skipped_login_unverified', checkin_error_stage='login')
             with _STATE_LOCK:
                 if cancelled() or result.get('status') == 'cancelled':
                     return {'success': False, 'message': '设置已变更，本次检查已停止'}
@@ -1039,18 +1002,14 @@ class CustomSiteLogin(_PluginBase):
                 result.update(site_id=site_id, source_errors=errors,
                               cookiecloud_refresh=refresh_status)
                 if budget is not None:
-                    (self._finish_chiphell_attempt if site_id == 'chiphell' else self._finish_checkin_attempt)(budget, result)
+                    self._finish_chiphell_attempt(budget, result, notify=notify)
                     budget = None
                 result = core.normalise(result)
                 self._record(site_id, result, self._now())
-                self._notify_login(site_id, result)
-                if site_id == 'sehuatang' and (self._checkin_enabled or verify_only):
-                    self._notify_checkin(result)
-            if result.get('checkin_status'):
-                logger.info('自定义网站自动签到 [色花堂]：' + json.dumps({k:v for k,v in result.items() if k.startswith('checkin_')}, ensure_ascii=False))
+                if notify:
+                    self._notify_login(site_id, result)
             logger.info(f'自定义网站自动登录 [{site["name"]}]：{self._result_text(result)}；检查时间={result["checked_at"]}；来源={result.get("source_label", "无有效来源")}；{site["currency"]}={result.get(site["balance_field"], "未知")}；奖励时间={result.get("reward_time") or "未确认"}')
-            success = (bool(result.get('reward_confirmed')) if site_id == 'chiphell' else
-                       bool(result.get('logged_in')) and (not (site_id == 'sehuatang' and (self._checkin_enabled or verify_only)) or bool(result.get('checkin_confirmed'))))
+            success = bool(result.get('reward_confirmed'))
             return {'success': success, 'data': result}
         except Exception as exc:
             with _STATE_LOCK:
@@ -1060,7 +1019,7 @@ class CustomSiteLogin(_PluginBase):
                 result = {'site_id': site_id, 'day': now.date().isoformat(), 'checked_at': core.display_time(now.isoformat()),
                           'logged_in': False, 'reward_confirmed': False, 'status': 'failed', 'error_type': type(exc).__name__}
                 if budget is not None:
-                    (self._finish_chiphell_attempt if site_id == 'chiphell' else self._finish_checkin_attempt)(budget, result)
+                    self._finish_chiphell_attempt(budget, result, notify=notify)
                 self._record(site_id, result, now)
             logger.warning(f'自定义网站自动登录 [{site["name"]}]：检查未完成 {type(exc).__name__}')
             return {'success': False, 'message': '检查未完成：' + type(exc).__name__}
@@ -1070,63 +1029,70 @@ class CustomSiteLogin(_PluginBase):
 
 
 
-    def _finish_chiphell_attempt(self,budget,result):
-        state=retry.finish_chiphell(budget,self._now(),result)
-        self.save_data('chiphell_retry_v1',state)
-        result.update(login_retry_attempt=state['attempts'],login_retry_limit=5,login_next_retry_at=state['next_retry_at'],login_retry_status=state['status'],login_retry_reason=state['last_reason'])
-        if state.get('last_error'):result['login_failure_reason']=state['last_error']
-        if state.get('reward_window_estimate'):result.update(login_reward_window_estimate=state['reward_window_estimate'],login_reward_window_basis=state['reward_window_basis'])
-        logger.info(f'Chiphell 第 {state["attempts"]}/5 次：'+state['last_reason']+'；下次：'+(state['next_retry_at'] or '今日停止'))
+
+
+
+
+
+
+
+    def _finish_chiphell_attempt(self, budget, result, notify=True):
+        state = retry.finish_chiphell(budget, self._now(), result)
+        self.save_data('chiphell_retry_v1', state)
+        result.update(login_retry_attempt=state['attempts'], login_retry_limit=5, login_next_retry_at=state['next_retry_at'], login_retry_status=state['status'], login_retry_reason=state['last_reason'])
+        if state.get('last_error'):
+            result['login_failure_reason'] = state['last_error']
+        if state.get('reward_window_estimate'):
+            result.update(login_reward_window_estimate=state['reward_window_estimate'], login_reward_window_basis=state['reward_window_basis'])
+        logger.info(f'Chiphell 第 {state["attempts"]}/5 次：' + state['last_reason'] + '；下次：' + (state['next_retry_at'] or '今日停止'))
 
     def _chiphell_reward_records(self):
-        return [self.get_data('chiphell_'+kind+'_v1') for kind in ('success','balance','last')]
+        return [self.get_data('chiphell_' + kind + '_v1') for kind in ('success', 'balance', 'last')]
 
     def retry_chiphell(self):
-        if not (self.get_state() and 'chiphell' in self._sites):return {'success':True,'data':{'skipped':True,'reason':'disabled'}}
-        now=self._now();state=self.get_data('chiphell_retry_v1') or {};uid=self._uids.get('chiphell')
-        if self._source_modes.get('chiphell') == 'manual' and not uid:
-            return {'success': True, 'data': {'skipped': True, 'reason': 'uid_required'}}
-        if core.done_today(self.get_data('chiphell_success_v1'),now,uid):return {'success':True,'data':{'skipped':True,'reason':'already_done'}}
-        if state.get('day')!=now.date().isoformat() or state.get('uid')!=uid:
-            return {'success':True,'data':{'skipped':True,'reason':'no_pending_retry'}}
-        response=self.run_site('chiphell')
-        data=response.get('data') or {}
-        if data.get('retry_state'):data['reason']=data['retry_state']
+        if not (self.get_state() and 'chiphell' in self._sites):
+            return {'success': True, 'data': {'skipped': True, 'reason': 'disabled'}}
+        if self._source_modes.get('chiphell') == 'manual' and not self._uids.get('chiphell'):
+            return {'success': True, 'data': {'skipped': True, 'reason': 'missing_uid'}}
+        now = self._now()
+        state = self.get_data('chiphell_retry_v1') or {}
+        uid = self._uids.get('chiphell')
+        if core.done_today(self.get_data('chiphell_success_v1'), now, uid):
+            return {'success': True, 'data': {'skipped': True, 'reason': 'already_done'}}
+        if state.get('day') != now.date().isoformat() or state.get('uid') != uid:
+            records = self._chiphell_reward_records()
+            if not any(isinstance(row, dict) and row.get('uid') == uid and row.get('logged_in') for row in records):
+                return {'success': True, 'data': {'skipped': True, 'reason': 'no_pending_retry'}}
+        response = self.run_site('chiphell')
+        data = response.get('data') or {}
+        if data.get('retry_state'):
+            data['reason'] = data['retry_state']
         return response
 
-    def _notify_chiphell_reward(self,result):
-        now=self._now();uid=self._uids.get('chiphell');old=self.get_data('chiphell_reward_notified_v1') or {}
-        if not (self._enabled and self._notify and core.done_today(result,now,uid)):return
-        if old.get('day')==now.date().isoformat() and old.get('uid')==uid:return
-        body='\n'.join(['登录奖励：已确认 邪恶指数 +1','核验时间：'+core.display_time(now.isoformat()),'站内奖励时间：'+(core.display_time(result.get('reward_time')) or '未知'),'邪恶指数：'+str(result.get('evil','未知')),'总积分：'+str(result.get('total','未知')),'今日奖励已确认，停止当天检查。'])
+    def _notify_chiphell_reward(self, result):
+        now = self._now()
+        uid = self._uids.get('chiphell')
+        old = self.get_data('chiphell_reward_notified_v1') or {}
+        if not (self._enabled and self._notify and core.done_today(result, now, uid)):
+            return
+        if old.get('day') == now.date().isoformat() and old.get('uid') == uid:
+            return
+        title, body = notification.format_chiphell_summary(now.date().isoformat(), uid, result, core.display_time(now.isoformat()))
         try:
-            if self._send_checkin_chat('【自定义网站奖励到账】Chiphell',body):self.save_data('chiphell_reward_notified_v1',{'day':now.date().isoformat(),'uid':uid,'status':'submitted','at':core.display_time(now.isoformat())})
-        except Exception as exc:logger.warning('Chiphell 奖励通知未确认接收：'+type(exc).__name__)
-
-    def _finish_checkin_attempt(self, budget, result):
-        success = bool(result.get('checkin_confirmed'))
-        reason = '' if success else retry.failure_reason(result)
-        state = retry.finish(budget, self._now(), success, reason, stop_for_day=bool(result.get('checkin_stop_for_day')))
-        self.save_data('sehuatang_retry_v1', state)
-        result.update(checkin_retry_attempt=state['attempts'], checkin_retry_limit=5,
-                      checkin_next_retry_at=state['next_retry_at'], checkin_retry_status=state['status'])
-        if not success:result['checkin_failure_reason']=reason
-        logger.info(f'色花堂签到第 {state["attempts"]}/5 次：'+('成功，停止当天重试' if success else reason)+'；下次：'+(state['next_retry_at'] or '今日停止'))
-        if not success and self._notify:
-            body='\n'.join(['检查时间：'+core.display_time(self._now().isoformat()), f'本日尝试：{state["attempts"]}/5', '失败原因：'+reason, '下次尝试：'+(state['next_retry_at'] or '今日停止，次日再检查')])
-            try:
-                if self._send_checkin_chat('【自定义网站签到待重试】色花堂',body):
-                    self.save_data('sehuatang_retry_notice_v1',{'attempt_id':state.get('attempt_id'),'status':'submitted','at':core.display_time(self._now().isoformat())})
-            except Exception as exc:logger.warning('色花堂失败通知未确认接收：'+type(exc).__name__)
+            if self._send_checkin_chat(title, body):
+                self.save_data('chiphell_reward_notified_v1', {'day': now.date().isoformat(), 'uid': uid, 'status': 'submitted', 'at': core.display_time(now.isoformat())})
+        except Exception as exc:
+            logger.warning('Chiphell 奖励通知未确认接收：' + type(exc).__name__)
 
     def retry_sehuatang(self):
         if not (self.get_state() and self._checkin_enabled and 'sehuatang' in self._sites):
-            return {'success':True, 'data':{'skipped':True,'reason':'disabled'}}
+            return {'success': True, 'data': {'skipped': True, 'reason': 'disabled'}}
         manual = [account for account in self._sehuatang_accounts
                   if account.get('enabled') and not account.get('legacy')]
         if manual:
             now = self._now()
             results = {}
+            ran_any = False
             for account in manual:
                 retry_key = self._account_state_key(account['id'], 'retry')
                 state = self.get_data(retry_key) or {}
@@ -1147,36 +1113,43 @@ class CustomSiteLogin(_PluginBase):
                         'skipped': True, 'reason': decision,
                         'next_retry_at': state.get('next_retry_at')}}
                     continue
+                ran_any = True
                 results[account['id']] = self._run_sehuatang_account(
                     account['id'], submit_checkin=True, notify=False)
-            self._notify_sehuatang_batch(manual, results)
+            if ran_any:
+                self._notify_sehuatang_batch(manual, results)
             return {'success': all(row.get('success') for row in results.values()),
                     'data': results}
-        now=self._now();state=self.get_data('sehuatang_retry_v1') or {}
-        if state.get('day')!=now.date().isoformat() or state.get('uid')!=self._uids.get('sehuatang'):
-            return {'success':True,'data':{'skipped':True,'reason':'no_pending_retry'}}
-        if checkin.done_today(self.get_data('sehuatang_checkin_success_v1'),now,self._uids.get('sehuatang')):
-            return {'success':True,'data':{'skipped':True,'reason':'already_done'}}
-        decision=retry.gate(state,now,self._uids.get('sehuatang'))
-        if decision not in ('ready','stale'):
-            return {'success':True,'data':{'skipped':True,'reason':decision,'next_retry_at':state.get('next_retry_at')}}
-        return self.run_site('sehuatang')
+        return {'success': True, 'data': {'skipped': True, 'reason': 'no_accounts'}}
 
-    def run_sehuatang_accounts(self):
-        """Run every enabled manual account while keeping account state isolated."""
+    def run_sehuatang_accounts(self, notify_batch=True):
+        """Run every enabled manual account with random stagger while keeping state isolated."""
         if not (self.get_state() and 'sehuatang' in self._sites):
             return {'success': True, 'data': {'skipped': True, 'reason': 'disabled'}}
         configured = [account for account in self._sehuatang_accounts
                       if account.get('enabled') and not account.get('legacy')]
         if not configured:
-            return self.run_site('sehuatang')
-        results = {
-            account['id']: self._run_sehuatang_account(
+            return {'success': True, 'data': {'skipped': True, 'reason': 'no_accounts'}}
+        if self._checkin_enabled:
+            configured = [a for a in configured if not checkin.done_today(
+                self.get_data(self._account_state_key(a['id'], 'checkin_success')),
+                self._now(), a['expected_uid'])]
+        import random, time
+        generation = self._generation
+        results = {}
+        for idx, account in enumerate(configured):
+            if idx > 0:
+                sleep_s = random.randint(300, 600)
+                logger.info("色花堂多账号错峰签到：等待 {} 秒后执行账号 {}...".format(
+                    sleep_s, account.get("name") or account.get("id")))
+                for _ in range(sleep_s):
+                    if self._generation != generation:
+                        return {'success': False, 'message': '设置已变更，停止错峰任务'}
+                    time.sleep(1)
+            results[account['id']] = self._run_sehuatang_account(
                 account['id'], submit_checkin=bool(self._checkin_enabled),
                 notify=False)
-            for account in configured
-        }
-        if self._checkin_enabled:
+        if notify_batch:
             self._notify_sehuatang_batch(configured, results)
         return {'success': all(row.get('success') for row in results.values()),
                 'data': results}
@@ -1193,13 +1166,17 @@ class CustomSiteLogin(_PluginBase):
 
 
     def verify_sehuatang(self):
-        return self.run_site('sehuatang', verify_only=True)
+        results = {a['id']: self._run_sehuatang_account(a['id'], verify_only=True, notify=False)
+                   for a in self._sehuatang_accounts if a.get('enabled') and not a.get('legacy')}
+        return {'success': all(r['success'] for r in results.values()), 'data': results}
 
     def run_all(self):
         results = {
-            key: self.run_sehuatang_accounts() if key == 'sehuatang' else self.run_site(key)
+            key: (self.run_sehuatang_accounts(notify_batch=False)
+                  if key == 'sehuatang' else self.run_site(key, notify=False))
             for key in self._sites
         }
+        self._notify_all_summary(results)
         return {'success': self._enabled and all(x['success'] for x in results.values()), 'data': results}
 
     def _record(self, site_id, result, now):
@@ -1229,14 +1206,8 @@ class CustomSiteLogin(_PluginBase):
             return False
         selected = list(getattr(self, '_notification_channel_ids', []))
         if not selected:
-            if event_key:
-                from app.schemas.message import Message
-                self.chain.post_message_strict(
-                    Message(mtype=NotificationType.SiteMessage, title=title, text=body),
-                    event_key=event_key)
-            else:
-                self.post_message(
-                    mtype=NotificationType.SiteMessage, title=title, text=body)
+            self.post_message(
+                mtype=NotificationType.SiteMessage, title=title, text=body)
             return True
         targets, _ = self._selected_notification_targets()
         if not targets:
@@ -1244,159 +1215,163 @@ class CustomSiteLogin(_PluginBase):
             return False
         for target in targets:
             channel = getattr(NotificationChannel, target['enum_name'])
-            if event_key:
-                from app.schemas.message import Message
-                self.chain.post_message_strict(
-                    Message(channel=channel, source=target['name'],
-                            mtype=NotificationType.SiteMessage, title=title, text=body),
-                    event_key=event_key + ':' + target['id'])
-            else:
-                self.post_message(
-                    channel=channel, source=target['name'],
-                    mtype=NotificationType.SiteMessage, title=title, text=body)
+            self.post_message(
+                channel=channel, source=target['name'],
+                mtype=NotificationType.SiteMessage, title=title, text=body, userid='@all')
         return True
 
-    def _notify_sehuatang_account(self, account, result):
-        """Queue one verified check-in notice per manual account and Beijing day."""
-        uid = str(account.get('expected_uid') or '')
-        if not (self._enabled and self._notify and result.get('checkin_confirmed')
-                and result.get('uid') == uid
-                and result.get('day') == self._now().date().isoformat()):
-            return
-        key = self._account_state_key(account['id'], 'checkin_notified')
-        old = self.get_data(key) or {}
-        if (old.get('day'), old.get('uid')) == (result['day'], uid):
-            return
-        amount = result.get('checkin_reward_amount')
-        reward = ('已核验 金钱 +' + str(amount)
-                  if result.get('checkin_reward_confirmed') and isinstance(amount, int)
-                  else '已签到，新增奖励待核验')
-        body = '\n'.join([
-            '账号：' + account['name'] + '（UID ' + uid + '）',
-            '签到：成功',
-            '检查时间：' + str(result.get('checkin_checked_at') or
-                              core.display_time(result.get('checked_at')) or '未知'),
-            '签到奖励：' + reward,
-            '金钱余额：{} → {}'.format(
-                result.get('checkin_money_before', '未知'),
-                result.get('checkin_money_after', '未知')),
-            'Cookie 来源：' + str(result.get('checkin_source') or
-                                  result.get('source_label') or '未知'),
-        ])
-        try:
-            if not self._send_checkin_chat('【自定义网站签到】色花堂 · ' + account['name'], body):
-                return
-            self.save_data(key, {
-                'day': result['day'], 'uid': uid, 'status': 'queued',
-                'submitted_at': core.display_time(self._now().isoformat()),
-            })
-            logger.info('色花堂账号 [' + account['name'] + ']：签到通知已提交 MP 通知队列')
-        except Exception as exc:
-            logger.warning('色花堂账号 [' + account['name'] +
-                           ']：通知提交失败 ' + type(exc).__name__)
-
     def _notify_sehuatang_batch(self, configured, results):
-        """Send one combined success notice for a multi-account batch."""
-        if not (self._enabled and self._notify):
+        if not self._enabled or not self._notify:
             return
         today = self._now().date().isoformat()
-        notified = set()
+        blocks, updates = [], {}
         for account in configured:
-            uid = str(account.get('expected_uid') or '')
-            key = self._account_state_key(account['id'], 'checkin_notified')
+            aid, uid = account['id'], account['expected_uid']
+            row = (results.get(aid) or {}).get('data') or {}
+            if (row.get('skipped') or row.get('day') != today
+                    or row.get('uid') not in (None, '', uid)):
+                continue
+            ok = bool(row.get('checkin_confirmed' if self._checkin_enabled else 'reward_confirmed'))
+            key = self._account_state_key(aid, 'checkin_notified')
             old = self.get_data(key) or {}
-            if (old.get('day'), old.get('uid')) == (today, uid):
-                notified.add((account['id'], uid))
-        entries = notification.sehuatang_batch_entries(
-            configured, results, today, notified)
-        if not entries:
-            return
-        body = '\n'.join([
-            '本次完成账号：{} 个'.format(len(entries)),
-            *[entry['line'] for entry in entries],
-        ])
-        try:
-            if not self._send_checkin_chat(
-                    '【自定义网站签到】色花堂 · {} 个账号'.format(len(entries)), body):
-                return
-            submitted = core.display_time(self._now().isoformat())
-            for entry in entries:
-                self.save_data(self._account_state_key(
-                    entry['account_id'], 'checkin_notified'), {
-                    'day': today,
-                    'uid': entry['uid'],
-                    'status': 'queued_batch',
-                    'submitted_at': submitted,
-                })
-            logger.info('色花堂多账号签到：已合并提交 {} 个账号的通知'.format(len(entries)))
-        except Exception as exc:
-            logger.warning('色花堂多账号合并通知提交失败：' + type(exc).__name__)
+            if not daily.should_alert(old, today, uid, ok):
+                continue
+            recovery = ok and old.get('status') == 'failed' and old.get('uid') == uid
+            name = ('已恢复 · ' if recovery else '') + account['name']
+            blocks.append(notification.format_sehuatang_block(name, row))
+            updates[key] = dict(day=today, uid=uid, status='success' if ok else 'failed')
+        if blocks:
+            title, body = notification.format_sehuatang_summary(today, blocks, core.display_time(self._now().isoformat()))
+            try:
+                if self._send_checkin_chat(title, body):
+                    for key, value in updates.items():
+                        self.save_data(key, value)
+            except Exception as exc:
+                logger.warning('色花堂通知未发送：' + type(exc).__name__)
 
-    def _notify_checkin(self, result):
-        if not (self._notify and result.get('checkin_confirmed')
-                and result.get('uid') == self._uids.get('sehuatang')
-                and result.get('day') == self._now().date().isoformat()):
-            return
-        old = self.get_data('sehuatang_checkin_notified_v1') or {}
-        if (old.get('day'), old.get('uid')) == (result['day'], result['uid']):
-            return
-        amount = result.get('checkin_reward_amount')
-        reward = f'已核验 金钱 +{amount}' if result.get('checkin_reward_confirmed') else '已签到，新增奖励待核验'
-        body = '\n'.join([
-            '签到：成功', '检查时间：' + result.get('checkin_checked_at', ''),
-            '签到奖励：' + reward,
-            f'金钱余额：{result.get("checkin_money_before", "未知")} → {result.get("checkin_money_after", "未知")}',
-            f'累计签到：{result.get("checkin_days") if result.get("checkin_days") is not None else "未知"} 天；累计签到奖励：{result.get("checkin_reward_total") if result.get("checkin_reward_total") is not None else "未知"}',
-            'Cookie 来源：' + result.get('checkin_source', '未知'),
-            '奖励证据：' + result.get('checkin_evidence', '')])
+    def _evening_review(self):
+        review.evening(self)
+
+    def _clean_proofs(self):
+        if self.get_state():
+            count = daily.clean_proofs(self._now(), self._keep_days)
+            if count:
+                logger.info(f'已清理 {count} 张过期签到凭证')
+
+    def _account_action(self, site, aid, verify):
         try:
-            if not self._send_checkin_chat('【自定义网站签到】色花堂', body):
-                logger.warning('色花堂签到结果已保留，但通知未提交到 MP 队列，通知标记未写入')
-                return
-            self.save_data('sehuatang_checkin_notified_v1', {'day':result['day'], 'uid':result['uid'], 'status':'submitted', 'at':core.display_time(self._now().isoformat())})
-            logger.info('色花堂签到结果：已提交 MP 统一通知队列')
+            outcome = review.run_one(self, site, aid, verify=verify, manual=not verify, notify=not verify)
+            row = outcome.get('data') or {}
+            message = outcome.get('message') or daily.health(site, row)
+            if row.get('skipped'):
+                message = ('今日已完成' if row.get('reason') == 'already_done' or row.get('reward_confirmed')
+                           else row.get('message') or '本次未提交，请检查执行状态或今日限额')
         except Exception as exc:
-            logger.warning('色花堂签到通知提交失败：' + type(exc).__name__)
+            message = '执行未完成（' + type(exc).__name__ + '）'
+        self._manual_run_notice = {'site_id': site, 'account_id': aid,
+            'text': ('只读核验' if verify else '手动执行') + ' · ' + self._now().strftime('%H:%M:%S') + ' · ' + message}
+
+    def _notify_all_summary(self, results):
+        """Send one consolidated summary card across all enabled sites & accounts for run_all()."""
+        if not (self._enabled and self._notify):
+            return
+        now = self._now()
+        today = now.date().isoformat()
+        now_str = core.display_time(now.isoformat())
+        blocks = []
+        pending_saves = []
+
+        for site_id, resp in (results or {}).items():
+            if not isinstance(resp, dict):
+                continue
+            if site_id == 'sehuatang':
+                configured = [a for a in self._sehuatang_accounts
+                              if a.get('enabled') and not a.get('legacy')]
+                sub = resp.get('data') or {}
+                if configured and isinstance(sub, dict) and not sub.get('site_id'):
+                    for account in configured:
+                        aid = str(account.get('id') or '')
+                        uid = str(account.get('expected_uid') or '')
+                        r_data = (sub.get(aid) or {}).get('data') or {}
+                        if not r_data or r_data.get('skipped'):
+                            continue
+                        blocks.append(notification.format_sehuatang_block(account.get('name') or aid, r_data))
+                        if r_data.get('checkin_confirmed') and r_data.get('uid') == uid and r_data.get('day') == today:
+                            pending_saves.append((
+                                self._account_state_key(aid, 'checkin_notified'),
+                                {'day': today, 'uid': uid, 'status': 'queued_all', 'submitted_at': now_str},
+                            ))
+                    continue
+                r_data = sub if isinstance(sub, dict) else {}
+                if r_data and not r_data.get('skipped'):
+                    blocks.append(notification.format_sehuatang_block('色花堂', r_data))
+                    uid = self._uids.get('sehuatang')
+                    if r_data.get('checkin_confirmed') and r_data.get('uid') == uid and r_data.get('day') == today:
+                        pending_saves.append(('sehuatang_checkin_notified_v1', {
+                            'day': today, 'uid': uid, 'status': 'submitted', 'at': now_str,
+                        }))
+            elif site_id == 'chiphell':
+                r_data = resp.get('data') or {}
+                if r_data.get('skipped'):
+                    r_data = self.get_data('chiphell_success_v1') or self.get_data('chiphell_last_v1') or {}
+                if r_data:
+                    uid = r_data.get('uid') or self._uids.get('chiphell')
+                    blocks.append(notification.format_chiphell_block(uid, r_data))
+                    if r_data.get('logged_in') and uid and r_data.get('day') == today:
+                        pending_saves.append(('chiphell_notified_v1', {
+                            'day': today, 'uid': uid, 'submitted_at': now_str,
+                            'status': 'submitted', 'reward_confirmed': bool(r_data.get('reward_confirmed')),
+                        }))
+
+        if not blocks:
+            return
+        title, body = notification.format_multi_site_summary(today, blocks, now_str)
+        try:
+            if not self._send_checkin_chat(title, body):
+                return
+            for key, payload in pending_saves:
+                self.save_data(key, payload)
+            logger.info('自定义网站自动登录：已发送全站点汇总通知（共 {} 个账号/站点）'.format(len(blocks)))
+        except Exception as exc:
+            logger.warning('全站点汇总通知提交失败：' + type(exc).__name__)
 
     def _notify_login(self, site_id, result):
-        """Submit once per Beijing day/account to the existing notification route.
-
-        Host post_message is asynchronous: marker means submitted, not delivered.
-        Notification failures must never replace the independently verified login result.
-        """
+        """Submit once per Beijing day/account to the existing notification route."""
         if site_id == 'sehuatang':
             return
         if not self._enabled or not self._notify:
             return
         now = self._now()
         uid = self._uids.get(site_id)
-        if not (result and result.get('logged_in') and uid and result.get('uid') == uid
-                and result.get('day') == now.date().isoformat()):
+        if not result or result.get('day') != now.date().isoformat():
+            return
+        if not result.get('logged_in'):
+            alert = site_id + '_alert_v3'
+            if (self.get_data(alert) or {}).get('day') != result['day']:
+                if self._send_checkin_chat(core.SITES[site_id]['name'] + ' 登录异常', daily.health(site_id, result)):
+                    self.save_data(alert, {'day': result['day']})
+            return
+        if not uid or result.get('uid') != uid:
             return
         key = site_id + '_notified_v1'
         old = self.get_data(key) or {}
         if (old.get('day'), old.get('uid')) == (result['day'], uid):
-            if site_id=='chiphell' and result.get('reward_confirmed') and not old.get('reward_confirmed'):self._notify_chiphell_reward(result)
+            if site_id == 'chiphell' and result.get('reward_confirmed') and not old.get('reward_confirmed'):
+                self._notify_chiphell_reward(result)
             return
         spec = core.SITES[site_id]
         row = core.normalise(result)
-        reward = '已确认 +1（' + spec['currency'] + '）' if row.get('reward_confirmed') else '未确认（登录已成功，本次未确认奖励到账）'
-        delta = row.get('balance_change')
-        suffix = f'（较上次 {delta:+d}）' if isinstance(delta, int) else ''
-        body = '\n'.join([
-            '登录：成功',
-            '检查时间：' + (row.get('checked_at') or '未知'),
-            '每日登录奖励：' + reward,
-            '积分：' + str(row.get('total', '未知')),
-            spec['currency'] + '：' + str(row.get(spec['balance_field'], '未知')) + suffix,
-            '奖励时间：' + (row.get('reward_time') or '未确认'),
-            'Cookie 来源：' + (row.get('source_label') or '未知'),
-        ])
+        now_str = core.display_time(now.isoformat())
+        if site_id == 'chiphell':
+            title, body = notification.format_chiphell_summary(result['day'], uid, row, now_str)
+        else:
+            title = '【自定义网站登录成功】' + spec['name']
+            body = notification.format_chiphell_block(uid, row)
         try:
-            if not self._send_checkin_chat('【自定义网站登录成功】' + spec['name'], body):
+            if not self._send_checkin_chat(title, body):
                 return
             self.save_data(key, {'day': result['day'], 'uid': uid,
-                                 'submitted_at': core.display_time(now.isoformat()), 'status': 'submitted', 'reward_confirmed':bool(result.get('reward_confirmed'))})
+                                 'submitted_at': now_str, 'status': 'submitted', 'reward_confirmed': bool(result.get('reward_confirmed'))})
             logger.info(f'自定义网站自动登录 [{spec["name"]}]：已向通知渠道提交今日登录成功通知')
         except Exception as exc:
             logger.warning(f'自定义网站自动登录 [{spec["name"]}]：通知提交失败 {type(exc).__name__}，登录记录已保留')
@@ -1405,13 +1380,20 @@ class CustomSiteLogin(_PluginBase):
         if not self.get_state():
             return []
         jobs = []
+        if self._evening or (self._notify and self._daily_summary):
+            jobs.append({'id': 'evening_review', 'name': '晚间查漏与每日汇总',
+                         'trigger': CronTrigger.from_crontab('30 22 * * *', timezone=core.TZ),
+                         'func': self._evening_review})
+        if self._keep_days:
+            jobs.append({'id': 'clean_proofs', 'name': '清理过期签到凭证',
+                         'trigger': CronTrigger.from_crontab('15 3 * * *', timezone=core.TZ),
+                         'func': self._clean_proofs})
         scheduled_sites = []
         for key in self._sites:
             if key == 'chiphell' and self._source_modes.get(key) == 'manual' and not self._uids.get(key):
                 continue
-            if (key == 'sehuatang'
-                    and not any(account.get('enabled') for account in self._sehuatang_accounts)
-                    and self._uids.get('sehuatang') in (None, '0')):
+            if key == 'sehuatang' and not any(a.get('enabled') and not a.get('legacy')
+                                              for a in self._sehuatang_accounts):
                 continue
             job = {'id': key, 'name': core.SITES[key]['name'] + ' 自动登录与奖励检查',
                    'trigger': CronTrigger.from_crontab(self._crons[key], timezone=core.TZ)}
@@ -1605,6 +1587,28 @@ class CustomSiteLogin(_PluginBase):
             self.save_data('view_v1', state)
         if state['site_id'] == 'chiphell' and selection.get('action') == 'read_chiphell_profile':
             return self._read_chiphell_profile()
+        if selection.get('action') in ('run_account', 'verify_account'):
+            site, aid = state['site_id'], state['account_id']
+            if (not self.get_state() or selection.get('site_id') != site or selection.get('account_id') != aid
+                    or not any((s, a) == (site, aid) for s, a, _, _ in review.targets(self))):
+                return {'success': False, 'message': '请选择已启用的账号'}
+            self._manual_run_notice = {'site_id': site, 'account_id': aid, 'text': '正在执行，稍后刷新查看结果'}
+            threading.Thread(target=self._account_action,
+                             args=(site, aid, selection['action'] == 'verify_account'), daemon=True).start()
+            return {'success': True, 'message': '已提交单账号任务', 'data': state}
+        if state['site_id'] in core.SITES and selection.get('action') == 'run_site_now':
+            target_site = state['site_id']
+            threading.Thread(
+                target=self.run_site,
+                args=(target_site,),
+                kwargs={'verify_only': False},
+                daemon=True,
+            ).start()
+            self._manual_run_notice = {
+                'site_id': target_site,
+                'text': f'已提交后台执行（{self._now().strftime("%H:%M:%S")}），稍后刷新查看结果',
+            }
+            return {'success': True, 'message': '已提交后台执行', 'data': state}
         return {'success': True, 'message': '', 'data': state}
 
     def get_form(self):
@@ -1628,14 +1632,15 @@ class CustomSiteLogin(_PluginBase):
                   'reward_page_unverified': '已登录，但积分/流水页面未显示可核对的账号',
                   'ReadTimeout': '读取超时', 'ConnectTimeout': '连接超时', 'ConnectionError': '连接失败',
                   'UnicodeDecodeError': 'CookieCloud 解密失败，请核对本机 KEY 与加密密码',
-                  'JSONDecodeError': 'CookieCloud 数据解密或解析失败', 'ValueError': '未找到完整有效的本站登录 Cookie，或数据未通过校验',
-                  'edgeone_blocked': '站点 EdgeOne 安全策略拦截', 'edgeone_challenge': '站点 EdgeOne 人机校验未完成'}
+                  'JSONDecodeError': 'CookieCloud 数据解密或解析失败', 'ValueError': '未找到完整有效的本站登录 Cookie，或数据未通过校验'}
         def describe(status):
             code = str(status or '')
             if code.startswith('HTTP_') and code[5:].isdigit():
                 return '站点返回 HTTP ' + code[5:]
             return labels.get(code, {'failed': '未通过', 'confirmed': '任务已确认'}.get(code, '站点请求未完成'))
         parts = [x.get('source', '') + '：' + describe(x.get('status')) for x in row.get('attempts', [])]
+        if row.get('dian_error') and not row.get('attempts'):
+            parts.append(describe(row['dian_error']))
         if row.get('error_type'):
             parts.append('检查未完成：' + labels.get(row['error_type'], '检查异常'))
         parts.extend(x.get('source', '') + '：' + labels.get(x.get('reason'), '来源暂不可用') for x in row.get('source_errors', []))
@@ -1644,7 +1649,4 @@ class CustomSiteLogin(_PluginBase):
             parts.append('CookieCloud：' + labels.get(refresh['reason'], '即时同步未完成'))
         if refresh.get('error_type'):
             parts.append('CookieCloud：' + labels.get(refresh['error_type'], '即时同步未完成'))
-        trigger = row.get('daily_trigger')
-        if isinstance(trigger, dict):
-            parts.append('每日登录触发：' + ('已请求' if trigger.get('ok') else '失败（' + str(trigger.get('status') or '未知') + '）'))
         return '；'.join(parts) or '无额外错误'

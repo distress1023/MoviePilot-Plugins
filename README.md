@@ -10,10 +10,10 @@
 
 | 插件名称 | 插件 ID | 当前版本 | 核心功能 | 源码目录 | 说明与更新日志 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| **MediaTidy** | `JavOrganizer` | `v1.5.14` | qB 与 115 转存双入口媒体整理、刮削、AI 翻译、角标、字幕、ED2K 与 Emby 联动 | [`plugins.v3/javorganizer/`](./plugins.v3/javorganizer/) | [安装与配置说明](./安装与配置说明.md) · [更新日志](#三mediatidy-版本更新日志) |
+| **MediaTidy** | `JavOrganizer` | `v1.5.15` | qB 与 115 转存双入口媒体整理、刮削、AI 翻译、角标、字幕、ED2K 与 Emby 联动 | [`plugins.v3/javorganizer/`](./plugins.v3/javorganizer/) | [安装与配置说明](./安装与配置说明.md) · [更新日志](#三mediatidy-版本更新日志) |
 | **Emby评分管理** | `EmbyRating` | `v1.1.0` | Emby API 直连维护本地 TMDB / 豆瓣双评分库，支持自由切换评分源并增量补新片 | [`plugins.v3/embyrating/`](./plugins.v3/embyrating/) | [插件说明与更新日志](./plugins.v3/embyrating/README.md) |
 | **本地文件 eD2k 通知** | `Ed2kFileNotify` | `v1.0.0` | 为本地视频生成 eMule 兼容 `ed2k://` 链接，支持目录批量、Excel 下载与通知 | [`plugins.v3/ed2kfilenotify/`](./plugins.v3/ed2kfilenotify/) | [插件说明与更新日志](./plugins.v3/ed2kfilenotify/README.md) |
-| **自定义网站自动登录** | `CustomSiteLogin` | `v1.8.6` | CookieCloud 与手动 Cookie 登录管理，支持色花堂多账号签到与 Chiphell 每日奖励核验 | [`plugins.v3/customsitelogin/`](./plugins.v3/customsitelogin/) | [插件说明与更新日志](./plugins.v3/customsitelogin/README.md) |
+| **站点自动签到** | `CustomSiteLogin` | `v2.0.2` | CookieCloud 与手动 Cookie 登录管理，支持色花堂多账号签到与 Chiphell 每日奖励核验 | [`plugins.v3/customsitelogin/`](./plugins.v3/customsitelogin/) | [插件说明与更新日志](./plugins.v3/customsitelogin/README.md) |
 | **续集日历** | `SequelCalendar` | `v1.3.0` | 追踪 Emby 媒体库电影系列续集与剧集/动画新季，专属日历可视化与手动点击订阅 | [`plugins.v3/sequelcalendar/`](./plugins.v3/sequelcalendar/) | [插件说明与更新日志](./plugins.v3/sequelcalendar/README.md) |
 
 ---
@@ -42,7 +42,12 @@ https://github.com/distress1023/MoviePilot-Plugins/
 > 仅记录 **MediaTidy (`JavOrganizer`)** 的版本历史；[**Emby评分管理**](./plugins.v3/embyrating/README.md) 与 [**本地文件 eD2k 通知**](./plugins.v3/ed2kfilenotify/README.md) 各自的版本号与更新日志请查看对应插件目录中的 `README.md`。  
 > 版本号统一遵循语义化规范（`主.次.修订`）：问题修复、体验微调与文档优化递增修订号，新增功能递增次版本号，不兼容改动递增主版本号。
 
-### MediaTidy v1.5.14（当前版本）
+### MediaTidy v1.5.15（当前版本）
+- **强制重下覆盖已有字幕（上游 v1.5.6）**：手动整理「仅下载字幕」新增 `强制重下覆盖已有字幕` 开关，可先删除旧字幕再按严格校验规则重新拉取覆盖。
+- **滞留补救独立开关与通知文案修复（上游 v1.5.7）**：为 qB 滞留影片 15 分钟补救新增独立开关（默认关闭），修复本地监控与滞留补救通知误报「开始 115 转存任务」的问题。
+- 完整保留 `v1.5.1`–`v1.5.14` 全部定制修复、115 安全替换与清理、Gemini 503/429 自动秒切及紫光玻璃界面。
+
+### MediaTidy v1.5.14
 
 - **115 同名换新**。在「入库入口」的 115 设置中开启「115 同名换新」，并选择移动模式。同名视频入库时先暂存旧版，核对新文件的 ID、路径和大小，整理完成后再将旧版移入回收站。回收失败时保留暂存文件，后续扫描重新核对再处理。该开关默认关闭，独立于 qB 和本地整理规则。
 - **无视频目录自动清理**。开启「移动后清理空目录」和「清理广告垃圾文件」后，从最深层子目录往上检查，清理空目录和仅剩封面、NFO、字幕等已识别附属文件的目录。删除前重新列目录，发现新文件、视频、未清理子目录或无法识别的内容就保留。

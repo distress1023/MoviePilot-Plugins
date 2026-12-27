@@ -2,11 +2,12 @@
   "JavOrganizer": {
     "name": "MediaTidy",
     "description": "qB / 本地 / 115 全入口自动化媒体整理：11源聚合刮削（含 Jav321/JavMenu/JavGG）、离线 SQLite 翻译词典包、Sakura/Gemini/DeepSeek AI 翻译、高清剧照与 16:9 居中裁切角标、4级字幕与内置音轨校轴、115 防风控熔断与批量离线入库、qB ED2K 月度收集导出、OneSTRM 与 Emby 多版本联动。",
-    "version": "1.5.14",
+    "version": "1.5.15",
     "icon": "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/javorganizer.png",
     "author": "distress1023",
     "level": 1,
     "history": {
+      "v1.5.15": "合入上游 v1.5.6–v1.5.7 两项实用增强：1) 手动整理「仅下载字幕」新增「强制重下覆盖已有字幕」开关（开启时绕过已有字幕跳过，先删旧再按严格校验重下覆盖）；2) 为 qB 滞留影片 15 分钟定时补救新增独立显式开关（stranded_rescue_enabled，默认关闭），并修复本地监控/滞留补救通知标题误报「开始 115 转存任务」的文案问题；3) 完整保留 v1.5.1–v1.5.14 全部定制修复与紫光玻璃界面。",
       "v1.5.14": "115 同名换新和无视频目录清理。移动模式可先暂存旧版，核对新视频的文件 ID、路径和大小并完成整理后再回收旧版，回收失败留待复核。清理改为从子目录向上复查，待清理目录不再被 6 小时缓存跳过。支持保留转存入口，每轮最多尝试 20 个目录，连续尝试间隔 4 秒。",
       "v1.5.13": "115 无视频目录自动清理与深层重扫死循环修复：1) 升级无视频目录自动清理规则，整理完或扫描到不含视频文件且无真实子目录的文件夹（即使残留封面图、NFO、字幕、txt/torrent 等非视频文件）自动删除（单轮历史清理上限 50 个以防 115 风控，严格保护含视频或真实子目录的文件夹）；2) 修复 115 监控扫描对二级及到达 3 层深度上限的已扫完目录未写入 6 小时跳过缓存导致反复重扫旧目录的问题；3) 将 115 扫描汇总日志接入 MoviePilot 主日志；4) 保留 v1.5.1–v1.5.12 全部定制功能。",
       "v1.5.12": "Gemini 翻译拥堵/限流自动秒切兜底：1) 平时优先使用主模型（默认 gemini-4-hydrogen），当 Google 返回 503 拥堵（UNAVAILABLE）或 429 限流（RESOURCE_EXHAUSTED）时自动秒切备选模型 gemini-3.5-flash 接棒（主选 gemini-3.5-flash 时反向切回 gemini-4-hydrogen），两路均失败再自动降级免费 Google 翻译；2) 在「刮削与翻译 → AI 模型」下拉项补充 gemini-3.5-flash；3) 保留 v1.5.1–v1.5.11 全部定制修复与紫光玻璃界面。",
@@ -66,16 +67,17 @@
     "plugin_readme": "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/plugins.v3/embyrating/README.md"
   },
   "CustomSiteLogin": {
-    "name": "自定义网站自动登录",
-    "description": "CookieCloud 与手动 Cookie 登录管理，支持色花堂（MP CookieCloud / 多账号手动）签到与 Chiphell 每日奖励核验。",
+    "name": "站点自动签到",
+    "description": "色花堂、Chiphell 自动签到与每日奖励核验，适配色花堂新版签到弹窗、支持 MP CookieCloud 与多账号管理、近 30 天日历及 22:30 晚间查漏汇总。",
     "labels": "站点,签到,CookieCloud,多账号",
-    "version": "1.8.6",
-    "icon": "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/plugins.v3/customsitelogin/icon.png",
+    "version": "2.0.2",
+    "icon": "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/customsitelogin.png",
     "author": "Sunytshine",
     "plugin_readme": "https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/plugins.v3/customsitelogin/README.md",
     "level": 2,
     "system_version": ">=3.2.6,<4",
     "history": {
+      "v2.0.2": "基于上游 v2.0.1 重磅升级并保留个人定制：1) 合入色花堂新版签到弹窗三步适配（获取验证码/校验/签到分别控频并跟踪响应）；2) 合入 v2.0.0 瘦身看板（顶部极简 CookieCloud 状态胶囊、站点一键切换、站点页立即执行按钮、近 30 天账号日历与 22:30 晚间查漏汇总）；3) 彻底移除颠影模块，完整保留色花堂 MP CookieCloud 双来源、.org/.net 兼容、空 ID 自动生成与简化删除。",
       "v1.8.6": "色花堂同时兼容 sehuatang.org 与 sehuatang.net 域名（CookieCloud 读取、登录与签到）；修复保存其他站点时误触发色花堂编辑校验。",
       "v1.8.5": "色花堂恢复支持 MP CookieCloud 自动读取（仅需填数字 UID），账号标识支持留空/中文自动生成，保存状态提示外置可见并精简删除确认。",
       "v1.8.4": "移除颠影（MADREEL / dian115）签到与转盘模块及相关配置项，专注保留色花堂与 Chiphell。",

@@ -340,7 +340,7 @@ class TestEmbyRatingV110(unittest.TestCase):
 
         pkg = json.loads((REPO_ROOT / "package.v3.json").read_text(encoding="utf-8"))
         self.assertEqual(pkg["EmbyRating"]["version"], "1.1.0")
-        self.assertEqual(pkg["JavOrganizer"]["version"], "1.5.14")
+        self.assertEqual(pkg["JavOrganizer"]["version"], "1.5.15")
         self.assertIn("v1.5.14", pkg["JavOrganizer"]["history"])
         self.assertEqual(pkg["Ed2kFileNotify"]["version"], "1.0.0")
 

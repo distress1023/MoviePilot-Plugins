@@ -27,9 +27,9 @@
 
 | 插件 | 目录 | 当前版本 | 备注 |
 | :--- | :--- | :---: | :--- |
-| **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.14`** | 115 同名换新、旧版回收重试、无视频目录自下而上清理与入口保护，保留 Gemini 自动切换及 ED2K 定制 |
+| **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.15`** | 115 同名换新、旧版回收重试、无视频目录自下而上清理与入口保护，保留 Gemini 自动切换及 ED2K 定制 |
 | **续集日历 (`SequelCalendar`)** | `plugins.v3/sequelcalendar` | **`v1.3.0`** | 可视行海报墙、轻量快照、本地三维筛选与排序、按需日志、仅手动点击订阅 |
-| **CustomSiteLogin** | `plugins.v3/customsitelogin` | **`v1.8.6`** | 已移除颠影；色花堂恢复 MP CookieCloud 并兼容 `.org`/`.net` |
+| **站点自动签到 (`CustomSiteLogin`)** | `plugins.v3/customsitelogin` | **`v2.0.2`** | 已移除颠影；色花堂恢复 MP CookieCloud 并兼容 `.org`/`.net` |
 | **EmbyRating** | `plugins.v3/embyrating` | **`v1.1.0`** | Emby API 直连双评分库 |
 | **Ed2kFileNotify** | `plugins.v3/ed2kfilenotify` | **`v1.0.0`** | 本地文件 eD2k 链接与通知 |
 | **YingdianSign**（仅本地 `plugin-repo`） | `/config/plugin-repo/plugins.v3/yingdiansign` | **`v3.0.5`** | 来源 `marvin-ke/moviepilot-plugins` |
@@ -133,3 +133,6 @@
   - **手动订阅红线**。扫描、定时任务、后台状态同步均不会创建订阅。仅卡片或详情手动点击后通过 `POST /subscribe` 调用 `SubscribeChain().add()`。同步读取失败保留旧标记，扫描中的手动订阅优先于旧数据。测试仅使用模拟订阅，不触发生产扫描或创建真实订阅。
   - **验证**。容器隔离全仓 100 项单测、前端 5 项测试通过。用真实记录的脱敏排序字段对照 SQLite，240 组筛选、排序与计数一致。NAS 运行代码对生产库只读采样 50 次（不含网络、鉴权和异步同步），完整旧接口组装及序列化中位 41.12 ms，新快照 18.28 ms（537006 字节），进度 0.63 ms。633 个系列批读中位 20.75 ms。上线 WAL 生效，quick_check 正常，1061 条记录、4 条已订阅、0 条忽略。
   - **前端对照**。本机 Edge 无头模式加载新旧联邦构建，模拟 1061 条和图片，全部模式 1380×860，三轮初始双帧中位 228→49 ms，27 次切换双帧中位 165→33 ms，初始卡片 1061→16，滚动时最多挂载 64 张。滚动帧间隔 P95 有波动，不代表用户设备固定帧率。已验证窄屏换列、日志、翻页、手动操作和进度刷新。生产接口匿名访问返回 401，未取用登录凭据。
+- **2026-12-27 (`CustomSiteLogin v2.0.2` & `MediaTidy v1.5.15`)**：
+  1) `CustomSiteLogin` 基于上游 `v2.0.1` 升级至 `v2.0.2`：合入色花堂新版签到弹窗三步控频/响应跟踪与 `v2.0.0` 瘦身看板（站点一键切换 + 立即执行 + 近 30 天日历 + 22:30 晚间查漏汇总），彻底移除颠影模块并保留色花堂 MP CookieCloud 双来源、`.org`/`.net` 兼容与空 ID 自动生成；
+  2) `MediaTidy` 合入上游 `v1.5.6`–`v1.5.7` 升级至 `v1.5.15`：手动整理「仅下载字幕」新增 `manual_rescrape_force_redownload_sub` 强制重下覆盖开关，qB 滞留补救新增 `stranded_rescue_enabled` 独立开关（默认关）并修正本地监控/滞留补救通知误报 115 文案。

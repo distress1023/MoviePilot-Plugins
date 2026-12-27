@@ -47,15 +47,17 @@ def summarise(*,before,after,money_before,money_after,now,source,started_day=Non
     old_total,new_total=before.get('reward_total'),after.get('reward_total')
     reward=new_total-old_total if numeric(old_total) and numeric(new_total) else None
     advanced=numeric(before.get('days')) and numeric(after.get('days')) and after['days']==before['days']+1
-    confirmed=bool(same and before.get('state')=='unsigned' and numeric(delta) and delta>0)
-    signed=bool(signed or confirmed)
-    reward=delta if confirmed else None
+    # A balance increase can be a login reward, transfer or other activity.
+    # Only the site's signed flag confirms the day. Attribute rewards to the
+    # counter change for that day, never to the full balance movement.
+    confirmed = bool(signed and not old_signed and before.get('state') == 'unsigned'
+                     and advanced and numeric(reward) and reward > 0)
     return {'day':now.date().isoformat(),'uid':after.get('uid'),'checkin_checked_at':now.strftime('%Y-%m-%d %H:%M:%S'),
             'checkin_confirmed':signed,'checkin_reward_confirmed':confirmed,'checkin_reward_amount':reward if confirmed else None,
             'checkin_money_before':money_before,'checkin_money_after':money_after,'checkin_money_change':delta,
             'checkin_days':after.get('days'),'checkin_reward_total':new_total,'checkin_source':source,
             'checkin_status':'already_signed' if signed and old_signed else 'confirmed' if confirmed else 'signed_reward_unconfirmed' if signed else 'failed',
-            'checkin_evidence':'已单独核验登录；同一账号签到前后金钱实际增加，按到账确认成功' if confirmed else '站点显示已签到，本次未取得新增奖励的完整证据' if signed else '未取得已签到证据'}
+            'checkin_evidence':'站点已签到，累计天数增加一天，奖励按站点累计奖励差额核算' if confirmed else '站点显示已签到，本次未取得新增奖励的完整证据' if signed else '未取得已签到证据'}
 
 def done_today(record,now,uid):
     return bool(record and record.get('day')==now.date().isoformat() and record.get('uid')==str(uid) and record.get('checkin_confirmed'))
@@ -66,28 +68,66 @@ def can_submit(snapshot,checkpoint,day,uid,*,now=None,permit=None):
     if not pending:return True
     if not now or not isinstance(permit,dict):return False
     if permit.get('day')!=day or permit.get('uid')!=str(uid) or not permit.get('id') or permit.get('id')==checkpoint.get('attempt_id'):return False
-    number=permit.get('number');previous=checkpoint.get('attempts_started',1)
-    if not isinstance(number,int) or isinstance(number,bool) or not 1<=number<=5 or number<=previous:return False
+    number = permit.get('number')
+    if type(number) is not int or not 1 <= number <= 5:
+        return False
+    if not permit.get('manual') and not checkpoint.get('manual') and number <= checkpoint.get('attempts_started', 1):
+        return False
     try:
         prior=datetime.fromisoformat(checkpoint['created_at'])
         prior=prior.replace(tzinfo=ZoneInfo('Asia/Shanghai')) if prior.tzinfo is None else prior
-        return now-prior>=timedelta(hours=1)
+        # Old checkpoints lack outcome information. Keep their original safety window.
+        return now >= prior and (checkpoint.get('verified_unsigned') is True or now-prior >= timedelta(hours=1))
     except (KeyError,TypeError,ValueError):return False
 
-def allowed_request(url,method,*,read_only=False,authorised=False,counts=None):
-    u=urlsplit(url);q=parse_qs(u.query)
-    if u.scheme!='https' or u.hostname not in ('sehuatang.org','www.sehuatang.org','sehuatang.net','www.sehuatang.net'):return False
-    protected=q.get('mod')==['captcha'] or (u.path=='/plugin.php' and q.get('ac')==['sign_v2'])
-    if protected and (read_only or not authorised):return False
-    counts=counts or {}
-    if q.get('mod')==['captcha']:
-        key='captcha_requests' if method=='GET' else 'captcha_submissions'
-        if counts.get(key,0)>=1:return False
-    if q.get('ac')==['sign_v2'] and counts.get('sign_requests',0)>=1:return False
-    if q.get('mod')==['post'] or q.get('action') in (['reply'],['newthread'],['logout']):return False
-    if method not in ('GET','HEAD'):
-        return bool(u.path=='/misc.php' and q.get('mod')==['captcha'] and q.get('action')==['check'] and authorised and not read_only)
-    return True
+# Use the site's action, not the HTTP verb. The new dialog uses POST for
+# both loading a question and submitting an answer.
+REQUEST_STEPS = ('captcha_requests', 'captcha_submissions', 'sign_requests')
+STEP_LABELS = dict(zip(REQUEST_STEPS, ('获取验证码', '提交验证码', '提交签到')))
+
+
+def request_kind(url, method):
+    """Return a counter key, 'page' for ordinary reads, or None to deny."""
+    u = urlsplit(url)
+    if u.scheme != 'https' or u.netloc.lower() not in (
+            'sehuatang.org', 'www.sehuatang.org', 'sehuatang.net', 'www.sehuatang.net'):
+        return None
+    q = parse_qs(u.query, keep_blank_values=True)
+    if any(len(q.get(key, [])) > 1 for key in ('id', 'mod', 'ac', 'scene', 'action')):
+        return None
+    if q.get('mod') == ['post'] or q.get('action') in (['reply'], ['newthread'], ['logout']):
+        return None
+    if q.get('mod') == ['captcha']:
+        if u.path != '/misc.php' or 'ac' in q or q.get('scene') not in (None, ['sign']):
+            return None
+        if method == 'GET' and q.get('action') in (None, ['get']):
+            return 'captcha_requests'
+        if method == 'POST' and q.get('action') == ['get'] and q.get('scene') == ['sign']:
+            return 'captcha_requests'
+        if method == 'POST' and q.get('action') == ['check']:
+            return 'captcha_submissions'
+        return None
+    if q.get('ac') == ['sign_v2']:
+        if (u.path == '/plugin.php' and q.get('id') == ['dd_sign']
+                and 'mod' not in q and 'action' not in q and method in ('GET', 'POST')):
+            return 'sign_requests'
+        return None
+    return 'page' if method in ('GET', 'HEAD') else None
+
+
+def allowed_request(url, method, *, read_only=False, authorised=False, counts=None):
+    return permitted_kind(request_kind(url, method), read_only, authorised, counts)
+
+
+def permitted_kind(kind, read_only, authorised, counts):
+    if kind == 'page':
+        return True
+    if not kind or read_only or not authorised:
+        return False
+    counts = counts or {}
+    # Only the page can advance the flow. Never replay or synthesize a request.
+    return next((step for step in REQUEST_STEPS if not counts.get(step)), None) == kind
+
 
 def recognition_failure_reason(decision,server_failure,actions):
     if server_failure.get('stop') and server_failure.get('reason'):return server_failure['reason']
@@ -95,6 +135,10 @@ def recognition_failure_reason(decision,server_failure,actions):
     rejected=decision.get('accepted') is False and not decision.get('verification_started')
     if count==0 and rejected and decision.get('reason'):return decision['reason']
     if server_failure.get('reason'):return server_failure['reason']
+    if not actions.get('captcha_requests') and not count:
+        return '未检测到验证码请求，请检查站点弹窗或请求规则'
+    if count and not actions.get('sign_requests'):
+        return '已提交验证码，未检测到后续签到请求'
     if count==0:
         return '验证码提交未能核验，未取得签到证据' if decision.get('verification_started') else '验证码识别未得到可靠答案，未提交校验'
     return '签到后未核验到金钱增加，且未能确认今日已签到'
@@ -118,7 +162,7 @@ def run_worker(candidate,uid,proxy,should_stop=None,timeout=180,read_only=False,
             except subprocess.TimeoutExpired:pending=None
         if process.returncode or len(output)>65536:raise RuntimeError('worker failed')
         result=json.loads(output)
-        allowed={'day','uid','checkin_checked_at','checkin_confirmed','checkin_reward_confirmed','checkin_reward_amount','checkin_money_before','checkin_money_after','checkin_money_change','checkin_days','checkin_reward_total','checkin_source','checkin_status','checkin_evidence','checkin_captcha_types','checkin_error_type','checkin_error_stage','checkin_proofs','checkin_read_only','checkin_captcha_requests','checkin_captcha_submissions','checkin_sign_requests','checkin_proof_status','checkin_provenance','checkin_failure_reason','checkin_stop_for_day','checkin_recognition'}
+        allowed={'day','uid','checkin_checked_at','checkin_confirmed','checkin_reward_confirmed','checkin_reward_amount','checkin_money_before','checkin_money_after','checkin_money_change','checkin_days','checkin_reward_total','checkin_source','checkin_status','checkin_evidence','checkin_captcha_types','checkin_error_type','checkin_error_stage','checkin_proofs','checkin_read_only','checkin_captcha_requests','checkin_captcha_submissions','checkin_sign_requests','checkin_proof_status','checkin_provenance','checkin_failure_reason','checkin_stop_for_day','checkin_recognition','checkin_site_state'}
         return {k:v for k,v in result.items() if k in allowed}
     finally:
         try:os.killpg(process.pid,signal.SIGKILL)

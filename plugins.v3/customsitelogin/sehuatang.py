@@ -10,10 +10,9 @@ PATHS = ('forum.php', 'home.php?mod=spacecp&ac=credit&op=base',
          'home.php?mod=spacecp&ac=credit&op=log&suboperation=creditrulelog')
 
 def origin_for_cookies(cookies):
-    for host, root_dom in (
-            ('sehuatang.org', '.sehuatang.org'), ('www.sehuatang.org', '.sehuatang.org'),
-            ('sehuatang.net', '.sehuatang.net'), ('www.sehuatang.net', '.sehuatang.net')):
-        domains = {host, '.' + host, root_dom}
+    for host in ('sehuatang.org', 'www.sehuatang.org', 'sehuatang.net', 'www.sehuatang.net'):
+        root = '.sehuatang.org' if host.endswith('.org') else '.sehuatang.net'
+        domains = {host, '.' + host, root}
         names = {cookie['name'] for cookie in cookies if cookie['domain'].lower() in domains}
         if any(name.endswith('_auth') and name[:-5] + '_saltkey' in names for name in names):
             return 'https://' + host + '/'

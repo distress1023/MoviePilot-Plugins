@@ -868,7 +868,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.5.14")
+        self.assertEqual(JavOrganizer.plugin_version, "1.5.15")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -2934,3 +2934,40 @@ class TestCloud115NoVideoCleanupAndSkipCacheV1513(unittest.TestCase):
                 c3 = watcher.scan_watch_dirs(sc, ["/最近接收"], [], storage_name="115网盘Plus", max_depth=3)
                 self.assertEqual(c3, [])
                 self.assertEqual(calls, ["r0", "d1"])
+
+
+class TestUpstreamV156V157MergeV1515(unittest.TestCase):
+    def test_stranded_rescue_requires_explicit_switch(self):
+        from javorganizer import JavOrganizer
+        plugin = JavOrganizer.__new__(JavOrganizer)
+        plugin._enabled = True
+        plugin._config = {
+            "enabled": True,
+            "local_watch_enabled": False,
+            "watch_local_dirs": "/pt/jav",
+            "cloud115_enabled": False,
+            "qb_auto_clean_enabled": False,
+            "dict_pack_enabled": False,
+            "stranded_rescue_enabled": False,
+        }
+        ids_off = [s["id"] for s in plugin.get_service()]
+        self.assertNotIn("JavOrganizerStrandedRescue", ids_off)
+
+        plugin._config["stranded_rescue_enabled"] = True
+        ids_on = [s["id"] for s in plugin.get_service()]
+        self.assertIn("JavOrganizerStrandedRescue", ids_on)
+
+    def test_form_exposes_force_redownload_sub_and_stranded_rescue(self):
+        from javorganizer import JavOrganizer
+        plugin = JavOrganizer.__new__(JavOrganizer)
+        plugin._enabled = True
+        plugin._config = {"target_storage": "u115"}
+        with patch.object(JavOrganizer, "_fetch_u115_dir_options", return_value=[]), \
+             patch.object(JavOrganizer, "_fetch_qb_downloader_options", return_value=[]), \
+             patch.object(JavOrganizer, "_fetch_storage_options", return_value=[]):
+            form, defaults = plugin.get_form()
+        form_str = str(form)
+        self.assertIn("manual_rescrape_force_redownload_sub", form_str)
+        self.assertIn("stranded_rescue_enabled", form_str)
+        self.assertFalse(defaults["manual_rescrape_force_redownload_sub"])
+        self.assertFalse(defaults["stranded_rescue_enabled"])

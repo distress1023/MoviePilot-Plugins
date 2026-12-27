@@ -106,5 +106,146 @@ def sehuatang_batch_entries(configured, results, today, notified=None):
                 account.get('name') or account_id, uid, reward,
                 result.get('checkin_money_before', '未知'),
                 result.get('checkin_money_after', '未知'), checked),
+            'block': format_sehuatang_block(
+                str(account.get('name') or account_id), result),
         })
     return entries
+
+
+DIVIDER = '━━━━━━━━━━━━━━━━━━━━━━'
+
+
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def short_time(value):
+    """Format 'YYYY-MM-DD HH:MM:SS' or ISO timestamp as 'MM-DD HH:MM'."""
+    text = str(value or '').strip()
+    if not text:
+        return ''
+    import re
+    m = re.search(r'(\d{2}-\d{2})[T\s](\d{2}:\d{2})', text)
+    return f'{m.group(1)} {m.group(2)}' if m else text
+
+
+def _wrap_summary_card(title, blocks, timestamp):
+    ts = str(timestamp or '').strip()
+    body = f'{DIVIDER}\n' + f'\n{DIVIDER}\n'.join(blocks)
+    if ts:
+        body += f'\n\n⏱️ {ts}'
+    return title, body
+
+
+def format_sehuatang_block(name, result):
+    """Format one Sehuatang account block matching the clean summary card style."""
+    result = result or {}
+    label = str(name or result.get('account_name') or result.get('uid') or '未知账号')
+    uid = result.get('uid')
+    if uid and str(uid) not in label:
+        header = f'👤 {label}（UID {uid}）'
+    else:
+        header = f'👤 {label}'
+
+    if result.get('checkin_requested') is False and result.get('logged_in'):
+        status_text = '仅核验登录'
+    elif result.get('checkin_confirmed'):
+        cstatus = result.get('checkin_status')
+        if cstatus == 'already_signed':
+            status_text = '今日已签到'
+        elif result.get('checkin_reward_confirmed') or cstatus == 'confirmed':
+            status_text = '今日已签到'
+        else:
+            status_text = '已签到（奖励待核验）'
+    elif result.get('checkin_retry_status') in ('waiting', 'pending', 'cooldown'):
+        att = result.get('checkin_retry_attempt')
+        lim = result.get('checkin_retry_limit', 5)
+        status_text = f'签到待重试（第 {att}/{lim} 次）' if att else '签到待重试'
+    else:
+        status_text = '签到失败' if result.get('logged_in') else '未登录 / 核验失败'
+
+    login_gain = (result.get('reward_amount')
+                  if result.get('reward_confirmed') and _is_int(result.get('reward_amount'))
+                  else 0)
+    checkin_gain = (result.get('checkin_reward_amount')
+                    if result.get('checkin_reward_confirmed') and _is_int(result.get('checkin_reward_amount'))
+                    else 0)
+
+    if result.get('reward_confirmed'):
+        rtime = short_time(result.get('reward_time') or result.get('checked_at'))
+        r_amt = login_gain if login_gain else 1
+        login_text = f'每日登录 +{r_amt}' + (f'（{rtime} 到账）' if rtime else '')
+    elif result.get('logged_in'):
+        login_text = '已登录（每日奖励待核验）'
+    else:
+        login_text = '未登录'
+
+    balance = (result.get('checkin_money_after')
+               if _is_int(result.get('checkin_money_after'))
+               else result.get('money'))
+    money_str = str(balance) if _is_int(balance) else '未知'
+    today_gain = login_gain + checkin_gain
+    gain_part = f'（今日 +{today_gain}）' if today_gain > 0 else ''
+    days = result.get('checkin_days')
+    days_part = f' · 累计 {days} 天' if _is_int(days) else ''
+
+    lines = [
+        header,
+        f'· 状态：{status_text}',
+        f'· 登录：{login_text}',
+        f'· 金钱：{money_str}{gain_part}{days_part}',
+    ]
+    if not result.get('checkin_confirmed'):
+        reason = (result.get('checkin_failure_reason')
+                  or result.get('checkin_error_type')
+                  or result.get('error_type'))
+        if reason:
+            next_at = short_time(result.get('checkin_next_retry_at'))
+            retry_note = f'（下次 {next_at}）' if next_at else ''
+            lines.append(f'· 原因：{reason}{retry_note}')
+    return '\n'.join(lines)
+
+
+def format_sehuatang_summary(day, blocks, timestamp):
+    title = f'🌺 色花堂签到汇总（{day}）'
+    return _wrap_summary_card(title, blocks, timestamp)
+
+
+def format_chiphell_block(uid, result):
+    """Format Chiphell status block matching the clean summary card style."""
+    result = result or {}
+    uid_str = str(uid or result.get('uid') or '未知')
+    header = f'👤 Chiphell（UID {uid_str}）'
+    if result.get('reward_confirmed'):
+        status_text = '今日登录奖励已确认'
+    elif result.get('logged_in'):
+        status_text = '今日已登录'
+    else:
+        status_text = '登录未确认'
+
+    if result.get('reward_confirmed'):
+        rtime = short_time(result.get('reward_time') or result.get('checked_at'))
+        login_text = '每日登录 邪恶指数 +1' + (f'（{rtime} 到账）' if rtime else '')
+    elif result.get('logged_in'):
+        login_text = '已登录（每日奖励待核验）'
+    else:
+        login_text = '未登录'
+
+    evil = result.get('evil')
+    evil_str = str(evil) if _is_int(evil) else '未知'
+    delta = result.get('balance_change')
+    delta_part = f'（较上次 {delta:+d}）' if _is_int(delta) and delta != 0 else ''
+    total = result.get('total')
+    total_part = f' · 总积分 {total}' if _is_int(total) else ''
+
+    return '\n'.join([
+        header,
+        f'· 状态：{status_text}',
+        f'· 登录：{login_text}',
+        f'· 资产：邪恶指数 {evil_str}{delta_part}{total_part}',
+    ])
+
+
+def format_chiphell_summary(day, uid, result, timestamp):
+    title = f'🖥️ Chiphell 签到汇总（{day}）'
+    return _wrap_summary_card(title, [format_chiphell_block(uid, result)], timestamp)
