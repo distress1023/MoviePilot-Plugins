@@ -29,7 +29,7 @@
 | :--- | :--- | :---: | :--- |
 | **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.15`** | 115 同名换新、旧版回收重试、无视频目录自下而上清理与入口保护，保留 Gemini 自动切换及 ED2K 定制 |
 | **续集日历 (`SequelCalendar`)** | `plugins.v3/sequelcalendar` | **`v1.6.0`** | 七日排期、剧照与系列进度、值得补齐排序、浏览位置记忆、仅手动点击订阅 |
-| **站点自动签到 (`CustomSiteLogin`)** | `plugins.v3/customsitelogin` | **`v2.0.2`** | 已移除颠影；色花堂恢复 MP CookieCloud 并兼容 `.org`/`.net` |
+| **站点自动签到 (`CustomSiteLogin`)** | `plugins.v3/customsitelogin` | **`v2.0.3`** | 已移除颠影；色花堂恢复 MP CookieCloud 并兼容 `.org`/`.net` |
 | **EmbyRating** | `plugins.v3/embyrating` | **`v1.1.0`** | Emby API 直连双评分库 |
 | **Ed2kFileNotify** | `plugins.v3/ed2kfilenotify` | **`v1.0.0`** | 本地文件 eD2k 链接与通知 |
 | **YingdianSign**（仅本地 `plugin-repo`） | `/config/plugin-repo/plugins.v3/yingdiansign` | **`v3.0.5`** | 来源 `marvin-ke/moviepilot-plugins` |
@@ -189,3 +189,8 @@
 - 保持宿主 `layout` 控宽、单层海报滚动、虚拟行和纯手动点击订阅。未修改 `scanner.py`、`emby_reader.py`，Emby 跨目录合并季读取与 `3b69504` 一致。未动 MediaTidy 或重启容器。
 - 验证通过 Windows `npm.cmd test` 14/14、`npm.cmd run build`、NAS 续集日历后端专项 36/36、全仓后端 129/129 和脱敏检查。隔离 Chrome 在模拟 MP 宿主中加载实际联邦产物与库内数据副本，部分海报采用缓存替代图。已上映 1,242 条，连续滚动采样 100 帧未见空白，最多挂载 64 张。搜索清空、切换和重开恢复到 3,100 px。窄屏至 390 px 与桌面检查未见外层第二滚动条，无写请求。未在生产浏览器主题下测帧率。
 - 05:05:19 MP 热加载 1.6.0 并重新注册原定时扫描，未见相关报错。仓库、插件市场及运行目录一致，市场保留 YingdianSign。只读复核七库 3,855 部电影和 795 部剧集后初始化系列索引，共 1,428 组，其中 487 组未齐、313 组只缺一部或一季（含未上映）。实际库校验通过，抽查《匹兹堡医护前线》2/3 季、《阿凡达》3/5 部，订阅标记保持 7 条。
+
+### 2026-12-28（CustomSiteLogin `v2.0.3` — Antigravity）
+- 修复 22:30 晚间每日汇总中色花堂账号报 `复核异常 (TypeError)`：`review.py` 调用 `notification.format_sehuatang_block(name, uid, row)` 与 `notification.py` 2 参定义不匹配；现改为 `format_sehuatang_block(name, result, uid=None)` 并在异常时输出 `logger.warning`。
+- 顺手修复 AST 核查发现的 `__init__.py` 多站汇总引用缺失的 `notification.format_multi_site_summary`。
+- 同步至仓库、`CustomSiteLogin-share`、`/config/plugin-repo` 与 `/app/app/plugins/customsitelogin`，补充晚间汇总回归单测并热重载验证。

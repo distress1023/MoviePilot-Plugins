@@ -13,12 +13,12 @@ PLUGINS_ROOT = REPO_ROOT / "plugins.v3"
 if str(PLUGINS_ROOT) not in sys.path:
     sys.path.insert(0, str(PLUGINS_ROOT))
 
-from customsitelogin import CustomSiteLogin, accounts, checkin, core, ui  # noqa: E402
+from customsitelogin import CustomSiteLogin, accounts, checkin, core, notification, review, ui  # noqa: E402
 
 
 class TestCustomSiteLoginV202(unittest.TestCase):
     def test_no_dian115_and_sehuatang_domains_include_net(self):
-        self.assertEqual(CustomSiteLogin.plugin_version, "2.0.2")
+        self.assertEqual(CustomSiteLogin.plugin_version, "2.0.3")
         self.assertNotIn("dian115", core.SITES)
         self.assertIn("sehuatang", core.SITES)
         self.assertIn("chiphell", core.SITES)
@@ -72,8 +72,68 @@ class TestCustomSiteLoginV202(unittest.TestCase):
 
     def test_package_manifest_matches_v202(self):
         pkg = json.loads((REPO_ROOT / "package.v3.json").read_text(encoding="utf-8"))
-        self.assertEqual(pkg["CustomSiteLogin"]["version"], "2.0.2")
+        self.assertEqual(pkg["CustomSiteLogin"]["version"], "2.0.3")
         self.assertNotIn("颠影", pkg["CustomSiteLogin"]["description"])
+
+
+    def test_evening_review_formats_sehuatang_and_multi_site_summary_without_typeerror(self):
+        from datetime import datetime, timezone, timedelta
+
+        tz = timezone(timedelta(hours=8))
+        now = datetime(2026, 12, 27, 22, 30, 0, tzinfo=tz)
+        store = {
+            "chiphell_success_v1": {
+                "day": "2026-12-27", "uid": "295080", "logged_in": True,
+                "reward_confirmed": True, "reward_time": "2026-12-27 09:37:00",
+                "evil": 1607, "balance_change": 1, "total": 1608,
+            },
+            "sehuatang_checkin_success_v1": {
+                "day": "2026-12-27", "uid": "445073", "logged_in": True,
+                "reward_confirmed": True, "reward_amount": 1,
+                "checkin_confirmed": True, "checkin_reward_confirmed": True,
+                "checkin_reward_amount": 2, "checkin_money_after": 120,
+                "checkin_days": 15,
+            },
+            "sehuatang_account_u445073_checkin_success_v1": {
+                "day": "2026-12-27", "uid": "445073", "logged_in": True,
+                "reward_confirmed": True, "reward_amount": 1,
+                "checkin_confirmed": True, "checkin_status": "already_signed",
+                "checkin_money_after": 120,
+            },
+        }
+        sent = []
+        plugin = CustomSiteLogin.__new__(CustomSiteLogin)
+        plugin._generation = 1
+        plugin._sites = ["chiphell", "sehuatang"]
+        plugin._uids = {"chiphell": "295080"}
+        plugin._sehuatang_accounts = [
+            {"id": "default", "name": "MP默认账号", "expected_uid": "445073", "enabled": True},
+            {"id": "u445073", "name": "u445073", "expected_uid": "445073", "enabled": True},
+        ]
+        plugin._checkin_enabled = True
+        plugin._evening = True
+        plugin._notify = True
+        plugin._daily_summary = True
+        plugin.get_state = lambda: True
+        plugin._now = lambda: now
+        plugin.get_data = lambda k: store.get(k)
+        plugin.save_data = lambda k, v: store.__setitem__(k, v)
+        plugin._send_checkin_chat = lambda title, body, event_key=None: (sent.append((title, body, event_key)) or True)
+
+        review.evening(plugin)
+        self.assertEqual(len(sent), 1)
+        title, body, event_key = sent[0]
+        self.assertIn("3/3 完成", title)
+        self.assertNotIn("复核异常", body)
+        self.assertNotIn("TypeError", body)
+        self.assertIn("MP默认账号（UID 445073）", body)
+        self.assertIn("今日已签到", body)
+        self.assertEqual(event_key, "daily_summary_2026-12-27")
+
+        # Also verify format_multi_site_summary exists and formats cleanly
+        m_title, m_body = notification.format_multi_site_summary("2026-12-27", ["block1", "block2"], "2026-12-27 22:30:00")
+        self.assertIn("2026-12-27", m_title)
+        self.assertIn("block1", m_body)
 
 
 if __name__ == "__main__":

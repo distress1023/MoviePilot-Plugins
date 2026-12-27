@@ -137,11 +137,11 @@ def _wrap_summary_card(title, blocks, timestamp):
     return title, body
 
 
-def format_sehuatang_block(name, result):
+def format_sehuatang_block(name, result, uid=None):
     """Format one Sehuatang account block matching the clean summary card style."""
     result = result or {}
-    label = str(name or result.get('account_name') or result.get('uid') or '未知账号')
-    uid = result.get('uid')
+    uid = result.get('uid') or uid
+    label = str(name or result.get('account_name') or uid or '未知账号')
     if uid and str(uid) not in label:
         header = f'👤 {label}（UID {uid}）'
     else:
@@ -249,3 +249,8 @@ def format_chiphell_block(uid, result):
 def format_chiphell_summary(day, uid, result, timestamp):
     title = f'🖥️ Chiphell 签到汇总（{day}）'
     return _wrap_summary_card(title, [format_chiphell_block(uid, result)], timestamp)
+
+
+def format_multi_site_summary(day, blocks, timestamp):
+    title = f'📋 站点签到汇总（{day}）'
+    return _wrap_summary_card(title, blocks, timestamp)

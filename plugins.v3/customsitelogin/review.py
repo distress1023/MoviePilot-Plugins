@@ -1,4 +1,5 @@
 """Account-scoped actions and the evening reconciliation job."""
+from app.log import logger
 from . import checkin, core, notification, retry
 
 
@@ -86,12 +87,13 @@ def evening(plugin):
         try:
             row, ok = (reconcile if plugin._evening else current)(plugin, site, aid, uid, now)
             if site == 'sehuatang':
-                block = notification.format_sehuatang_block(name, uid, row)
+                block = notification.format_sehuatang_block(name, row, uid=uid)
             else:
                 block = notification.format_chiphell_block(uid or row.get('uid'), row)
             blocks.append(block)
             wins += int(bool(ok))
         except Exception as exc:
+            logger.warning(f'站点每日汇总复核异常 [{site}/{name}]: {type(exc).__name__}: {exc}')
             blocks.append(f'❌ {name}\n   状态：复核异常（{type(exc).__name__}）')
     if plugin._generation != generation:
         return

@@ -25,7 +25,7 @@ _STATE_LOCK = threading.RLock()
 class CustomSiteLogin(_PluginBase):
     plugin_name = '站点自动签到'
     plugin_desc = '色花堂、Chiphell 自动签到与每日奖励核验，支持色花堂新版签到弹窗、MP CookieCloud 与多账号管理、近 30 天日历及晚间查漏汇总。'
-    plugin_version = '2.0.2'
+    plugin_version = '2.0.3'
     plugin_author = 'distress1023'
     author_url = 'https://github.com/distress1023/MoviePilot-Plugins'
     plugin_icon = 'https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/customsitelogin.png'
