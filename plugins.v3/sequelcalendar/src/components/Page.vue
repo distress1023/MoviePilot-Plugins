@@ -1,5 +1,7 @@
 <template>
   <div ref="rootEl" class="sc-root sc-shell" :style="rootInlineStyle" @click="closePopoverOutside">
+    <!-- Keep the virtual wall mounted and measurable while the settings panel covers it. -->
+    <div v-if="calendarMounted" class="sc-calendar-layer" :inert="settingsOpen">
     <!-- 第 1 行：极简 50px 顶栏（按住空白处/标题区可自由拖动窗口，双击可最大化/还原） -->
     <header
       class="sc-header" :inert="!!detailItem"
@@ -87,7 +89,8 @@
           <span v-if="progress.running" class="sc-ico-live" />
         </button>
 
-        <button type="button" class="sc-icon-btn" title="插件设置" @click="emit('switch')">
+        <button ref="settingsButton" type="button" class="sc-icon-btn" title="插件设置" aria-label="插件设置"
+          @pointerenter="settingsSource.prime" @focus="settingsSource.prime" @click="openSettings">
           <v-icon icon="mdi-cog-outline" size="17" />
         </button>
         <button
@@ -475,6 +478,12 @@
       </div>
     </transition>
 
+    </div>
+
+    <Config v-if="settingsOpen" ref="settingsPanel" :api="api" :source="settingsSource"
+      @saved="settingsSaved" @back="returnToCalendar" @cancel="calendarMounted ? returnToCalendar() : emit('close')" @close="emit('close')"
+      @drag="onHeaderMouseDown" @maximize="onHeaderDblClick" />
+
     <!-- 左侧、右侧、底边与右下角自由缩放窗口手柄 -->
     <template v-if="!isMaximized">
       <div class="sc-resize-n" title="拖动调整高度" @mousedown.stop.prevent="onResizeMouseDown($event, 'n')" />
@@ -489,6 +498,8 @@
 <script setup>
 import { ref, onBeforeUnmount, nextTick, shallowRef, computed, onMounted, onUnmounted, watch } from 'vue'
 import { fitWindow, resizeWindow, windowSize, lockHost, protectStyles } from './window.js'
+import Config from './Config.vue'
+import { createSettingsSource } from './settingsSource.js'
 import PerfStats from './PerfStats.vue'
 import ReleaseStrip from './ReleaseStrip.vue'
 import PosterWall from './PosterWall.vue'
@@ -496,10 +507,47 @@ import CinemaPanel from './CinemaPanel.vue'
 import { releaseWeeks, selectItems, slicePremiereBench } from './calendar.js'
 
 const props = defineProps({
-  model: { type: Object, default: () => ({}) },
+  startInSettings: Boolean,
+  initialConfig: Object,
   api: { type: Object, default: () => ({}) },
 })
-const emit = defineEmits(['action', 'switch', 'close', 'layout'])
+const emit = defineEmits(['action', 'close', 'layout'])
+
+const settingsOpen = ref(props.startInSettings)
+const calendarMounted = ref(!props.startInSettings)
+const settingsButton = ref(null)
+const settingsPanel = ref(null)
+const settingsSource = createSettingsSource({ get: path => props.api.get(path) })
+let settingsChanged = false
+if (props.startInSettings && Array.isArray(props.initialConfig?.libraries) && props.initialConfig.cron) {
+  settingsSource.saved(props.initialConfig)
+}
+
+function openSettings() {
+  if (detailItem.value || settingsOpen.value) return
+  showFilterPop.value = false
+  settingsOpen.value = true
+}
+
+function settingsSaved(config) {
+  settingsSource.saved(config)
+  settingsChanged = true
+}
+
+async function returnToCalendar() {
+  if (!settingsOpen.value || settingsPanel.value?.saving) return
+  const first = !calendarMounted.value
+  settingsOpen.value = false
+  calendarMounted.value = true
+  if (first || settingsChanged) {
+    settingsChanged = false
+    refresh()
+    if (activeTab.value === 'logs') fetchLogs()
+  }
+  await nextTick()
+  if (!disposed && !settingsOpen.value) settingsButton.value?.focus({ preventScroll: true })
+}
+
 
 const DEFAULT_LIBRARIES = ['外语影片', '外语剧集', '日韩剧集', '华语电影', '华语剧集', '动画电影', '动画剧集']
 
@@ -532,7 +580,7 @@ const showStats = ref(false)
 const showFilterPop = ref(false)
 const searchFocused = ref(false)
 
-const version = ref('1.6.0')
+const version = ref('1.6.1')
 const isDragging = ref(false)
 const isMaximized = ref(false)
 const graphCoverage = ref(null)
@@ -820,7 +868,7 @@ const failed = ref(false)
 
 function schedule(delay) {
   clearTimeout(pollTimer)
-  if (disposed || document.hidden) return
+  if (disposed || document.hidden || !calendarMounted.value) return
   if (polling) { pendingPoll = true; return }
   const interval = progress.value.running ? 2200 : syncing ? 1200 : failed.value ? 5000 : 30000
   pollTimer = setTimeout(poll, delay ?? interval)
@@ -889,7 +937,7 @@ async function fetchLogs() {
 }
 
 async function poll() {
-  if (disposed || document.hidden || polling) return
+  if (disposed || document.hidden || polling || !calendarMounted.value) return
   polling = true
   try {
     const wasRunning = progress.value.running
@@ -1354,6 +1402,15 @@ function onViewportResize() {
 }
 
 function onKeyDown(e) {
+  if (settingsOpen.value) {
+    if (e.key === 'Escape') {
+      e.stopImmediatePropagation()
+      e.preventDefault()
+      if (calendarMounted.value) returnToCalendar()
+      else if (!settingsPanel.value?.saving) emit('close')
+    }
+    return
+  }
   if (e.key === 'Tab' && dialog.value) {
     const nodes = [...dialog.value.querySelectorAll('a, button:not(:disabled)')]
     if (!nodes.length) return
@@ -1394,7 +1451,7 @@ onMounted(() => {
   window.addEventListener('keydown', onKeyDown, true)
   document.addEventListener('visibilitychange', onVisibility)
   window.addEventListener('pagehide', persistView)
-  refresh()
+  if (calendarMounted.value) refresh()
 })
 onUnmounted(() => {
   disposed = true
@@ -1416,6 +1473,8 @@ onUnmounted(() => {
 <style scoped src="./theme.css"></style>
 <style scoped>
 .sc-root { display: flex; flex-direction: column; position: relative; min-height: 0; container-type: size; overflow: hidden; padding: 0 18px 9px }
+.sc-calendar-layer { display:flex; flex-direction:column; flex:1; min-height:0 }
+.sc-calendar-layer[inert] { visibility:hidden; pointer-events:none }
 .sc-header, .sc-brand, .sc-seg, .sc-seg-btn, .sc-actions, .sc-toolbar, .sc-toolbar-right,
 .sc-sub-seg, .sc-sub-btn, .sc-lib-scroll, .sc-lib-pill, .sc-status-pill, .sc-search,
 .sc-logs-bar, .sc-logs-title, .sc-logs-ops, .sc-progress-meta, .sc-modal-actions {

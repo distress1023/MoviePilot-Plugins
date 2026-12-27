@@ -1,3 +1,4 @@
+import { createSettingsSource, settingsDraft } from '../src/components/settingsSource.js'
 import { fitWindow, windowSize, resizeWindow } from '../src/components/window.js'
 import { validNumber } from '../src/components/numbers.js'
 import test from 'node:test'
@@ -217,4 +218,51 @@ test('digital availability and vote confidence count only when credible', () => 
   assert.ok(rank({ digital_date: '2026-12-30' }) > rank({ digital_date: '2026-12-31' }))
   assert.ok(rank({ origin: 'sequel' }) > rank({ origin: 'related' }))
   assert.match(decodeURIComponent(posterUrl({poster_path:'/hero.jpg'}, 'wide')), /w1280\/hero.jpg/)
+})
+
+test('hover, click and repeated visits share a read within one window only', async () => {
+  const paths = []
+  const api = { get: async path => {
+    paths.push(path)
+    return { success: true, data: { config: { enabled: true }, available_libraries: ['外语影片'] } }
+  } }
+  const source = createSettingsSource(api)
+  source.prime()
+  const result = await Promise.all([source.read(), source.read()])
+  assert.equal(result[0], result[1])
+  await source.read()
+  await Promise.all([source.libraries(), source.libraries()])
+  assert.deepEqual(paths, ['plugin/SequelCalendar/config', 'plugin/SequelCalendar/libraries'])
+  await createSettingsSource(api).read()
+  assert.equal(paths.length, 3)
+})
+
+test('saved settings supersede a slow in-flight read', async () => {
+  let release
+  const source = createSettingsSource({ get: () => new Promise(resolve => { release = resolve }) })
+  const slow = source.read()
+  await Promise.resolve()
+  source.saved({ enabled: false })
+  release({ success: true, data: { config: { enabled: true } } })
+  await slow
+  assert.equal((await source.read()).config.enabled, false)
+})
+
+test('failed reads are retryable and do not cache default settings', async () => {
+  let calls = 0
+  const source = createSettingsSource({ get: async () => ++calls === 1
+    ? { success: false } : { success: true, data: { config: { enabled: true } } } })
+  await assert.rejects(source.read())
+  assert.equal((await source.read()).config.enabled, true)
+  assert.equal(calls, 2)
+})
+
+test('a discarded settings draft cannot mutate the host model or a later visit', () => {
+  const defaults = { enabled: true, max_workers: 4, libraries: ['外语剧集'] }
+  const saved = { enabled: false, libraries: ['动画电影'], unrelated: 'ignored' }
+  const draft = settingsDraft(defaults, saved)
+  draft.enabled = true
+  draft.libraries.push('华语电影')
+  assert.deepEqual(settingsDraft(defaults, saved), { enabled: false, max_workers: 4, libraries: ['动画电影'] })
+  assert.deepEqual(defaults.libraries, ['外语剧集'])
 })

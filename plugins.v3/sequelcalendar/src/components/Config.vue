@@ -1,19 +1,22 @@
 <template>
-  <div ref="root" class="sc-shell sc-settings">
-    <header>
-      <svg class="sc-mark" aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+  <div ref="root" class="sc-settings" tabindex="-1" role="region" aria-label="日历设置">
+    <header @mousedown="emit('drag', $event)" @dblclick="emit('maximize', $event)">
+      <svg width="29" height="29" class="sc-mark" aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
             <rect x="3" y="6" width="26" height="23" rx="7" fill="currentColor" fill-opacity=".08"/>
             <path d="M10 3v6m12-6v6M4 13h24"/>
             <path d="M14 17l7 4-7 4z" fill="currentColor" stroke-linejoin="round"/>
           </svg>
       <div><h2>日历设置</h2><small>扫描只更新日历，订阅由你手动添加</small></div>
-      <button class="sc-btn back" :disabled="saving" @click="emit('switch')"><v-icon icon="mdi-arrow-left" size="15" />返回日历</button>
+      <button class="sc-btn back" :disabled="saving" @click="emit('back')"><v-icon icon="mdi-arrow-left" size="15" />返回日历</button>
       <button class="sc-icon-btn" aria-label="关闭" :disabled="saving" @click="emit('close')"><v-icon icon="mdi-close" size="18" /></button>
     </header>
-    <div v-if="!ready" class="state" role="status">
-      <v-icon :icon="msg.text ? 'mdi-cloud-alert-outline' : 'mdi-tune'" size="28" />
-      <span>{{ msg.text || '正在读取设置…' }}</span>
-      <button v-if="msg.text" class="sc-btn" @click="load">重新加载</button>
+    <div v-if="!ready && !msg.text" class="settings-placeholder" aria-label="正在读取设置" role="status">
+      <div v-for="n in 5" :key="n"><b /><span v-for="i in (n === 1 ? 1 : 4)" :key="i" /></div>
+    </div>
+    <div v-else-if="!ready" class="state" role="alert">
+      <v-icon icon="mdi-cloud-alert-outline" size="28" />
+      <span>{{ msg.text }}</span>
+      <button class="sc-btn" @click="load">重新加载</button>
     </div>
     <template v-else>
       <div class="panels">
@@ -53,7 +56,7 @@
       <footer>
         <button class="sc-btn" :disabled="saving" @click="save(true)"><v-icon icon="mdi-radar" size="15" />保存并扫描</button>
         <button class="sc-btn" :disabled="saving" title="忽略续集缓存，重新读取 TMDB" @click="save(true,true)">全量刷新</button>
-        <button class="sc-btn cancel" :disabled="saving" @click="emit('close')">取消</button>
+        <button class="sc-btn cancel" :disabled="saving" @click="emit('cancel')">取消</button>
         <button class="sc-btn sc-btn-primary" :disabled="saving" @click="save()">{{ saving ? '保存中…' : '保存设置' }}</button>
       </footer>
     </template>
@@ -61,16 +64,17 @@
 </template>
 <script setup>
 import { fields, validNumber } from './numbers.js'
-import { lockHost } from './window.js'
+import { settingsDraft } from './settingsSource.js'
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 
 const props = defineProps({
-  model: { type: Object, default: () => ({}) },
+  source: { type: Object, required: true },
   api: { type: Object, default: () => ({}) },
 })
-const emit = defineEmits(['action', 'switch', 'close', 'layout'])
+const emit = defineEmits(['back', 'cancel', 'close', 'saved', 'drag', 'maximize'])
 
 const saving = ref(false)
+defineExpose({ saving })
 const ready = ref(false)
 const availableLibraries = ref([
   '外语影片',
@@ -134,22 +138,17 @@ function bump(key, dir) {
   const n = validNumber(key, config.value[key]) ? config.value[key] + step * dir : min
   config.value[key] = Math.min(max, Math.max(min, +n.toFixed(1)))
 }
-let disposed = false, restore
-emit('layout', { maxWidth: '930px' })
+let disposed = false
 async function load() {
   msg.value.text = ''
   try {
-    const res = await props.api.get('plugin/SequelCalendar/config')
-    const data = res?.data
-    if (!res?.success || !data?.config) throw new Error()
+    const data = await props.source.read()
     if (disposed) return
-    const libs = data.config.libraries
-    config.value = { ...config.value, ...data.config, libraries: Array.isArray(libs) && libs.length ? [...libs] : [...config.value.libraries] }
+    config.value = settingsDraft(config.value, data.config)
     if (Array.isArray(data.available_libraries) && data.available_libraries.length) availableLibraries.value = data.available_libraries
     ready.value = true
-    const result = await props.api.get('plugin/SequelCalendar/libraries')
-    const names = result?.data?.available_libraries
-    if (!disposed && Array.isArray(names) && names.length) availableLibraries.value = names
+    const names = await props.source.libraries()
+    if (!disposed && names.length) availableLibraries.value = names
   } catch {
     if (!disposed && !ready.value) msg.value = { text: '暂时无法读取设置，请重试', type: 'error' }
   }
@@ -171,34 +170,44 @@ async function save(runNow = false, forceRefresh = false) {
       msg.value = { text: res?.message || '无法保存，请稍后重试', type: 'error' }
       return
     }
-    config.value = { ...config.value, ...res.data }
+    config.value = settingsDraft(config.value, res.data || {})
+    emit('saved', res.data)
     msg.value = { type: 'success', text: res.message || '设置已保存' }
-    if (runNow && res.started) emit('switch')
+    if (runNow && res.started) {
+      saving.value = false
+      emit('back')
+    }
   } catch {
     if (!disposed) msg.value = { text: '保存请求失败，请重新读取设置确认', type: 'error' }
   } finally { saving.value = false }
 }
 onMounted(() => {
-  restore = lockHost(root.value)
+  root.value.focus({ preventScroll: true })
   load()
 })
 onUnmounted(() => {
   disposed = true
-  restore?.()
 })
 </script>
 <style scoped src="./theme.css"></style>
 <style scoped>
-.sc-settings { display: flex; flex-direction: column; height: min(84dvh, calc(100dvh - 80px), 830px); overflow: hidden }
+.sc-settings {
+  --edge: max(20px, (100% - 1080px) / 2);
+  position:absolute; inset:0; display:flex; flex-direction:column; min-height:0; overflow:hidden;
+  background:radial-gradient(ellipse 62% 75% at 0 0,#46337436,transparent 85%),#15141e;
+  outline:none !important
+}
+header { cursor:grab; user-select:none }
+header:active { cursor:grabbing }
 header,footer,h3,.choice,.number-row,.chips,.chips button,.stepper { display: flex; align-items: center; gap: 9px }
-header,footer { flex: none; padding: 16px 22px; border-bottom: 1px solid var(--line) }
+header,footer { flex: none; padding: 16px var(--edge); border-bottom: 1px solid var(--line) }
 h2,h3 { margin: 0; font-weight: 630 }
 h2 { font-size: 18px }
 h3 { font-size: 14px; margin-bottom: 9px }
 h3 i { color: var(--violet) }
 .back,.cancel,h3 small { margin-left: auto }
 small { display: block; font-size: 11.5px; color: var(--hint); font-weight: 400; margin-top: 2px }
-.panels { padding: 16px 20px 24px; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; overflow: auto; overscroll-behavior: contain; flex: 1 }
+.panels { padding: 16px var(--edge) 24px; display: grid; align-content:start; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; overflow: auto; overscroll-behavior: contain; flex: 1 }
 section { background: linear-gradient(150deg,#ffffff08,#ffffff04); border: 1px solid var(--line); border-radius: 15px; padding: 16px 18px 10px; box-shadow: inset 0 1px 0 #ffffff08 }
 .libraries { grid-column: 1/-1; padding-bottom: 16px }
 .chips { flex-wrap: wrap; gap: 7px }
@@ -221,14 +230,19 @@ section { background: linear-gradient(150deg,#ffffff08,#ffffff04); border: 1px s
 .stepper input::-webkit-inner-spin-button { appearance: none }
 .stepper input[aria-invalid=true],.notice.error { color: #ffacb6 }
 #sc-cron { width: 124px; font-family: Consolas,monospace }
+.settings-placeholder { padding:16px var(--edge); display:grid; gap:14px; grid-template-columns:1fr 1fr; overflow:hidden }
+.settings-placeholder div { padding:18px; border-radius:15px; border:1px solid var(--line); background:var(--wash) }
+.settings-placeholder div:first-child { grid-column:1 / -1 }
+.settings-placeholder b,.settings-placeholder span { display:block; background:#dfd5ff10; border-radius:6px; width:90px; height:16px }
+.settings-placeholder span { margin:20px 0 10px; height:24px; width:100%; background:linear-gradient(90deg,#dfd5ff0d 48%,transparent 48% 89%,#dfd5ff12 89%) }
 .state { flex: 1; display: grid; justify-items: center; align-content: center; gap: 14px; color: var(--hint) }
-.notice { font-size: 12px; padding: 7px 20px; background: var(--wash); color: #86dbc3 }
+.notice { font-size: 12px; padding: 7px var(--edge); background: var(--wash); color: #86dbc3 }
 footer { background: #191822ee; border-top: 1px solid var(--line); border-bottom: none; box-shadow: 0 -9px 24px #0001 }
 footer .sc-btn { height: 35px }
 @container (max-width: 680px) {
-  .panels { grid-template-columns: 1fr; padding: 12px }
+  .panels,.settings-placeholder { grid-template-columns: 1fr; padding: 12px }
   header,footer { padding: 12px; gap: 5px; flex-wrap: wrap }
-  header small,.cancel { display: none }
+  header small,footer .cancel { display: none }
   footer .sc-btn { flex: 1; padding: 0 7px }
 }
 </style>

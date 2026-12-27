@@ -28,7 +28,7 @@
 | 插件 | 目录 | 当前版本 | 备注 |
 | :--- | :--- | :---: | :--- |
 | **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.15`** | 115 同名换新、旧版回收重试、无视频目录自下而上清理与入口保护，保留 Gemini 自动切换及 ED2K 定制 |
-| **续集日历 (`SequelCalendar`)** | `plugins.v3/sequelcalendar` | **`v1.6.0`** | 七日排期、剧照与系列进度、值得补齐排序、浏览位置记忆、仅手动点击订阅 |
+| **续集日历 (`SequelCalendar`)** | `plugins.v3/sequelcalendar` | **`v1.6.1`** | 同窗切换、七日排期、剧照与系列进度、值得补齐排序、浏览位置记忆、仅手动点击订阅 |
 | **站点自动签到 (`CustomSiteLogin`)** | `plugins.v3/customsitelogin` | **`v2.0.3`** | 已移除颠影；色花堂恢复 MP CookieCloud 并兼容 `.org`/`.net` |
 | **EmbyRating** | `plugins.v3/embyrating` | **`v1.1.0`** | Emby API 直连双评分库 |
 | **Ed2kFileNotify** | `plugins.v3/ed2kfilenotify` | **`v1.0.0`** | 本地文件 eD2k 链接与通知 |
@@ -54,7 +54,7 @@
 
 ---
 
-## 三点五、续集日历（`SequelCalendar v1.6.0`）架构与维护规范
+## 三点五、续集日历（`SequelCalendar v1.6.1`）架构与维护规范
 
 - **定位与红线**：个人 Emby 媒体库专属续集日历。**严禁自动创建 MoviePilot 订阅**——定时任务仅增量扫描并可选推送提醒，**必须仅在用户手动点击卡片/详情页「订阅」按钮后**，才通过 `POST /plugin/SequelCalendar/subscribe` 调用 `SubscribeChain().add()`。
 - **默认监控的 7 个 Emby 栏目**：`外语影片`、`外语剧集`、`日韩剧集`、`华语电影`、`华语剧集`、`动画电影`、`动画剧集`（自动排除综艺纪录片/B站视频/演唱会/成人库）。
@@ -65,11 +65,11 @@
   - `scanner.py`：先扫剧集并提前落盘、再并发扫电影系列并比对 Collection；支持分层 TTL（已完结剧集 & 5 年以上独立老片 30 天、系列电影 3 天、连载剧 24h）及双通道实时日志。
   - `feeds.py`：Wikidata（衍生/同宇宙，过滤 `wd:Q2155186` 播放档期并取真实 `family_name`）+ AniList（动画关联 + 429 退避）+ TMDB Discover 双轨新片定档（未来定档 + 电影 120 天 / 剧集 90 天近期补漏、7 栏目差异门禁、每栏目 45 条候补池、外语电影 `digital_date` 数字版探测）。
   - `__init__.py`：`get_render_mode() -> ("vue", "dist/assets")`，提供 `/config`、`/items`、`/snapshot`、`/progress`、`/detail`、`/cinema`、`/libraries`、`/logs`、`/logs/clear`、`/subscribe`、`/ignore`、`/ignore/family`、`/scan`、`/stop`、`/sync_subscribes`、`/status` REST API；后台节流（20s）对齐 MP `SubscribeOper` 订阅状态。
-  - `src/components/Page.vue`、`PosterWall.vue`、`PosterCard.vue`、`ReleaseStrip.vue`、`CinemaPanel.vue`、`Config.vue`、`PerfStats.vue`、`calendar.js` 组成 Vue 3 Module Federation 前端：必须通过宿主官方 `emit('layout', { maxWidth })` 控宽，**严禁对 `.v-overlay__content` 写入 `transform`、严禁触发外层 `.v-card-text` 第二滚动条、严禁给卡片群加 `backdrop-filter` 或 `content-visibility: auto`**。
+  - `src/components/Page.vue`、`PosterWall.vue`、`PosterCard.vue`、`ReleaseStrip.vue`、`CinemaPanel.vue`、`Config.vue`、`ConfigEntry.vue`、`settingsSource.js`、`PerfStats.vue`、`calendar.js` 组成 Vue 3 Module Federation 前端：必须通过宿主官方 `emit('layout', { maxWidth })` 控宽，**严禁对 `.v-overlay__content` 写入 `transform`、严禁触发外层 `.v-card-text` 第二滚动条、严禁给卡片群加 `backdrop-filter` 或 `content-visibility: auto`**。
 - **前端改动构建要求**（容器与 fnOS 宿主机均无 Node.js）：
   - 修改 `src/` 后，需在有 Node.js 的本机（Windows 下用 `npm.cmd install && npm.cmd run build`）编译生成 `dist/assets/`（含 `remoteEntry.js`），切勿提交 `node_modules/` 与 `package-lock.json`。
   - 同步到 `/config/local_plugins/JavOrganizer/plugins.v3/sequelcalendar`、`/config/plugin-repo/plugins.v3/sequelcalendar`、`/app/app/plugins/sequelcalendar`，并更新两处 `package.v3.json`（保留 `YingdianSign`），提示用户浏览器 `Ctrl + F5` 强刷加载新联邦 JS。
-- **单元测试与专项交接文档**：全仓当前共 **129 项后端单测**（`tests/test_sequelcalendar*.py` 等）+ **14 项前端单测**（`npm.cmd test`）；提交推送运行 `docker exec moviepilot-v3 bash /config/local_plugins/sync_javorganizer_github.sh "<msg>"`。Codex 全面核查与界面美化专案规范见 `docs/CODEX_SEQUELCALENDAR_REVIEW_AND_UI.md`。
+- **单元测试与专项交接文档**：全仓当前共 **130 项后端单测**（`tests/test_sequelcalendar*.py` 等）+ **18 项前端单测**（`npm.cmd test`）；提交推送运行 `docker exec moviepilot-v3 bash /config/local_plugins/sync_javorganizer_github.sh "<msg>"`。Codex 全面核查与界面美化专案规范见 `docs/CODEX_SEQUELCALENDAR_REVIEW_AND_UI.md`。
 
 ---
 
@@ -194,3 +194,11 @@
 - 修复 22:30 晚间每日汇总中色花堂账号报 `复核异常 (TypeError)`：`review.py` 调用 `notification.format_sehuatang_block(name, uid, row)` 与 `notification.py` 2 参定义不匹配；现改为 `format_sehuatang_block(name, result, uid=None)` 并在异常时输出 `logger.warning`。
 - 顺手修复 AST 核查发现的 `__init__.py` 多站汇总引用缺失的 `notification.format_multi_site_summary`。
 - 同步至仓库、`CustomSiteLogin-share`、`/config/plugin-repo` 与 `/app/app/plugins/customsitelogin`，补充晚间汇总回归单测并热重载验证。
+
+### 2026-12-28（SequelCalendar `v1.6.1` — Codex）
+
+- 从 `9eeeeb5` 开始开发，合并发布时保留了 `19f044a` 的 CustomSiteLogin 变更。用户截图中的四个紫点来自 MP 的 PluginDataDialog 和 PluginConfigDialog。宿主先请求 `plugin/page` 或 `plugin/form` 来确认渲染模式，随后才加载联邦组件。旧版使用宿主 switch 事件，来回切换会销毁、重开弹窗并重复显示加载框。
+- Page 与 ConfigEntry 统一交给 Page 管理弹窗，设置在原窗口内打开。海报墙在设置期间保持挂载、隐藏并禁用交互，返回不丢搜索、滚动、筛选、位置和大小。仅首次显示日历或保存后返回时主动刷新快照，保留既有后台轮询。设置草稿和已保存配置隔离，预读与点击共享正在执行的读取。配置、可用栏目只在窗口内分别短存 30 秒和 5 分钟，失败可重试，保存以服务端返回为准。
+- 保留 MP 两个联邦入口、宿主 layout 控宽和单滚动容器。复用同一份样式和主体代码，移除重复 CSS 引用，前端资源按版本缓存，并行加载联邦辅助模块。首次从 MP 打开插件时，宿主在插件挂载前的加载提示仍可能短暂出现。未修改 MP 宿主、其他插件、订阅逻辑或容器服务。
+- Windows 前端 18/18、Vite 构建、容器日历后端 36/36 与候选文件脱敏预检通过。隔离 Chrome 加载正式构建与 1,664 条真实记录副本，模拟 MP 宿主和设置请求。连续往返 12 轮，宿主 switch 事件为 0，日历快照读取 1 次，保持 3,100 px 滚动位置。验证直接从设置进入、未保存返回、保存并扫描、失败重试和 1440/1024/400 px 视口，未触发生产扫描或订阅。
+- 06:08:23 MP 热加载 v1.6.1 并注册原扫描任务，未见相关错误。仓库、本地市场与运行目录校验一致，保留 YingdianSign。发布脚本执行全仓测试、脱敏扫描及推送。

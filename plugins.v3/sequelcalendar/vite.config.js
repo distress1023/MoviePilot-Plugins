@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite'
+import { version } from './package.json'
 import vue from '@vitejs/plugin-vue'
 import federation from '@originjs/vite-plugin-federation'
 
@@ -10,7 +11,7 @@ export default defineConfig({
       filename: 'remoteEntry.js',
       exposes: {
         './Page': './src/components/Page.vue',
-        './Config': './src/components/Config.vue',
+        './Config': './src/components/ConfigEntry.vue',
       },
       shared: {
         vue: {
@@ -51,20 +52,37 @@ export default defineConfig({
       enforce: 'post',
       generateBundle(_, bundle) {
         const entry = bundle['assets/remoteEntry.js']
-        for (const name of ['Page', 'Config']) {
-          const files = Object.keys(bundle).filter(k => k.startsWith('assets/__federation_expose_' + name + '-'))
-          const chunk = bundle[files.find(k => k.endsWith('.js'))]
-          const css = files.find(k => k.endsWith('.css'))
-          const link = JSON.stringify([css?.split('/').pop()])
-          if (!chunk || !css || !entry?.code.includes(link)) this.error('Missing scoped styles for ' + name)
-          const id = JSON.stringify('sc-style-' + css.split('/').pop())
-          const text = JSON.stringify(String(bundle[css].source))
-          chunk.code = 'if(typeof document!=="undefined"&&!document.getElementById(' + id + ')){' +
-            'const s=document.createElement("style");s.id=' + id + ';s.textContent=' + text +
-            ';document.head.appendChild(s)}\n' + chunk.code
-          entry.code = entry.code.replace(link, '[]')
-          delete bundle[css]
+        const find = (prefix, ext) => Object.keys(bundle).find(f => f.startsWith('assets/' + prefix) && f.endsWith(ext))
+        const page = find('__federation_expose_Page-', '.js')
+        const css = find('__federation_expose_Page-', '.css')
+        const config = find('__federation_expose_Config-', '.js')
+        const shared = find('__federation_fn_import-', '.js')
+        if (!entry || !page || !css || !config || !shared) this.error('Incomplete calendar federation build')
+        const leaf = css.split('/').pop()
+        const link = JSON.stringify([leaf])
+        if (!entry.code.includes(link)) this.error('Missing calendar styles')
+        const id = JSON.stringify('sc-style-' + leaf)
+        const text = JSON.stringify(String(bundle[css].source))
+        bundle[page].code = 'if(typeof document!=="undefined"&&!document.getElementById(' + id + ')){' +
+          'const s=document.createElement("style");s.id=' + id + ';s.textContent=' + text +
+          ';document.head.appendChild(s)}\n' + bundle[page].code
+        // Both exposes now reference the same stylesheet. Neither may request the deleted file.
+        entry.code = entry.code.replaceAll(link, '[]')
+        const html = bundle['index.html']
+        if (html) html.source = String(html.source).split('\n').filter(line => !line.includes(leaf)).join('\n')
+        delete bundle[css]
+
+        // MP only grants immutable caching when the URL carries the current plugin version.
+        // Fetch the helper in parallel. The component still waits for the host to initialize Vue.
+        const versioned = f => './' + f.split('/').pop() + '?v=' + version
+        for (const f of [page, config, shared]) {
+          const name = f.split('/').pop()
+          for (const out of Object.values(bundle)) {
+            if (out.type === 'chunk') out.code = out.code.replaceAll('"./' + name + '"', JSON.stringify(versioned(f)))
+          }
+          if (html) html.source = html.source.replaceAll('/assets/' + name + '"', '/assets/' + name + '?v=' + version + '"')
         }
+        entry.code += '\nimport(' + JSON.stringify(versioned(shared)) + ').catch(()=>{});\n'
       },
     },
   ],
