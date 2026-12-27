@@ -247,7 +247,7 @@ class TestCalendarPerformance(unittest.TestCase):
         self.assertNotIn("poster_url", data["items"][0])
         self.assertEqual(self.plugin.get_detail_api("movie:1")["data"]["overview"], "单独读取简介")
         self.assertFalse(self.plugin.get_detail_api("missing")["success"])
-        self.assertEqual(data["version"], "1.4.2")
+        self.assertEqual(data["version"], "1.4.3")
 
     def test_progress_lightweight_and_single_reader_per_request(self):
         with patch.object(self.store, "_connect", wraps=self.store._connect) as connect:

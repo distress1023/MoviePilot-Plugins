@@ -47,20 +47,20 @@ const from = ref(0)
 const to = ref(0)
 
 const layout = computed(() => {
-  if (!width.value) return { rows: [], columns: 5, height: 0 }
-  // 自适应呼吸感 5~6 列（单卡最小宽 172px + 20px 间距），消除旧版 7 列拥挤感
-  const gapX = 20
-  const gapY = 26
-  const columns = Math.max(2, Math.floor((width.value + gapX) / (172 + gapX)))
+  if (!width.value) return { rows: [], columns: 6, height: 0 }
+  // 舒展紧凑画廊：单卡最小宽 146px + 16px 间距，宽窗一屏可看 7~8 列 × 3 行
+  const gapX = 16
+  const gapY = 20
+  const columns = Math.max(2, Math.floor((width.value + gapX) / (146 + gapX)))
   const cardW = (width.value - gapX * (columns - 1)) / columns
-  // 海报 2:3 + 底部 2 行文字 (9px padding + 18px title + 3px gap + 16px sub = 46px)
-  const height = Math.ceil(cardW * 1.5) + 48
+  // 海报 2:3 + 底部 2 行文字 (8px padding + 18px title + 3px gap + 16px sub = 45px)
+  const height = Math.ceil(cardW * 1.5) + 46
   let y = 0
   const rows = []
   for (const group of props.groups) {
-    const headH = group.monthNum ? 38 : 32
+    const headH = group.monthNum ? 36 : 30
     rows.push({ key: 'head-' + group.key, head: group, y, h: headH })
-    y += headH + 14
+    y += headH + 12
     for (let i = 0; i < group.items.length; i += columns) {
       rows.push({
         key: group.key + '/' + i,
@@ -71,9 +71,9 @@ const layout = computed(() => {
       })
       y += height + gapY
     }
-    y += 10
+    y += 8
   }
-  return { rows, columns, height: Math.max(0, y - 16) }
+  return { rows, columns, height: Math.max(0, y - 14) }
 })
 
 const visible = computed(() => {
@@ -131,7 +131,7 @@ onUnmounted(() => {
 <style scoped>
 .sc-groups { position: relative; overflow-anchor: none; }
 .sc-month-header, .sc-grid { position: absolute; left: 0; right: 0; }
-.sc-grid { display: grid; column-gap: 20px; }
+.sc-grid { display: grid; column-gap: 16px; }
 
 /* 杂志级月份排期标头 + 紫光渐隐分割线 */
 .sc-month-header {

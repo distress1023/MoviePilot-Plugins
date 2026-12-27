@@ -1,7 +1,12 @@
 <template>
   <div ref="rootEl" class="sc-root" @click="closePopoverOutside">
-    <!-- 第 1 行：极简 50px 顶栏（90/8/2 克制法则） -->
-    <header class="sc-header">
+    <!-- 第 1 行：极简 50px 顶栏（按住空白处/标题区可自由拖动窗口，双击可最大化/还原） -->
+    <header
+      class="sc-header"
+      :class="{ dragging: isDragging }"
+      @mousedown="onHeaderMouseDown"
+      @dblclick="onHeaderDblClick"
+    >
       <div class="sc-brand">
         <span class="sc-title">续集日历</span>
         <button
@@ -79,6 +84,14 @@
 
         <button type="button" class="sc-icon-btn" title="插件设置" @click="emit('switch')">
           <v-icon icon="mdi-cog-outline" size="17" />
+        </button>
+        <button
+          type="button"
+          class="sc-icon-btn"
+          :title="isMaximized ? '还原窗口大小' : '最大化窗口'"
+          @click="toggleMaximize"
+        >
+          <v-icon :icon="isMaximized ? 'mdi-window-restore' : 'mdi-window-maximize'" size="16" />
         </button>
         <button type="button" class="sc-icon-btn" title="关闭" @click="emit('close')">
           <v-icon icon="mdi-close" size="17" />
@@ -499,6 +512,13 @@
         {{ toast.text }}
       </div>
     </transition>
+
+    <!-- 右边缘、底边缘与右下角自由缩放窗口手柄 -->
+    <template v-if="!isMaximized">
+      <div class="sc-resize-e" title="拖动调整宽度" @mousedown.stop.prevent="onResizeMouseDown($event, 'e')" />
+      <div class="sc-resize-s" title="拖动调整高度" @mousedown.stop.prevent="onResizeMouseDown($event, 's')" />
+      <div class="sc-resize-handle" title="拖动自由缩放窗口大小" @mousedown.stop.prevent="onResizeMouseDown($event, 'se')" />
+    </template>
   </div>
 </template>
 
@@ -520,7 +540,9 @@ const showStats = ref(false)
 const showFilterPop = ref(false)
 const searchFocused = ref(false)
 
-const version = ref('1.4.2')
+const version = ref('1.4.3')
+const isDragging = ref(false)
+const isMaximized = ref(false)
 const graphCoverage = ref(null)
 const activeTab = ref('upcoming')
 const premiereScope = ref('upcoming') // 新片定档默认看纯未来排期，一键切「近期补漏」
@@ -724,13 +746,15 @@ const groupedItems = computed(() => {
   if (activeTab.value === 'premiere' && premiereScope.value === 'recent') {
     const mDays = options.value.movie_past_days || 120
     const tDays = options.value.tv_past_days || 90
+    const totalRecent = list.length + benchRemaining.value
+    const cntText = benchRemaining.value > 0 ? `已展 ${list.length} / ${totalRecent} 部` : `${list.length} 部`
     return [
       {
         key: 'premiere-recent',
         monthNum: '',
         title: `近期补漏 · 电影近 ${mDays} 天 / 剧集近 ${tDays} 天高关注未入库`,
         tone: 'past',
-        countText: `${list.length} 部`,
+        countText: cntText,
         items: list,
       },
     ]
@@ -1075,17 +1099,150 @@ async function clearLogs() {
 watch(searchQuery, resetScroll)
 watch(sortMode, resetScroll)
 
+// ==================== 宿主弹窗放大、自由拖动与右下角缩放 ====================
+let hostDialog = null
+let hostOrigStyle = null
+const winPos = { x: 0, y: 0 }
+let customWidth = 0
+let customHeight = 0
+let dragStart = null
+let resizeStart = null
+
+function loadWinPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('sc_win_size') || 'null')
+    if (raw && Number(raw.w) >= 720 && Number(raw.h) >= 480) {
+      customWidth = Math.min(window.innerWidth - 32, Number(raw.w))
+      customHeight = Math.min(window.innerHeight - 32, Number(raw.h))
+    }
+  } catch {}
+}
+
+function saveWinPrefs() {
+  if (!customWidth || !customHeight) return
+  try {
+    localStorage.setItem('sc_win_size', JSON.stringify({ w: Math.round(customWidth), h: Math.round(customHeight) }))
+  } catch {}
+}
+
+function applyHostGeometry() {
+  if (!hostDialog) return
+  if (isMaximized.value) {
+    hostDialog.style.width = '96vw'
+    hostDialog.style.maxWidth = '96vw'
+    hostDialog.style.transform = 'translate3d(0px, 0px, 0px)'
+    if (rootEl.value) rootEl.value.style.height = 'calc(92vh - 24px)'
+  } else {
+    const w = customWidth ? `${Math.round(customWidth)}px` : 'min(92vw, 1520px)'
+    hostDialog.style.width = w
+    hostDialog.style.maxWidth = '96vw'
+    hostDialog.style.transform = `translate3d(${Math.round(winPos.x)}px, ${Math.round(winPos.y)}px, 0px)`
+    if (rootEl.value) {
+      rootEl.value.style.height = customHeight ? `${Math.round(customHeight)}px` : 'min(86vh, 1020px)'
+    }
+  }
+}
+
+function onHeaderMouseDown(e) {
+  if (e.button !== 0 || isMaximized.value) return
+  if (e.target.closest('button, input, select, a, nav')) return
+  if (!hostDialog) return
+  e.preventDefault()
+  isDragging.value = true
+  dragStart = { mx: e.clientX, my: e.clientY, ox: winPos.x, oy: winPos.y }
+  window.addEventListener('mousemove', onDragMove)
+  window.addEventListener('mouseup', onDragEnd)
+}
+
+function onDragMove(e) {
+  if (!dragStart) return
+  const maxX = Math.max(200, window.innerWidth * 0.45)
+  const maxY = Math.max(160, window.innerHeight * 0.42)
+  winPos.x = Math.max(-maxX, Math.min(maxX, dragStart.ox + (e.clientX - dragStart.mx)))
+  winPos.y = Math.max(-maxY, Math.min(maxY, dragStart.oy + (e.clientY - dragStart.my)))
+  applyHostGeometry()
+}
+
+function onDragEnd() {
+  isDragging.value = false
+  dragStart = null
+  window.removeEventListener('mousemove', onDragMove)
+  window.removeEventListener('mouseup', onDragEnd)
+}
+
+function onResizeMouseDown(e, dir = 'se') {
+  if (e.button !== 0 || !hostDialog || !rootEl.value) return
+  const dlgRect = hostDialog.getBoundingClientRect()
+  const rootRect = rootEl.value.getBoundingClientRect()
+  resizeStart = {
+    dir,
+    mx: e.clientX,
+    my: e.clientY,
+    w: dlgRect.width,
+    h: rootRect.height,
+  }
+  window.addEventListener('mousemove', onResizeMove)
+  window.addEventListener('mouseup', onResizeEnd)
+}
+
+function onResizeMove(e) {
+  if (!resizeStart) return
+  const dx = e.clientX - resizeStart.mx
+  const dy = e.clientY - resizeStart.my
+  if (resizeStart.dir.includes('e')) {
+    customWidth = Math.max(720, Math.min(window.innerWidth - 28, resizeStart.w + dx * 1.6))
+  }
+  if (resizeStart.dir.includes('s')) {
+    customHeight = Math.max(460, Math.min(window.innerHeight - 44, resizeStart.h + dy))
+  }
+  applyHostGeometry()
+}
+
+function onResizeEnd() {
+  resizeStart = null
+  window.removeEventListener('mousemove', onResizeMove)
+  window.removeEventListener('mouseup', onResizeEnd)
+  saveWinPrefs()
+}
+
+function onHeaderDblClick(e) {
+  if (e.target.closest('button, input, select, a, nav')) return
+  toggleMaximize()
+}
+
+function toggleMaximize() {
+  isMaximized.value = !isMaximized.value
+  applyHostGeometry()
+}
+
 function onVisibility() {
   if (document.hidden) clearTimeout(pollTimer)
   else schedule(0)
 }
 
 onMounted(() => {
+  loadWinPrefs()
+  hostDialog = rootEl.value?.closest('.v-overlay__content') || null
+  if (hostDialog) {
+    hostOrigStyle = {
+      width: hostDialog.style.width,
+      maxWidth: hostDialog.style.maxWidth,
+      transform: hostDialog.style.transform,
+    }
+    applyHostGeometry()
+  }
   document.addEventListener('visibilitychange', onVisibility)
   refresh()
 })
 onUnmounted(() => {
   disposed = true
+  onDragEnd()
+  onResizeEnd()
+  if (hostDialog && hostOrigStyle) {
+    hostDialog.style.width = hostOrigStyle.width
+    hostDialog.style.maxWidth = hostOrigStyle.maxWidth
+    hostDialog.style.transform = hostOrigStyle.transform
+  }
   document.removeEventListener('visibilitychange', onVisibility)
   clearTimeout(pollTimer)
   if (toastTimer) clearTimeout(toastTimer)
@@ -1114,12 +1271,12 @@ onUnmounted(() => {
   position: relative;
   display: flex;
   flex-direction: column;
-  height: min(82vh, 840px);
-  min-height: 520px;
+  height: min(86vh, 1020px);
+  min-height: 480px;
   padding: 2px 2px 4px;
 }
 
-/* 第 1 行：极简 50px 顶栏 */
+/* 第 1 行：极简 50px 顶栏（支持拖动窗口） */
 .sc-header {
   flex: 0 0 auto;
   display: flex;
@@ -1127,8 +1284,8 @@ onUnmounted(() => {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
-  min-height: 50px;
-  padding: 8px 14px;
+  min-height: 48px;
+  padding: 7px 14px;
   border-radius: 13px;
   background: var(--sc-bg-bar);
   backdrop-filter: blur(16px);
@@ -1136,6 +1293,11 @@ onUnmounted(() => {
   border: 1px solid var(--sc-border);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   margin-bottom: 8px;
+  cursor: grab;
+  user-select: none;
+}
+.sc-header.dragging {
+  cursor: grabbing;
 }
 
 .sc-brand {
@@ -1745,8 +1907,8 @@ onUnmounted(() => {
 /* 骨架与空态 */
 .sc-skel-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
-  gap: 26px 20px;
+  grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
+  gap: 20px 16px;
 }
 .sc-skel-poster {
   aspect-ratio: 2 / 3;
@@ -1967,9 +2129,57 @@ onUnmounted(() => {
 .sc-fade-enter-active, .sc-fade-leave-active { transition: opacity 0.18s ease; }
 .sc-fade-enter-from, .sc-fade-leave-to { opacity: 0; }
 
+/* 右边缘、底边缘与右下角自由缩放手柄 */
+.sc-resize-e {
+  position: absolute;
+  top: 12px;
+  right: -2px;
+  bottom: 20px;
+  width: 7px;
+  cursor: ew-resize;
+  z-index: 38;
+}
+.sc-resize-s {
+  position: absolute;
+  left: 12px;
+  right: 20px;
+  bottom: -2px;
+  height: 7px;
+  cursor: ns-resize;
+  z-index: 38;
+}
+.sc-resize-handle {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 18px;
+  height: 18px;
+  cursor: nwse-resize;
+  z-index: 40;
+  opacity: 0.48;
+  transition: opacity 0.16s ease;
+  background: linear-gradient(
+    135deg,
+    transparent 45%,
+    rgba(255, 255, 255, 0.45) 45%,
+    rgba(255, 255, 255, 0.45) 56%,
+    transparent 56%,
+    transparent 70%,
+    rgba(255, 255, 255, 0.45) 70%,
+    rgba(255, 255, 255, 0.45) 81%,
+    transparent 81%
+  );
+  border-bottom-right-radius: 8px;
+}
+.sc-resize-handle:hover {
+  opacity: 0.98;
+}
+
 /* 小屏单滚动区适配 */
 @media (max-width: 760px) {
-  .sc-root { height: auto; min-height: 0; }
+  .sc-root { height: auto !important; min-height: 0; }
   .sc-results { overflow-y: visible; }
+  .sc-header { cursor: default; }
+  .sc-resize-e, .sc-resize-s, .sc-resize-handle { display: none; }
 }
 </style>
