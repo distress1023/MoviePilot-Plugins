@@ -335,11 +335,14 @@ class TestOwnedCleanup(unittest.TestCase):
             [],
         )
         counts = self.store.get_faceted_counts()["tab_counts"]
-        self.assertEqual(counts["total"], 6)
-        self.assertEqual(counts["ignored"], 3)
+        # Owned rows (103 subscribed, 104 unsubscribed) no longer contribute to total;
+        # muted rows count as ignored like the frontend; unowned 107/203 stay visible.
+        self.assertEqual(counts["total"], 2)
+        self.assertEqual(counts["ignored"], 6)
         self.assertEqual(counts["subscribed"], 3)
-        self.assertEqual(self.store.query_items(tab="calendar", page_size=0)[1], 6)
-        self.assertEqual(self.store.query_items(tab="ignored", page_size=0)[1], 3)
+        self.assertEqual(self.store.query_items(tab="calendar", page_size=0)[1], 2)
+        self.assertEqual(self.store.query_items(tab="ignored", page_size=0)[1], 6)
+        self.assertEqual(self.store.query_items(tab="subscribed", page_size=0)[1], 3)
 
     def test_aborted_scan_keeps_owned_and_zero_miss_repeat_is_idempotent(self):
         self.store.sync_sequel_items([
@@ -429,13 +432,13 @@ class TestOwnedCleanup(unittest.TestCase):
         self.assertTrue(result.get("aborted"))
         self.assertIsNotNone(self.store.get_item("tv:95480:s6"))
 
-    def test_release_metadata_matches_v171(self):
+    def test_release_metadata_matches_v172(self):
         pkg = json.loads((REPO_ROOT / "package.v3.json").read_text(encoding="utf-8"))
-        self.assertEqual(pkg["SequelCalendar"]["version"], "1.7.1")
-        self.assertEqual(SequelCalendar.plugin_version, "1.7.1")
-        self.assertIn("v1.7.1", pkg["SequelCalendar"]["history"])
+        self.assertEqual(pkg["SequelCalendar"]["version"], "1.7.2")
+        self.assertEqual(SequelCalendar.plugin_version, "1.7.2")
+        self.assertIn("v1.7.2", pkg["SequelCalendar"]["history"])
         front = json.loads((PLUGINS_ROOT / "sequelcalendar" / "package.json").read_text(encoding="utf-8"))
-        self.assertEqual(front["version"], "1.7.1")
+        self.assertEqual(front["version"], "1.7.2")
 
 
 if __name__ == "__main__":

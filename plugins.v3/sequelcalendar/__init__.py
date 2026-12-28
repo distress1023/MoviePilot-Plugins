@@ -40,7 +40,7 @@ class SequelCalendar(_PluginBase):
     plugin_name = "续集日历"
     plugin_desc = "追踪 Emby 续集与衍生宇宙，浏览七日排期与系列入库进度。仅手动点击订阅。"
     plugin_icon = "mdi-calendar-star"
-    plugin_version = "1.7.1"
+    plugin_version = "1.7.2"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "sequelcalendar_"

@@ -581,7 +581,7 @@ const showStats = ref(false)
 const showFilterPop = ref(false)
 const searchFocused = ref(false)
 
-const version = ref('1.7.1')
+const version = ref('1.7.2')
 const isDragging = ref(false)
 const isMaximized = ref(false)
 const graphCoverage = ref(null)
@@ -893,7 +893,8 @@ async function refresh() {
     if (revision !== d.revision || JSON.stringify(options.value) !== JSON.stringify(d.options || {})) {
       muted.value = d.muted || {}
       options.value = d.options || options.value
-      rows.value = d.items.map(i => ({ ...i, family_muted: Boolean(muted.value[i.family_key]),
+      rows.value = d.items.map(i => ({ ...i, is_owned: Boolean(i.is_owned ?? i.owned),
+        family_muted: Boolean(muted.value[i.family_key]),
         shelf: i.origin === 'sequel' ? d.shelves?.[i.family_key] : undefined }))
       revision = d.revision
       if (detailItem.value) {

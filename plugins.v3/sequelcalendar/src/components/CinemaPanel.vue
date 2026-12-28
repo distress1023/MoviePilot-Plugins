@@ -93,7 +93,7 @@
 
 <script setup>
 import { computed, ref, watch, nextTick } from 'vue'
-import { badgeInfo, displayTitle, posterUrl } from './calendar.js'
+import { badgeInfo, displayTitle, posterUrl, isOwnedRow } from './calendar.js'
 
 const props = defineProps({ item: Object, rows: Array, today: String, day: Number })
 const emit = defineEmits(['open'])
@@ -114,7 +114,8 @@ function node(part) {
 const members = computed(() => (props.item.members || []).map(node))
 const held = computed(() => members.value.filter(m => m.owned).length)
 const branches = computed(() => {
-  const list = (props.item.branches || []).map(node).filter(p => p.row && !p.row.is_ignored && !p.row.family_muted)
+  const list = (props.item.branches || []).map(node).filter(p => p.row && !p.row.is_ignored && !p.row.family_muted
+    && (!isOwnedRow(p.row) || p.row.item_key === props.item.item_key))
   if (props.item.origin === 'related' && (members.value.length || list.length)) list.unshift(node({
     key: props.item.item_key, title: props.item.title, poster_path: props.item.poster_path, day: props.item.release_date,
   }))

@@ -61,13 +61,21 @@ class SequelStore:
             rows = db.execute("""
                 SELECT item_key, media_type, tmdb_id, season_number, title, original_title,
                        release_date, vote_average, source_library, source_titles, collection_name,
-                       bucket, poster_path, is_subscribed, is_ignored, updated_at, episode_count, first_seen_at,
+                       bucket, poster_path, is_subscribed, is_ignored, is_owned, updated_at, episode_count, first_seen_at,
                        origin, rel_type, relation_label, family_key, family_name, vote_count, popularity, digital_date
                 FROM sequel_items ORDER BY rowid
             """).fetchall()
             shelves = {r[0]: {"held": r[1], "total": r[2], "last": r[3]} for r in db.execute(
                 "SELECT family_key,held,total,last_key FROM series_shelves WHERE total>held")}
-        return {"revision": rev, "shelves": shelves, "graph_coverage": coverage, "last_summary": summary, "muted": muted, "items": [dict(r) for r in rows]}
+        return {"revision": rev, "shelves": shelves, "graph_coverage": coverage, "last_summary": summary, "muted": muted, "items": [self._item_dict(r) for r in rows]}
+
+    @staticmethod
+    def _item_dict(row) -> Dict[str, Any]:
+        item = dict(row)
+        if "is_owned" in item:
+            item["is_owned"] = int(item.get("is_owned") or 0)
+            item["owned"] = bool(item["is_owned"])
+        return item
 
     def _init_db(self) -> None:
         with self._lock:
@@ -125,6 +133,7 @@ class SequelStore:
                         bucket TEXT NOT NULL DEFAULT 'tbd',
                         is_ignored INTEGER NOT NULL DEFAULT 0,
                         is_subscribed INTEGER NOT NULL DEFAULT 0,
+                        is_owned INTEGER NOT NULL DEFAULT 0,
                         subscribe_id INTEGER,
                         subscribed_at TEXT NOT NULL DEFAULT '',
                         first_seen_at TEXT NOT NULL DEFAULT '',
@@ -175,6 +184,7 @@ class SequelStore:
                     "vote_count": "INTEGER NOT NULL DEFAULT 0",
                     "popularity": "REAL NOT NULL DEFAULT 0",
                     "digital_date": "TEXT NOT NULL DEFAULT ''",
+                    "is_owned": "INTEGER NOT NULL DEFAULT 0",
                 }.items():
                     if name not in columns:
                         conn.execute(f"ALTER TABLE sequel_items ADD COLUMN {name} {spec}")
@@ -537,6 +547,7 @@ class SequelStore:
         keep_keys = set()
         owned_set = None if owned_keys is None else {str(k) for k in owned_keys if k}
         removed_owned: List[str] = []
+        owned_changed = 0
 
         with self._lock:
             conn = self._connect()
@@ -650,9 +661,22 @@ class SequelStore:
                             conn.execute("INSERT OR IGNORE INTO pending_dates VALUES(?)", (key,))
                         newly_discovered.append(dict(it))
 
-                # Emby-confirmed owned keys are retired in the same transaction even
-                # when TMDB misses keep prune_missing disabled for unknown rows.
+                # Emby-confirmed owned keys are tracked per exact key and retired in the
+                # same transaction even when TMDB misses keep prune_missing disabled.
                 if owned_set is not None:
+                    for r in conn.execute("SELECT item_key, is_owned FROM sequel_items").fetchall():
+                        key = str(r["item_key"])
+                        flag = 1 if key in owned_set else 0
+                        if int(r["is_owned"] or 0) != flag:
+                            conn.execute(
+                                "UPDATE sequel_items SET is_owned=? WHERE item_key=?",
+                                (flag, key),
+                            )
+                            owned_changed += 1
+                    conn.execute(
+                        "DELETE FROM pending_dates WHERE item_key IN "
+                        "(SELECT item_key FROM sequel_items WHERE is_owned=1)"
+                    )
                     owned_rows = conn.execute(
                         "SELECT item_key, is_ignored, is_subscribed, family_key "
                         "FROM sequel_items WHERE origin=?",
@@ -671,10 +695,10 @@ class SequelStore:
                             "DELETE FROM sequel_items WHERE item_key=?",
                             [(k,) for k in removed_owned],
                         )
-                        removed_set = set(removed_owned)
+                    if owned_set:
                         newly_discovered = [
                             it for it in newly_discovered
-                            if str(it.get("item_key")) not in removed_set
+                            if str(it.get("item_key")) not in owned_set
                         ]
                 removed_set = set(removed_owned)
 
@@ -696,6 +720,7 @@ class SequelStore:
                 total_cnt = conn.execute("SELECT count(*) FROM sequel_items WHERE origin='sequel' AND is_ignored=0").fetchone()[0]
                 if stats is not None:
                     stats["owned_removed"] = len(removed_owned)
+                    stats["owned_changed"] = owned_changed
                 return newly_discovered, int(total_cnt)
             finally:
                 conn.close()
@@ -712,7 +737,8 @@ class SequelStore:
         with self.reader() as db:
             return [dict(r) for r in db.execute("""
                 SELECT i.* FROM sequel_items i JOIN pending_dates p ON i.item_key=p.item_key
-                WHERE NOT i.is_ignored AND NOT i.is_subscribed AND i.origin != 'premiere'
+                WHERE NOT i.is_ignored AND NOT i.is_subscribed AND NOT i.is_owned
+                AND i.origin != 'premiere'
                 AND i.family_key NOT IN (SELECT family_key FROM muted_families)
             """) if valid_day(r["release_date"]) and r["poster_path"]]
 
@@ -732,7 +758,7 @@ class SequelStore:
     def get_item(self, item_key: str) -> Optional[Dict[str, Any]]:
         with self.reader() as conn:
             row = conn.execute("SELECT * FROM sequel_items WHERE item_key=?", (str(item_key),)).fetchone()
-            return dict(row) if row else None
+            return self._item_dict(row) if row else None
 
     def set_ignored(self, item_key: str, ignored: bool) -> bool:
         with self._lock:
@@ -804,17 +830,22 @@ class SequelStore:
         where: List[str] = []
         params: List[Any] = []
         if tab == "ignored":
-            where.append("is_ignored = 1")
+            where.append("(is_ignored = 1 OR family_key IN (SELECT family_key FROM muted_families))")
         elif tab is not None:
             where.append("is_ignored = 0")
-            if tab == "upcoming":
-                where.append("bucket = 'upcoming'")
-            elif tab == "released":
-                where.append("bucket = 'released'")
-            elif tab == "tbd":
-                where.append("bucket = 'tbd'")
-            elif tab == "subscribed":
+            where.append("family_key NOT IN (SELECT family_key FROM muted_families)")
+            if tab == "subscribed":
+                # Owned rows stay visible here while the MP subscription is valid.
                 where.append("is_subscribed = 1")
+            else:
+                # Owned rows never mix into pending, upcoming, tbd or calendar views.
+                where.append("is_owned = 0")
+                if tab == "upcoming":
+                    where.append("bucket = 'upcoming'")
+                elif tab == "released":
+                    where.append("bucket = 'released'")
+                elif tab == "tbd":
+                    where.append("bucket = 'tbd'")
 
         if media_type in ("movie", "tv"):
             where.append("media_type = ?")
@@ -865,14 +896,20 @@ class SequelStore:
             # 1. Tab counts (filtered by media_type + library + search)
             w_tab, p_tab = self._build_where(tab=None, media_type=media_type, library=library, search=search)
             rows_tab = conn.execute(
-                f"SELECT bucket, is_ignored, is_subscribed, count(*) AS cnt FROM sequel_items{w_tab} "
-                "GROUP BY bucket, is_ignored, is_subscribed",
+                f"SELECT bucket, is_ignored, is_subscribed, is_owned, "
+                "EXISTS(SELECT 1 FROM muted_families f WHERE f.family_key = sequel_items.family_key) AS is_muted, "
+                f"count(*) AS cnt FROM sequel_items{w_tab} "
+                "GROUP BY bucket, is_ignored, is_subscribed, is_owned, is_muted",
                 p_tab,
             ).fetchall()
             for r in rows_tab:
                 cnt = int(r["cnt"])
-                if int(r["is_ignored"] or 0):
+                if int(r["is_ignored"] or 0) or int(r["is_muted"] or 0):
                     tab_counts["ignored"] += cnt
+                    continue
+                if int(r["is_owned"] or 0):
+                    if int(r["is_subscribed"] or 0):
+                        tab_counts["subscribed"] += cnt
                     continue
                 tab_counts["total"] += cnt
                 if int(r["is_subscribed"] or 0):
@@ -955,4 +992,4 @@ class SequelStore:
                     f"SELECT * FROM sequel_items{where_sql} {order_sql} LIMIT ? OFFSET ?",
                     params + [lim, offset],
                 ).fetchall()
-            return [dict(r) for r in rows], total
+            return [self._item_dict(r) for r in rows], total

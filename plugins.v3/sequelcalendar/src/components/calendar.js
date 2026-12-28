@@ -52,11 +52,16 @@ export function completionNote(item) {
   return text + '  ·  已入库 ' + shelf.held + '/' + shelf.total
 }
 
+export function isOwnedRow(row) {
+  return Boolean(row && (row.is_owned ?? row.owned))
+}
+
 export function releaseWeeks(items, today) {
   const dayMs = 86400000
   const first = Date.parse(today) + dayMs
   const weeks = new Map()
   for (const item of items) {
+    if (isOwnedRow(item)) continue
     const offset = (Date.parse(item.release_date) - first) / dayMs
     if (!Number.isInteger(offset) || offset < 0) continue
     const start = first + Math.floor(offset / 7) * 7 * dayMs
@@ -149,6 +154,8 @@ export function selectItems(rows, tab, type, library, search, sort, opts = {}) {
     if (matches && !matches(row)) continue
     const fresh = row.origin === 'premiere'
     const ignored = row.is_ignored || row.family_muted
+    const owned = isOwnedRow(row)
+    const subscribed = Boolean(row.is_subscribed)
     let bucket = row.bucket
     if (day) {
       const d = row.release_date
@@ -185,10 +192,13 @@ export function selectItems(rows, tab, type, library, search, sort, opts = {}) {
       }
       if (ignored) {
         tabs.ignored++
+      } else if (owned) {
+        // Emby-confirmed owned rows only contribute to the subscribed tab/count.
+        if (subscribed) tabs.subscribed++
       } else {
         tabs.total++
         if (eligible) tabs[status]++
-        if (row.is_subscribed) tabs.subscribed++
+        if (subscribed) tabs.subscribed++
         if (fresh) {
           premiereScopes.all++
           if (bucket === 'upcoming') premiereScopes.upcoming++
@@ -200,7 +210,9 @@ export function selectItems(rows, tab, type, library, search, sort, opts = {}) {
     }
 
     const category = tab === 'ignored' ? ignored :
-      !ignored && scopeOK && (tab === 'calendar' || (eligible && tab === status) || (tab === 'subscribed' && row.is_subscribed))
+      ignored ? false :
+      owned ? (tab === 'subscribed' && subscribed) :
+      scopeOK && (tab === 'calendar' || (eligible && tab === status) || (tab === 'subscribed' && subscribed))
 
     if (!category) continue
     if (lib) { types.all++; types[row.media_type]++ }
@@ -220,6 +232,7 @@ export function slicePremiereBench(items, perLibrary = 40, extra = 0, dismissedI
   const visible = []
   let benchRemaining = 0
   for (const it of items) {
+    if (isOwnedRow(it)) continue
     if (it.origin === 'premiere' && it.bucket === 'released') {
       const lib = benchKey(it)
       const dismissed = Math.max(0, Number(dismissedInSession[lib] || 0))

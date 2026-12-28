@@ -302,3 +302,128 @@ test('unrated and voted candidates do not take each other’s seats', () => {
   assert.deepEqual(result.visible.map(i=>i.item_key),[0,2])
   assert.equal(result.benchRemaining,2)
 })
+
+const ownedRows = [
+  { item_key: 'tv:95480:s6', title: '流人', media_type: 'tv', source_library: '外语剧集', origin: 'sequel',
+    bucket: 'released', release_date: '2026-09-16', poster_path: '/p', vote_average: 8, vote_count: 100,
+    is_subscribed: 1, is_owned: 1, is_ignored: 0 },
+  { item_key: 'tv:95480:s7', title: '流人', media_type: 'tv', source_library: '外语剧集', origin: 'sequel',
+    bucket: 'upcoming', release_date: '2027-10-01', poster_path: '/p', vote_average: 8, vote_count: 100,
+    is_subscribed: 0, is_owned: 0, is_ignored: 0 },
+  { item_key: 'movie:1457866', title: '已入库电影', media_type: 'movie', source_library: '外语影片', origin: 'sequel',
+    bucket: 'released', release_date: '2026-11-24', poster_path: '/p', vote_average: 7, vote_count: 50,
+    is_subscribed: 1, is_owned: 1, is_ignored: 0 },
+  { item_key: 'tv:888:s1', title: '已入库衍生', media_type: 'tv', source_library: '外语剧集', origin: 'related',
+    bucket: 'released', release_date: '2026-05-01', poster_path: '/p', vote_average: 7, vote_count: 50,
+    is_subscribed: 1, is_owned: 1, is_ignored: 0 },
+  { item_key: 'movie:700', title: '已入库新片', media_type: 'movie', source_library: '外语影片', origin: 'premiere',
+    bucket: 'released', release_date: '2026-12-10', poster_path: '/p', vote_average: 8, vote_count: 100,
+    is_subscribed: 1, is_owned: 1, is_ignored: 0 },
+  { item_key: 'movie:702', title: '已入库待映新片', media_type: 'movie', source_library: '外语影片', origin: 'premiere',
+    bucket: 'upcoming', release_date: '2027-02-02', poster_path: '/p', vote_average: 0, vote_count: 0,
+    is_subscribed: 1, is_owned: 1, is_ignored: 0 },
+  { item_key: 'movie:701', title: '未入库待映新片', media_type: 'movie', source_library: '外语影片', origin: 'premiere',
+    bucket: 'upcoming', release_date: '2027-03-03', poster_path: '/p', vote_average: 0, vote_count: 0,
+    is_subscribed: 0, is_owned: 0, is_ignored: 0 },
+  { item_key: 'tv:555:s1', title: '未入库已订阅', media_type: 'tv', source_library: '外语剧集', origin: 'related',
+    bucket: 'released', release_date: '2026-06-01', poster_path: '/p', vote_average: 7, vote_count: 50,
+    is_subscribed: 1, is_owned: 0, is_ignored: 0 },
+  { item_key: 'tv:556:s1', title: '未入库未订阅', media_type: 'tv', source_library: '外语剧集', origin: 'sequel',
+    bucket: 'released', release_date: '2026-07-01', poster_path: '/p', vote_average: 7, vote_count: 50,
+    is_subscribed: 0, is_owned: 0, is_ignored: 0 },
+]
+const runOwned = (source, tab, opts = {}, type = 'all', lib = 'all', search = '', sort = 'smart') =>
+  selectItems(source, tab, type, lib, search, sort, { today: '2026-12-28', ...opts })
+const keysOf = (source, tab, opts = {}, type = 'all', lib = 'all', search = '') =>
+  runOwned(source, tab, opts, type, lib, search).list.map(r => r.item_key).sort()
+
+test('owned subscribed rows live only in subscribed; unowned S07 stays on its own rules', () => {
+  const subscribed = runOwned(ownedRows, 'subscribed')
+  assert.deepEqual(subscribed.list.map(r => r.item_key).sort(),
+    ['movie:1457866', 'movie:700', 'movie:702', 'tv:555:s1', 'tv:888:s1', 'tv:95480:s6'])
+  assert.deepEqual(subscribed.tabs, { total: 4, upcoming: 1, released: 2, tbd: 0, subscribed: 6, ignored: 0, premiere: 1 })
+  assert.deepEqual(keysOf(ownedRows, 'released'), ['tv:555:s1', 'tv:556:s1'])
+  assert.deepEqual(keysOf(ownedRows, 'upcoming'), ['tv:95480:s7'])
+  // S06 is owned+subscribed; S07 (same show, not owned) remains upcoming independently.
+  assert.deepEqual(keysOf(ownedRows, 'subscribed', {}, 'all', 'all', '流人'), ['tv:95480:s6'])
+  assert.deepEqual(keysOf(ownedRows, 'released', {}, 'all', 'all', '流人'), [])
+  assert.deepEqual(keysOf(ownedRows, 'upcoming', {}, 'all', 'all', '流人'), ['tv:95480:s7'])
+  // Owned+subscribed is absent from calendar and every discovery tab even with aliases.
+  assert.deepEqual(keysOf(ownedRows, 'calendar'), ['movie:701', 'tv:555:s1', 'tv:556:s1', 'tv:95480:s7'])
+  assert.deepEqual(keysOf(ownedRows.map(r => r.item_key === 'movie:700' ? { ...r, is_owned: undefined, owned: true } : r),
+    'premiere'), ['movie:701'])
+})
+
+test('before/after S06 ownership changes pending facets by one but keeps subscribed count', () => {
+  const before = ownedRows.map(r => r.item_key === 'tv:95480:s6' ? { ...r, is_owned: 0 } : r)
+  const old = runOwned(before, 'released', {}, 'tv', '外语剧集')
+  const now = runOwned(ownedRows, 'released', {}, 'tv', '外语剧集')
+  assert.equal(old.list.length, 3)
+  assert.equal(now.list.length, 2)
+  assert.deepEqual(old.list.map(r => r.item_key).sort(), ['tv:555:s1', 'tv:556:s1', 'tv:95480:s6'])
+  assert.deepEqual(now.list.map(r => r.item_key).sort(), ['tv:555:s1', 'tv:556:s1'])
+  assert.equal(old.tabs.released - now.tabs.released, 1)
+  assert.equal(old.types.tv - now.types.tv, 1)
+  assert.equal(old.libraries['外语剧集'] - now.libraries['外语剧集'], 1)
+  assert.equal(old.tabs.subscribed, now.tabs.subscribed)
+  assert.equal(now.tabs.subscribed, 3)
+  assert.equal(old.tabs.total - now.tabs.total, 1)
+})
+
+test('owned rows are excluded from premiere scopes, bench and release weeks', () => {
+  const prem = runOwned(ownedRows, 'premiere')
+  assert.deepEqual(prem.list.map(r => r.item_key), ['movie:701'])
+  assert.deepEqual(prem.premiereScopes, { all: 1, upcoming: 1, recent: 0, unrated: 0, acclaimed: 0 })
+  assert.equal(prem.tabs.premiere, 1)
+  assert.deepEqual(keysOf(ownedRows, 'premiere', { premiereScope: 'recent' }), [])
+  assert.deepEqual(keysOf(ownedRows, 'premiere', { premiereScope: 'acclaimed' }), [])
+  assert.deepEqual(keysOf(ownedRows, 'premiere', { premiereScope: 'all' }), ['movie:701'])
+  // Direct bench slicing never counts owned titles as visible or remaining bench.
+  const bench = slicePremiereBench([
+    { ...ownedRows[4], vote_count: 100 },
+    { ...ownedRows[6] },
+  ], 10)
+  assert.deepEqual(bench.visible.map(r => r.item_key), ['movie:701'])
+  assert.equal(bench.benchRemaining, 0)
+  const weeks = releaseWeeks([
+    { ...ownedRows[5], release_date: '2027-01-05', title: '已入库待映新片' },
+    { ...ownedRows[6], release_date: '2027-01-06', title: '未入库待映新片' },
+  ], '2026-12-28')
+  assert.deepEqual(weeks.flatMap(w => w.flatMap(d => d.titles)), ['未入库待映新片'])
+})
+
+test('owned rows without subscription disappear, ignore and mute still win', () => {
+  const noSub = ownedRows.map(r => r.item_key === 'tv:95480:s6' ? { ...r, is_subscribed: 0 } : r)
+  assert.ok(!keysOf(noSub, 'subscribed').includes('tv:95480:s6'))
+  assert.ok(!keysOf(noSub, 'released').includes('tv:95480:s6'))
+  assert.ok(!keysOf(noSub, 'calendar').includes('tv:95480:s6'))
+  assert.equal(runOwned(noSub, 'released').tabs.subscribed, 5)
+  const ignored = ownedRows.map(r => r.item_key === 'tv:95480:s6' ? { ...r, is_ignored: 1 } : r)
+  assert.deepEqual(keysOf(ignored, 'ignored'), ['tv:95480:s6'])
+  assert.ok(!keysOf(ignored, 'subscribed').includes('tv:95480:s6'))
+  assert.ok(!keysOf(ignored, 'released').includes('tv:95480:s6'))
+  assert.equal(runOwned(ignored, 'subscribed').tabs.ignored, 1)
+  const muted = ownedRows.map(r => r.item_key === 'tv:95480:s6' ? { ...r, family_muted: true } : r)
+  assert.deepEqual(keysOf(muted, 'ignored'), ['tv:95480:s6'])
+  assert.ok(!keysOf(muted, 'subscribed').includes('tv:95480:s6'))
+  assert.ok(!keysOf(muted, 'released').includes('tv:95480:s6'))
+})
+
+test('faceted counts agree for owned data under every tab, type, library and search', () => {
+  for (const tab of ['calendar', 'upcoming', 'released', 'subscribed', 'ignored', 'premiere']) {
+    for (const type of ['all', 'movie', 'tv']) {
+      for (const lib of ['all', '外语影片', '外语剧集']) {
+        for (const search of ['', '流人', '未入库', '已入库']) {
+          const run = (t, m, l) => runOwned(ownedRows, t, {}, m, l, search)
+          const r = run(tab, type, lib)
+          for (const key of ['upcoming', 'released', 'premiere', 'subscribed', 'ignored'])
+            assert.equal(r.tabs[key], run(key, type, lib).list.length, [tab, key, type, lib, search])
+          for (const key of ['all', 'movie', 'tv'])
+            assert.equal(r.types[key], run(tab, key, lib).list.length, [tab, key, type, lib, search])
+          for (const key of ['外语影片', '外语剧集'])
+            assert.equal(r.libraries[key] || 0, run(tab, type, key).list.length, [tab, key, type, lib, search])
+        }
+      }
+    }
+  }
+})

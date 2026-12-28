@@ -396,7 +396,7 @@ class TestCalendarPerformance(unittest.TestCase):
         self.assertNotIn("poster_url", data["items"][0])
         self.assertEqual(self.plugin.get_detail_api("movie:1")["data"]["overview"], "单独读取简介")
         self.assertFalse(self.plugin.get_detail_api("missing")["success"])
-        self.assertEqual(data["version"], "1.7.1")
+        self.assertEqual(data["version"], "1.7.2")
 
     def test_snapshot_includes_coverage_in_the_same_read(self):
         self.store.set_meta_json("graph_coverage", {"cached": 45})

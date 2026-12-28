@@ -603,11 +603,14 @@ class SequelScanner:
             stats=sync_stats,
         )
         owned_removed = int(sync_stats.get("owned_removed") or 0)
+        owned_changed = int(sync_stats.get("owned_changed") or 0)
         if aborted:
             if owned_keys is not None:
                 self._log("扫描已中止，未按 Emby 快照撤下待补齐条目", level="WARN")
         elif confirmed_owned is not None:
             self._log(f"待补齐核对：Emby 确认已入库撤下 {owned_removed} 条，TMDB 缺失 {miss_count} 条")
+            if owned_changed:
+                self._log(f"入库状态更新：{owned_changed} 条条目的 Emby 入库标记已更新")
         if early_new:
             seen_new = {x["item_key"] for x in newly_discovered}
             for x in early_new:
@@ -640,6 +643,7 @@ class SequelScanner:
             "series_scanned": len(series_list),
             "collections_matched": len(col_ids),
             "owned_removed": owned_removed,
+            "owned_status_changed": owned_changed,
             "tmdb_misses": miss_count,
             "tmdb_fetched_movies": fetched_movies,
             "tmdb_fetched_tv": fetched_tvs,
