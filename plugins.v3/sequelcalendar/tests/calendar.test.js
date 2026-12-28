@@ -3,7 +3,8 @@ import { fitWindow, windowSize, resizeWindow } from '../src/components/window.js
 import { validNumber } from '../src/components/numbers.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { releaseWeeks, completionNote, completionRank, selectItems, slicePremiereBench, posterUrl, badgeInfo } from '../src/components/calendar.js'
+import { releaseWeeks, completionNote, completionRank, selectItems, slicePremiereBench, posterUrl, badgeInfo,
+  subscriptionProgressText, subscriptionProgressDetail, UNMATCHED_LIBRARY } from '../src/components/calendar.js'
 
 const rows = [
   ['B', 'movie', '外语影片', 'released', 0, 0, '2025-01-01', 6],
@@ -400,12 +401,13 @@ test('owned rows without subscription disappear, ignore and mute still win', () 
   assert.equal(runOwned(noSub, 'released').tabs.subscribed, 5)
   const ignored = ownedRows.map(r => r.item_key === 'tv:95480:s6' ? { ...r, is_ignored: 1 } : r)
   assert.deepEqual(keysOf(ignored, 'ignored'), ['tv:95480:s6'])
-  assert.ok(!keysOf(ignored, 'subscribed').includes('tv:95480:s6'))
+  // Ignore/mute controls discovery and ignored management, never hides a real MP subscription.
+  assert.ok(keysOf(ignored, 'subscribed').includes('tv:95480:s6'))
   assert.ok(!keysOf(ignored, 'released').includes('tv:95480:s6'))
   assert.equal(runOwned(ignored, 'subscribed').tabs.ignored, 1)
   const muted = ownedRows.map(r => r.item_key === 'tv:95480:s6' ? { ...r, family_muted: true } : r)
   assert.deepEqual(keysOf(muted, 'ignored'), ['tv:95480:s6'])
-  assert.ok(!keysOf(muted, 'subscribed').includes('tv:95480:s6'))
+  assert.ok(keysOf(muted, 'subscribed').includes('tv:95480:s6'))
   assert.ok(!keysOf(muted, 'released').includes('tv:95480:s6'))
 })
 
@@ -426,4 +428,109 @@ test('faceted counts agree for owned data under every tab, type, library and sea
       }
     }
   }
+})
+
+test('subscription progress text covers partial, complete, unknown, movie and unmatched cards', () => {
+  const partial = { status: 'ok', media_type: 'tv', owned_count: 2, total_known: true, total_episodes: 8,
+    complete: false, missing_count: 6, missing_episodes: [3, 4, 5, 6, 7, 8], conflict: false, out_of_range: false, unreliable_range: false }
+  assert.equal(subscriptionProgressText(partial), '已入库 2/8 集')
+  assert.equal(subscriptionProgressDetail(partial), '已入库 2/8 集 · 还缺 6 集（第 3-8 集）')
+  assert.equal(subscriptionProgressText({ ...partial, owned_count: 8, complete: true, missing_count: 0, missing_episodes: [] }), '已收齐 8/8 集')
+  assert.equal(subscriptionProgressText({ ...partial, total_known: false, total_episodes: 0, missing_count: null, missing_episodes: [] }),
+    '已入库 2 集 · 总集数待定')
+  assert.equal(subscriptionProgressText({ status: 'ok', media_type: 'movie', owned_count: 1 }), '已入库')
+  assert.equal(subscriptionProgressText({ status: 'ok', media_type: 'movie', owned_count: 0 }), '未入库')
+  assert.equal(subscriptionProgressText({ status: 'unverified', media_type: 'tv' }), '进度待核实')
+  assert.equal(subscriptionProgressText({ status: 'unverified', media_type: 'tv' }, { match_status: 'unmatched' }), '待匹配 · 进度待核实')
+  const conflict = subscriptionProgressDetail({ ...partial, conflict: true, missing_count: null, missing_episodes: [] })
+  assert.ok(!conflict.includes('已收齐'))
+  assert.ok(conflict.includes('暂不判定收齐'))
+})
+
+const sixteenRows = [
+  ...[1, 2, 3, 4, 5].map(n => ({
+    item_key: `movie:${n}`, title: `已订电影${n}`, media_type: 'movie', source_library: '外语影片',
+    origin: 'sequel', bucket: 'released', release_date: '2026-12-01', poster_path: '/p', vote_average: 7, vote_count: 10,
+    is_subscribed: 1, subscription_only: 0, is_owned: 0, is_ignored: 0,
+  })),
+  ...[6, 7, 8, 9, 10].map(n => ({
+    item_key: `movie:${n}`, title: `独立订阅电影${n}`, media_type: 'movie', source_library: '',
+    origin: 'subscription', bucket: 'tbd', release_date: '', poster_path: n === 10 ? '' : '/p',
+    vote_average: 0, vote_count: 0, is_subscribed: 1, subscription_only: 1, is_owned: 0, is_ignored: 0,
+    progress: { status: 'unverified', media_type: 'movie' },
+  })),
+  ...[11, 12, 13, 14].map(n => ({
+    item_key: `tv:${n}:s1`, title: `已订剧集${n}`, media_type: 'tv', source_library: '外语剧集',
+    origin: 'sequel', bucket: 'upcoming', release_date: '2027-06-01', poster_path: '/p', vote_average: 8, vote_count: 20,
+    is_subscribed: 1, subscription_only: 0, is_owned: 0, is_ignored: 0,
+  })),
+  { item_key: 'tv:15:s1', title: '忽略的已订剧', media_type: 'tv', source_library: '日韩剧集',
+    origin: 'subscription', bucket: 'tbd', release_date: '', poster_path: '', vote_average: 0, vote_count: 0,
+    is_subscribed: 1, subscription_only: 1, is_owned: 0, is_ignored: 1,
+    progress: { status: 'unverified', media_type: 'tv' } },
+  { item_key: 'tv:16:s1', title: '静音的已订剧', media_type: 'tv', source_library: '',
+    origin: 'subscription', bucket: 'tbd', release_date: '', poster_path: '', vote_average: 0, vote_count: 0,
+    is_subscribed: 1, subscription_only: 1, is_owned: 0, family_muted: true,
+    progress: { status: 'unverified', media_type: 'tv' } },
+]
+
+const discoveryRows = [
+  { item_key: 'movie:101', title: '待补齐未订阅', media_type: 'movie', source_library: '外语影片',
+    origin: 'sequel', bucket: 'released', release_date: '2026-11-01', poster_path: '/p', vote_average: 7, vote_count: 10,
+    is_subscribed: 0, subscription_only: 0, is_owned: 0, is_ignored: 0 },
+  { item_key: 'movie:102', title: '待补齐已订阅未入库', media_type: 'movie', source_library: '外语影片',
+    origin: 'sequel', bucket: 'released', release_date: '2026-11-02', poster_path: '/p', vote_average: 7, vote_count: 10,
+    is_subscribed: 1, subscription_only: 0, is_owned: 0, is_ignored: 0 },
+  { item_key: 'movie:103', title: '已入库已订阅', media_type: 'movie', source_library: '外语影片',
+    origin: 'sequel', bucket: 'released', release_date: '2026-11-03', poster_path: '/p', vote_average: 7, vote_count: 10,
+    is_subscribed: 1, subscription_only: 0, is_owned: 1, is_ignored: 0 },
+  { item_key: 'movie:104', title: '发现来源关闭的已订阅', media_type: 'movie', source_library: '外语影片',
+    origin: 'sequel', bucket: 'released', release_date: '2026-11-04', poster_path: '/p', vote_average: 2, vote_count: 1,
+    is_subscribed: 1, subscription_only: 0, is_owned: 0, is_ignored: 0, discovery_visible: 0 },
+]
+
+test('subscribed list stays complete and independent from discovery filters, ignore and mute', () => {
+  const all = { today: '2026-12-29' }
+  const strict = { today: '2026-12-29', future_days: 90, tv_past_days: 14, movie_past_days: 14,
+    show_undated: false, minRating: 9, minVotes: 5000, relation: 'related', premiereScope: 'recent' }
+  const a = selectItems(sixteenRows, 'subscribed', 'all', 'all', '', 'smart', all)
+  const b = selectItems(sixteenRows, 'subscribed', 'all', 'all', '', 'smart', strict)
+  assert.equal(a.list.length, 16)
+  assert.deepEqual(a.list.map(r => r.item_key).sort(), b.list.map(r => r.item_key).sort())
+  assert.equal(a.tabs.subscribed, 16)
+  assert.equal(b.tabs.subscribed, 16)
+  assert.deepEqual(a.types, { all: 16, movie: 10, tv: 6 })
+  assert.equal(Object.values(a.libraries).reduce((x, y) => x + y, 0), 16)
+  assert.equal(a.libraries[UNMATCHED_LIBRARY], 6)
+  // Ignore/mute stay in the real MP subscription list and also remain manageable in ignored.
+  assert.ok(a.list.some(r => r.item_key === 'tv:15:s1'))
+  assert.ok(a.list.some(r => r.item_key === 'tv:16:s1'))
+  const ignored = selectItems(sixteenRows, 'ignored', 'all', 'all', '', 'smart', all)
+  assert.ok(ignored.list.some(r => r.item_key === 'tv:15:s1'))
+  assert.ok(ignored.list.some(r => r.item_key === 'tv:16:s1'))
+  // Search/type/library are the only filters that affect subscribed.
+  assert.deepEqual(selectItems(sixteenRows, 'subscribed', 'movie', 'all', '独立', 'smart', strict).list.map(r => r.item_key).sort(),
+    ['movie:10', 'movie:6', 'movie:7', 'movie:8', 'movie:9'])
+  assert.deepEqual(selectItems(sixteenRows, 'subscribed', 'tv', 'all', '', 'smart', strict).list.map(r => r.item_key).sort(),
+    ['tv:11:s1', 'tv:12:s1', 'tv:13:s1', 'tv:14:s1', 'tv:15:s1', 'tv:16:s1'])
+  assert.deepEqual(selectItems(sixteenRows, 'subscribed', 'all', '外语影片', '', 'smart', strict).list.map(r => r.item_key).sort(),
+    ['movie:1', 'movie:2', 'movie:3', 'movie:4', 'movie:5'])
+  assert.equal(selectItems(sixteenRows, 'subscribed', 'all', UNMATCHED_LIBRARY, '', 'smart', strict).list.length, 6)
+  // Subscription-only cards never add to discovery views/totals; non-owned subscribed can still be discovered.
+  for (const tab of ['calendar', 'upcoming', 'released', 'tbd', 'premiere']) {
+    const r = selectItems(sixteenRows, tab, 'all', 'all', '', 'smart', all)
+    for (const row of r.list) assert.equal(Boolean(row.subscription_only), false, [tab, row.item_key])
+    // Only the nine real discovery rows count; the seven subscription-only cards never do.
+    assert.equal(r.tabs.total, 9)
+  }
+  const joined = sixteenRows.concat(discoveryRows)
+  const released = selectItems(joined, 'released', 'all', 'all', '', 'smart', all)
+  assert.ok(released.list.some(r => r.item_key === 'movie:101'))
+  assert.ok(released.list.some(r => r.item_key === 'movie:102'))
+  assert.ok(!released.list.some(r => r.item_key === 'movie:103'))
+  assert.ok(!released.list.some(r => r.item_key === 'movie:104'))
+  assert.ok(released.list.every(r => !r.subscription_only))
+  const strictReleased = selectItems(joined, 'released', 'all', 'all', '', 'smart', strict)
+  assert.deepEqual(strictReleased.list, [])
+  assert.equal(selectItems(joined, 'subscribed', 'all', 'all', '', 'smart', strict).list.length, 19)
 })

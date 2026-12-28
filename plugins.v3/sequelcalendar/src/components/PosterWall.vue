@@ -23,6 +23,7 @@
           v-for="item in row.items"
           :key="item.item_key"
           :item="item" :explain="explain"
+          :progress="item.progress || null"
           :busy="busyKey === item.item_key"
           :day="day"
           :first="row.first"

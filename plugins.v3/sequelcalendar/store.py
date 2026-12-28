@@ -7,8 +7,18 @@ import sqlite3
 import threading
 import time
 from datetime import datetime, date
+from functools import cmp_to_key
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from .subscriptions import (
+    UNMATCHED_LIBRARY,
+    finalize_progress,
+    format_progress_detail,
+    format_progress_text,
+    normalize_subscriptions,
+    unverified_progress,
+)
 
 
 def valid_day(value):
@@ -51,24 +61,6 @@ class SequelStore:
         conn.execute("INSERT INTO meta_state(key,value) VALUES('revision','1') "
                      "ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1")
 
-    def snapshot(self):
-        # Include ignored rows for local faceting. Keep synopses and internal fields server-side.
-        with self.reader() as db:
-            rev = self.get_meta("revision", "0", conn=db)
-            summary = self.get_meta_json("last_summary", conn=db)
-            coverage = self.get_meta_json("graph_coverage", conn=db)
-            muted = dict(db.execute("SELECT family_key, name FROM muted_families"))
-            rows = db.execute("""
-                SELECT item_key, media_type, tmdb_id, season_number, title, original_title,
-                       release_date, vote_average, source_library, source_titles, collection_name,
-                       bucket, poster_path, is_subscribed, is_ignored, is_owned, updated_at, episode_count, first_seen_at,
-                       origin, rel_type, relation_label, family_key, family_name, vote_count, popularity, digital_date
-                FROM sequel_items ORDER BY rowid
-            """).fetchall()
-            shelves = {r[0]: {"held": r[1], "total": r[2], "last": r[3]} for r in db.execute(
-                "SELECT family_key,held,total,last_key FROM series_shelves WHERE total>held")}
-        return {"revision": rev, "shelves": shelves, "graph_coverage": coverage, "last_summary": summary, "muted": muted, "items": [self._item_dict(r) for r in rows]}
-
     @staticmethod
     def _item_dict(row) -> Dict[str, Any]:
         item = dict(row)
@@ -76,6 +68,278 @@ class SequelStore:
             item["is_owned"] = int(item.get("is_owned") or 0)
             item["owned"] = bool(item["is_owned"])
         return item
+
+    def _subscription_cache_active(self, conn=None) -> bool:
+        return bool(self.get_meta("subscriptions_synced_at", "", conn=conn))
+
+    def _subscription_groups(self, conn) -> Dict[str, Dict[str, Any]]:
+        groups: Dict[str, Dict[str, Any]] = {}
+        try:
+            rows = conn.execute("SELECT * FROM subscriptions ORDER BY sub_id").fetchall()
+        except sqlite3.OperationalError:
+            rows = []
+        for raw in rows:
+            row = dict(raw)
+            key = str(row.get("item_key") or "")
+            if not key:
+                continue
+            card = groups.get(key)
+            if card is None:
+                exact = int(row.get("exact") or 0)
+                card = {
+                    "item_key": key,
+                    "subscription_ids": [],
+                    "subscribe_id": int(row["sub_id"]),
+                    "is_subscribed": 1,
+                    "exact": exact,
+                    "match_status": "matched" if exact else "unmatched",
+                    "media_type": str(row.get("media_type") or ""),
+                    "tmdb_id": int(row.get("tmdb_id") or 0),
+                    "season_number": int(row.get("season_number") or 0),
+                    "name": str(row.get("name") or ""),
+                    "title": str(row.get("name") or ""),
+                    "year": str(row.get("year") or ""),
+                    "type": str(row.get("type") or ""),
+                    "media_source": str(row.get("media_source") or ""),
+                    "media_id": str(row.get("media_id") or ""),
+                    "poster": str(row.get("poster") or ""),
+                    "backdrop": str(row.get("backdrop") or ""),
+                    "vote": float(row.get("vote") or 0),
+                    "description": str(row.get("description") or ""),
+                    "total_episode": int(row.get("total_episode") or 0),
+                    "start_episode": int(row.get("start_episode") or 0),
+                    "lack_episode": row.get("lack_episode"),
+                    "state": str(row.get("state") or ""),
+                    "last_update": str(row.get("last_update") or ""),
+                    "records": [],
+                }
+                groups[key] = card
+            card["subscription_ids"].append(int(row["sub_id"]))
+            card["records"].append(row)
+            for field, source in (("poster", "poster"), ("backdrop", "backdrop"),
+                                  ("description", "description"), ("year", "year"),
+                                  ("name", "name"), ("title", "name")):
+                if not card.get(field) and row.get(source):
+                    card[field] = row.get(source)
+            if not float(card.get("vote") or 0) and float(row.get("vote") or 0):
+                card["vote"] = float(row.get("vote") or 0)
+            if not int(card.get("total_episode") or 0) and int(row.get("total_episode") or 0):
+                card["total_episode"] = int(row.get("total_episode") or 0)
+        return groups
+
+    def subscription_groups(self, conn=None) -> Dict[str, Dict[str, Any]]:
+        with self.reader(conn) as db:
+            return self._subscription_groups(db)
+
+    def _progress_map(self, conn) -> Dict[str, Dict[str, Any]]:
+        out: Dict[str, Dict[str, Any]] = {}
+        try:
+            rows = conn.execute("SELECT item_key, payload, checked_at FROM subscription_progress").fetchall()
+        except sqlite3.OperationalError:
+            rows = []
+        for row in rows:
+            try:
+                payload = json.loads(row["payload"])
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            payload = finalize_progress(payload)
+            payload["checked_at"] = float(row["checked_at"] or 0)
+            out[str(row["item_key"])] = payload
+        return out
+
+    def _ignore_overrides(self, conn) -> Dict[str, int]:
+        try:
+            return {str(r["item_key"]): int(r["is_ignored"] or 0)
+                    for r in conn.execute("SELECT item_key, is_ignored FROM ignored_overrides").fetchall()}
+        except sqlite3.OperationalError:
+            return {}
+
+    @staticmethod
+    def _effective_library(row: Dict[str, Any]) -> str:
+        return str(row.get("source_library") or "").strip() or UNMATCHED_LIBRARY
+
+    def _card_progress(self, card: Dict[str, Any], progress: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        prog = dict(progress) if isinstance(progress, dict) else unverified_progress(str(card.get("media_type") or ""))
+        prog.setdefault("media_type", str(card.get("media_type") or ""))
+        if card.get("match_status") == "unmatched":
+            prog = finalize_progress(prog)
+            prog["text"] = format_progress_text(prog, "unmatched")
+            prog["detail"] = format_progress_detail(prog, "unmatched")
+        else:
+            prog = finalize_progress(prog)
+        return prog
+
+    def _overlay_subscription_row(
+        self, row: Dict[str, Any], card: Dict[str, Any],
+        progress: Optional[Dict[str, Any]], override_ignored: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        out = dict(row)
+        out["is_subscribed"] = 1
+        out["subscribe_id"] = card["subscribe_id"]
+        out["subscription_ids"] = list(card["subscription_ids"])
+        out["subscription_only"] = 0
+        out["exact"] = bool(card["exact"])
+        out["match_status"] = card["match_status"]
+        out["total_episode"] = int(card["total_episode"] or 0)
+        out["start_episode"] = int(card["start_episode"] or 0)
+        out["lack_episode"] = card.get("lack_episode")
+        if not str(out.get("poster_path") or "").strip() and card["poster"]:
+            out["poster_path"] = card["poster"]
+        if not str(out.get("overview") or "").strip() and card["description"]:
+            out["overview"] = card["description"]
+        if not float(out.get("vote_average") or 0) and card["vote"]:
+            out["vote_average"] = round(float(card["vote"]), 1)
+        if not str(out.get("year") or "").strip() and card["year"]:
+            out["year"] = card["year"]
+        if not str(out.get("title") or "").strip() and card["title"]:
+            out["title"] = card["title"]
+        prog = self._card_progress(card, progress)
+        out["progress"] = prog
+        if prog.get("status") == "ok" and int(prog.get("owned_count") or 0) > 0:
+            out["is_owned"] = 1
+        out["owned"] = bool(int(out.get("is_owned") or 0))
+        if override_ignored is not None:
+            out["is_ignored"] = 1 if override_ignored else 0
+        return out
+
+    def _synthetic_subscription_row(
+        self, card: Dict[str, Any], progress: Optional[Dict[str, Any]],
+        override_ignored: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        media_type = str(card.get("media_type") or "")
+        season = int(card.get("season_number") or 0)
+        prog = self._card_progress(card, progress)
+        is_owned = 1 if (prog.get("status") == "ok" and int(prog.get("owned_count") or 0) > 0) else 0
+        row = {
+            "item_key": card["item_key"],
+            "media_type": media_type,
+            "tmdb_id": int(card.get("tmdb_id") or 0),
+            "season_number": season,
+            "title": card.get("title") or card.get("name") or "",
+            "season_name": f"第 {season} 季" if media_type == "tv" and season > 0 else "",
+            "original_title": "",
+            "release_date": "",
+            "year": card.get("year") or "",
+            "status": "待匹配" if card.get("match_status") == "unmatched" else "已订阅",
+            "poster_path": card.get("poster") or "",
+            "vote_average": round(float(card.get("vote") or 0), 1),
+            "overview": card.get("description") or "",
+            "episode_count": int(card.get("total_episode") or 0),
+            "collection_name": "",
+            "source_library": "",
+            "source_titles": "",
+            "bucket": "tbd",
+            "is_ignored": 1 if override_ignored else 0,
+            "is_subscribed": 1,
+            "is_owned": is_owned,
+            "owned": bool(is_owned),
+            "subscribe_id": card["subscribe_id"],
+            "subscribed_at": "",
+            "first_seen_at": "",
+            "updated_at": card.get("last_update") or "",
+            "notified": 0,
+            "origin": "subscription",
+            "rel_type": "",
+            "relation_label": "",
+            "family_key": "",
+            "family_name": "",
+            "vote_count": 0,
+            "popularity": 0.0,
+            "digital_date": "",
+            "subscription_ids": list(card["subscription_ids"]),
+            "subscription_only": 1,
+            "exact": bool(card["exact"]),
+            "match_status": card["match_status"],
+            "progress": prog,
+            "total_episode": int(card.get("total_episode") or 0),
+            "start_episode": int(card.get("start_episode") or 0),
+            "lack_episode": card.get("lack_episode"),
+        }
+        return row
+
+    def _unified_state(self, conn) -> Dict[str, Any]:
+        raw_rows = [self._item_dict(r) for r in conn.execute("SELECT * FROM sequel_items ORDER BY rowid").fetchall()]
+        groups = self._subscription_groups(conn)
+        progress = self._progress_map(conn)
+        overrides = self._ignore_overrides(conn)
+        cache_active = self._subscription_cache_active(conn)
+        by_key: Dict[str, Dict[str, Any]] = {}
+        items: List[Dict[str, Any]] = []
+        for row in raw_rows:
+            key = str(row["item_key"])
+            if key in overrides:
+                row["is_ignored"] = 1 if overrides[key] else 0
+            if cache_active and key not in groups:
+                row["is_subscribed"] = 0
+                row["subscribe_id"] = None
+                row["subscribed_at"] = ""
+            card = groups.get(key)
+            if card:
+                row = self._overlay_subscription_row(row, card, progress.get(key), overrides.get(key))
+            elif row.get("is_subscribed") and key in progress:
+                row["progress"] = progress[key]
+            row["subscription_only"] = 0
+            by_key[key] = row
+            items.append(row)
+        subscriptions: List[Dict[str, Any]] = []
+        for key, card in groups.items():
+            if key in by_key:
+                view = dict(by_key[key])
+                view["subscription_only"] = 0
+            else:
+                view = self._synthetic_subscription_row(card, progress.get(key), overrides.get(key))
+                by_key[key] = view
+            subscriptions.append(view)
+        subscriptions.sort(key=lambda r: (int(r.get("subscribe_id") or 0), str(r.get("item_key") or "")))
+        muted = {r[0] for r in conn.execute("SELECT family_key FROM muted_families").fetchall()}
+        return {
+            "items": items,
+            "subscriptions": subscriptions,
+            "rows": list(by_key.values()),
+            "groups": groups,
+            "progress": progress,
+            "overrides": overrides,
+            "cache_active": cache_active,
+            "muted": muted,
+        }
+
+    def snapshot(self):
+        # Include ignored rows for local faceting. Keep synopses and internal fields server-side.
+        with self.reader() as db:
+            rev = self.get_meta("revision", "0", conn=db)
+            summary = self.get_meta_json("last_summary", conn=db)
+            coverage = self.get_meta_json("graph_coverage", conn=db)
+            muted_map = dict(db.execute("SELECT family_key, name FROM muted_families"))
+            shelves = {r[0]: {"held": r[1], "total": r[2], "last": r[3]} for r in db.execute(
+                "SELECT family_key,held,total,last_key FROM series_shelves WHERE total>held")}
+            state = self._unified_state(db)
+            sync_state = {
+                "synced_at": self.get_meta("subscriptions_synced_at", "", conn=db),
+                "error": self.get_meta("subscriptions_sync_error", "", conn=db),
+                "active": len(state["subscriptions"]),
+            }
+        items = []
+        for row in state["items"]:
+            item = dict(row)
+            item.pop("overview", None)
+            items.append(item)
+        subscriptions = []
+        for row in state["subscriptions"]:
+            item = dict(row)
+            item.pop("overview", None)
+            subscriptions.append(item)
+        return {
+            "revision": rev,
+            "shelves": shelves,
+            "graph_coverage": coverage,
+            "last_summary": summary,
+            "muted": muted_map,
+            "items": items,
+            "subscriptions": subscriptions,
+            "subscription_sync": sync_state,
+        }
 
     def _init_db(self) -> None:
         with self._lock:
@@ -165,6 +429,39 @@ class SequelStore:
                     CREATE TABLE IF NOT EXISTS pending_dates (item_key TEXT PRIMARY KEY);
                     CREATE TABLE IF NOT EXISTS muted_families (
                         family_key TEXT PRIMARY KEY, name TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS subscriptions (
+                        sub_id INTEGER PRIMARY KEY,
+                        item_key TEXT NOT NULL DEFAULT '',
+                        exact INTEGER NOT NULL DEFAULT 0,
+                        media_type TEXT NOT NULL DEFAULT '',
+                        tmdb_id INTEGER NOT NULL DEFAULT 0,
+                        season_number INTEGER NOT NULL DEFAULT 0,
+                        name TEXT NOT NULL DEFAULT '',
+                        year TEXT NOT NULL DEFAULT '',
+                        type TEXT NOT NULL DEFAULT '',
+                        media_source TEXT NOT NULL DEFAULT '',
+                        media_id TEXT NOT NULL DEFAULT '',
+                        poster TEXT NOT NULL DEFAULT '',
+                        backdrop TEXT NOT NULL DEFAULT '',
+                        vote REAL NOT NULL DEFAULT 0,
+                        description TEXT NOT NULL DEFAULT '',
+                        total_episode INTEGER NOT NULL DEFAULT 0,
+                        start_episode INTEGER NOT NULL DEFAULT 0,
+                        lack_episode INTEGER,
+                        state TEXT NOT NULL DEFAULT '',
+                        last_update TEXT NOT NULL DEFAULT '',
+                        username TEXT NOT NULL DEFAULT ''
+                    );
+                    CREATE INDEX IF NOT EXISTS ix_subscriptions_item_key ON subscriptions(item_key);
+                    CREATE TABLE IF NOT EXISTS subscription_progress (
+                        item_key TEXT PRIMARY KEY,
+                        payload TEXT NOT NULL,
+                        checked_at REAL NOT NULL DEFAULT 0
+                    );
+                    CREATE TABLE IF NOT EXISTS ignored_overrides (
+                        item_key TEXT PRIMARY KEY,
+                        is_ignored INTEGER NOT NULL DEFAULT 0
                     );
                     CREATE TABLE IF NOT EXISTS run_logs (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -761,22 +1058,64 @@ class SequelStore:
                 conn.close()
 
     def get_item(self, item_key: str) -> Optional[Dict[str, Any]]:
+        key = str(item_key)
         with self.reader() as conn:
-            row = conn.execute("SELECT * FROM sequel_items WHERE item_key=?", (str(item_key),)).fetchone()
-            return self._item_dict(row) if row else None
+            row = conn.execute("SELECT * FROM sequel_items WHERE item_key=?", (key,)).fetchone()
+            groups = self._subscription_groups(conn)
+            card = groups.get(key)
+            progress = self._progress_map(conn)
+            overrides = self._ignore_overrides(conn)
+            cache_active = self._subscription_cache_active(conn)
+            if row is not None:
+                item = self._item_dict(row)
+                if key in overrides:
+                    item["is_ignored"] = 1 if overrides[key] else 0
+                if cache_active and card is None:
+                    item["is_subscribed"] = 0
+                    item["subscribe_id"] = None
+                    item["subscribed_at"] = ""
+                if card:
+                    item = self._overlay_subscription_row(item, card, progress.get(key), overrides.get(key))
+                elif item.get("is_subscribed") and key in progress:
+                    item["progress"] = progress[key]
+                return item
+            if card:
+                return self._synthetic_subscription_row(card, progress.get(key), overrides.get(key))
+            return None
 
     def set_ignored(self, item_key: str, ignored: bool) -> bool:
+        key = str(item_key)
         with self._lock:
             conn = self._connect()
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 cur = conn.execute(
                     "UPDATE sequel_items SET is_ignored=? WHERE item_key=?",
-                    (1 if ignored else 0, str(item_key)),
+                    (1 if ignored else 0, key),
                 )
+                exists = cur.rowcount > 0
+                if not exists:
+                    sub = conn.execute("SELECT 1 FROM subscriptions WHERE item_key=? LIMIT 1", (key,)).fetchone()
+                    if sub is not None:
+                        exists = True
+                        old = conn.execute(
+                            "SELECT is_ignored FROM ignored_overrides WHERE item_key=?", (key,)
+                        ).fetchone()
+                        new_value = 1 if ignored else 0
+                        if old is None:
+                            conn.execute(
+                                "INSERT INTO ignored_overrides(item_key,is_ignored) VALUES(?,?)",
+                                (key, new_value),
+                            )
+                        elif int(old["is_ignored"] or 0) != new_value:
+                            conn.execute(
+                                "UPDATE ignored_overrides SET is_ignored=? WHERE item_key=?",
+                                (new_value, key),
+                            )
                 if conn.total_changes:
                     self._touch(conn)
                 conn.commit()
-                return cur.rowcount > 0
+                return exists
             finally:
                 conn.close()
 
@@ -824,6 +1163,348 @@ class SequelStore:
                 conn.close()
         return changed
 
+    _SUB_FIELDS = (
+        "sub_id", "item_key", "exact", "media_type", "tmdb_id", "season_number",
+        "name", "year", "type", "media_source", "media_id", "poster", "backdrop",
+        "vote", "description", "total_episode", "start_episode", "lack_episode",
+        "state", "last_update", "username",
+    )
+
+    def sync_subscriptions(self, records, synced_at: Optional[str] = None) -> Dict[str, Any]:
+        normalized = normalize_subscriptions(records or [])
+        fields = self._SUB_FIELDS
+        columns = ", ".join(fields)
+        placeholders = ", ".join("?" for _ in fields)
+        updates = ", ".join(f"{name}=excluded.{name}" for name in fields if name != "sub_id")
+        now_str = synced_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                existing = {
+                    int(r["sub_id"]): dict(r)
+                    for r in conn.execute("SELECT * FROM subscriptions").fetchall()
+                }
+                incoming = {int(rec["sub_id"]): rec for rec in normalized}
+                added = removed = updated = 0
+                for sub_id in sorted(set(existing) - set(incoming)):
+                    conn.execute("DELETE FROM subscriptions WHERE sub_id=?", (sub_id,))
+                    removed += 1
+                for sub_id in sorted(incoming):
+                    rec = incoming[sub_id]
+                    old = existing.get(sub_id)
+                    values = tuple(rec.get(name) for name in fields)
+                    if old is None:
+                        conn.execute(
+                            f"INSERT INTO subscriptions({columns}) VALUES({placeholders})", values
+                        )
+                        added += 1
+                    else:
+                        old_values = tuple(old.get(name) for name in fields)
+                        if old_values != values:
+                            conn.execute(
+                                f"INSERT INTO subscriptions({columns}) VALUES({placeholders}) "
+                                f"ON CONFLICT(sub_id) DO UPDATE SET {updates}",
+                                values,
+                            )
+                            updated += 1
+                active_map: Dict[str, int] = {}
+                for rec in normalized:
+                    if int(rec.get("exact") or 0) and rec.get("item_key"):
+                        active_map[str(rec["item_key"])] = int(rec["sub_id"])
+                now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                flags_changed = 0
+                for row in conn.execute(
+                    "SELECT item_key, is_subscribed, subscribe_id, subscribed_at FROM sequel_items"
+                ).fetchall():
+                    key = str(row["item_key"])
+                    sid = active_map.get(key)
+                    new_sub = 1 if sid is not None else 0
+                    if int(row["is_subscribed"] or 0) != new_sub or row["subscribe_id"] != sid:
+                        sub_at = (str(row["subscribed_at"] or "") or now_ts) if new_sub else ""
+                        conn.execute(
+                            "UPDATE sequel_items SET is_subscribed=?, subscribe_id=?, subscribed_at=? WHERE item_key=?",
+                            (new_sub, sid, sub_at, key),
+                        )
+                        flags_changed += 1
+                old_error = self.get_meta("subscriptions_sync_error", "", conn=conn)
+                error_changed = bool(old_error)
+                conn.execute(
+                    "INSERT INTO meta_state(key,value) VALUES('subscriptions_synced_at',?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (now_str,),
+                )
+                if old_error:
+                    conn.execute(
+                        "INSERT INTO meta_state(key,value) VALUES('subscriptions_sync_error','') "
+                        "ON CONFLICT(key) DO UPDATE SET value=''"
+                    )
+                cache_changed = bool(added or removed or updated)
+                if cache_changed or flags_changed or error_changed:
+                    self._touch(conn)
+                conn.commit()
+                return {
+                    "added": added,
+                    "removed": removed,
+                    "updated": updated,
+                    "cache_changed": cache_changed,
+                    "flags_changed": flags_changed,
+                    "error_changed": error_changed,
+                    "changed": bool(cache_changed or flags_changed or error_changed),
+                    "total": len(normalized),
+                    "active_keys": len(active_map),
+                    "synced_at": now_str,
+                }
+            finally:
+                conn.close()
+
+    def upsert_subscription_record(self, record: Dict[str, Any], now: Optional[str] = None) -> bool:
+        normalized = normalize_subscriptions([record])
+        if not normalized:
+            return False
+        rec = normalized[0]
+        fields = self._SUB_FIELDS
+        columns = ", ".join(fields)
+        placeholders = ", ".join("?" for _ in fields)
+        updates = ", ".join(f"{name}=excluded.{name}" for name in fields if name != "sub_id")
+        values = tuple(rec.get(name) for name in fields)
+        now_ts = now or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                cache_active = bool(self.get_meta("subscriptions_synced_at", "", conn=conn))
+                old = conn.execute("SELECT * FROM subscriptions WHERE sub_id=?", (rec["sub_id"],)).fetchone()
+                changed = old is None or tuple(dict(old).get(name) for name in fields) != values
+                if changed:
+                    conn.execute(
+                        f"INSERT INTO subscriptions({columns}) VALUES({placeholders}) "
+                        f"ON CONFLICT(sub_id) DO UPDATE SET {updates}",
+                        values,
+                    )
+                flags_changed = 0
+                if cache_active and int(rec.get("exact") or 0) and rec.get("item_key"):
+                    cur = conn.execute(
+                        "UPDATE sequel_items SET is_subscribed=1, subscribe_id=?, "
+                        "subscribed_at=CASE WHEN subscribed_at='' THEN ? ELSE subscribed_at END "
+                        "WHERE item_key=? AND (is_subscribed=0 OR subscribe_id IS NOT ?)",
+                        (int(rec["sub_id"]), now_ts, str(rec["item_key"]), int(rec["sub_id"])),
+                    )
+                    flags_changed = cur.rowcount if cur.rowcount > 0 else 0
+                if changed or flags_changed:
+                    self._touch(conn)
+                conn.commit()
+                return bool(changed or flags_changed)
+            finally:
+                conn.close()
+
+    def mark_subscription_sync_error(self, message: str) -> bool:
+        text = str(message or "").strip()[:300]
+        with self._lock:
+            conn = self._connect()
+            try:
+                old = self.get_meta("subscriptions_sync_error", "", conn=conn)
+                if old == text:
+                    return False
+                conn.execute(
+                    "INSERT INTO meta_state(key,value) VALUES('subscriptions_sync_error',?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (text,),
+                )
+                self._touch(conn)
+                conn.commit()
+                return True
+            finally:
+                conn.close()
+
+    def upsert_subscription_progress(self, progress_map: Dict[str, Dict[str, Any]], checked_at: Optional[float] = None) -> int:
+        stamp = float(checked_at or time.time())
+        entries = {}
+        for key, value in (progress_map or {}).items():
+            if not key or not isinstance(value, dict):
+                continue
+            payload = dict(value)
+            payload.pop("checked_at", None)
+            entries[str(key)] = finalize_progress(payload)
+        if not entries:
+            if progress_map is not None:
+                stamp_value = stamp
+                with self._lock:
+                    conn = self._connect()
+                    try:
+                        conn.execute("BEGIN IMMEDIATE")
+                        conn.execute(
+                            "INSERT INTO meta_state(key,value) VALUES('subscription_progress_at',?) "
+                            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                            (str(stamp_value),),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+            return 0
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                existing = {}
+                for row in conn.execute("SELECT item_key, payload, checked_at FROM subscription_progress").fetchall():
+                    try:
+                        existing[str(row["item_key"])] = (json.loads(row["payload"]), float(row["checked_at"] or 0))
+                    except (TypeError, ValueError):
+                        existing[str(row["item_key"])] = (None, 0.0)
+                changed = 0
+                for key, payload in entries.items():
+                    old = existing.get(key)
+                    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                    old_payload = old[0] if old else None
+                    if not isinstance(old_payload, dict) or finalize_progress(dict(old_payload)) != payload:
+                        conn.execute(
+                            "INSERT INTO subscription_progress(item_key,payload,checked_at) VALUES(?,?,?) "
+                            "ON CONFLICT(item_key) DO UPDATE SET payload=excluded.payload, checked_at=excluded.checked_at",
+                            (key, text, stamp),
+                        )
+                        changed += 1
+                    elif old and abs(old[1] - stamp) > 1e-6:
+                        conn.execute(
+                            "UPDATE subscription_progress SET checked_at=? WHERE item_key=?",
+                            (stamp, key),
+                        )
+                conn.execute(
+                    "INSERT INTO meta_state(key,value) VALUES('subscription_progress_at',?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (str(stamp),),
+                )
+                if changed:
+                    self._touch(conn)
+                conn.commit()
+                return changed
+            finally:
+                conn.close()
+
+    def subscription_progress_missing(self, exact_keys: Iterable[str]) -> List[str]:
+        keys = {str(k) for k in (exact_keys or []) if k}
+        if not keys:
+            return []
+        with self.reader() as conn:
+            have = {str(r[0]) for r in conn.execute("SELECT item_key FROM subscription_progress").fetchall()}
+        return sorted(keys - have)
+
+    @staticmethod
+    def _matches_search(row: Dict[str, Any], search: str) -> bool:
+        needle = str(search or "").strip().casefold()
+        if not needle:
+            return True
+        for field in ("title", "original_title", "source_titles", "collection_name", "family_name"):
+            if needle in str(row.get(field) or "").casefold():
+                return True
+        return False
+
+    @staticmethod
+    def _matches_media_library(row: Dict[str, Any], media_type: str, library: str) -> bool:
+        if media_type in ("movie", "tv") and str(row.get("media_type") or "") != media_type:
+            return False
+        if library and library != "all" and (str(row.get("source_library") or "").strip() or UNMATCHED_LIBRARY) != library:
+            return False
+        return True
+
+    @staticmethod
+    def _effective_ignored(row: Dict[str, Any], muted: set) -> bool:
+        return bool(int(row.get("is_ignored") or 0)) or str(row.get("family_key") or "") in muted
+
+    def _row_in_tab(self, row: Dict[str, Any], tab: str, muted: set) -> bool:
+        if tab == "subscribed":
+            return bool(row.get("is_subscribed"))
+        ignored = self._effective_ignored(row, muted)
+        if tab == "ignored":
+            return ignored
+        if ignored or int(row.get("subscription_only") or 0) or int(row.get("is_owned") or 0):
+            return False
+        if tab in ("upcoming", "released", "tbd"):
+            return str(row.get("bucket") or "") == tab
+        return True
+
+    @staticmethod
+    def _sort_rows(rows: List[Dict[str, Any]], tab: str, sort: str) -> List[Dict[str, Any]]:
+        def text(v):
+            return str(v or "")
+
+        def vote(r):
+            return float(r.get("vote_average") or 0)
+
+        def title_cmp(a, b):
+            ta, tb = text(a.get("title")), text(b.get("title"))
+            return -1 if ta < tb else (1 if ta > tb else 0)
+
+        def cmp_date_desc(a, b):
+            da, db = text(a.get("release_date")), text(b.get("release_date"))
+            if (not da) != (not db):
+                return 1 if not da else -1
+            if da != db:
+                return -1 if da > db else 1
+            if vote(a) != vote(b):
+                return -1 if vote(a) > vote(b) else 1
+            return title_cmp(a, b)
+
+        def cmp_date_asc(a, b):
+            da, db = text(a.get("release_date")), text(b.get("release_date"))
+            if (not da) != (not db):
+                return 1 if not da else -1
+            if da != db:
+                return -1 if da < db else 1
+            if vote(a) != vote(b):
+                return -1 if vote(a) > vote(b) else 1
+            return title_cmp(a, b)
+
+        def cmp_vote(a, b):
+            if vote(a) != vote(b):
+                return -1 if vote(a) > vote(b) else 1
+            da, db = text(a.get("release_date")), text(b.get("release_date"))
+            if da != db:
+                return -1 if da > db else 1
+            return title_cmp(a, b)
+
+        def cmp_smart(a, b):
+            if tab == "released":
+                sa, sb = int(a.get("is_subscribed") or 0), int(b.get("is_subscribed") or 0)
+                if sa != sb:
+                    return sa - sb
+                return cmp_date_desc(a, b)
+            if tab == "tbd":
+                sa, sb = int(a.get("is_subscribed") or 0), int(b.get("is_subscribed") or 0)
+                if sa != sb:
+                    return sa - sb
+                if vote(a) != vote(b):
+                    return -1 if vote(a) > vote(b) else 1
+                ua, ub = text(a.get("updated_at")), text(b.get("updated_at"))
+                if ua != ub:
+                    return -1 if ua > ub else 1
+                return title_cmp(a, b)
+            rank = {"upcoming": 0, "released": 1}
+            ra, rb = rank.get(text(a.get("bucket")), 2), rank.get(text(b.get("bucket")), 2)
+            if ra != rb:
+                return ra - rb
+            if ra == 0:
+                da, db = text(a.get("release_date")), text(b.get("release_date"))
+                if da != db:
+                    return -1 if da < db else 1
+            elif ra == 1:
+                da, db = text(a.get("release_date")), text(b.get("release_date"))
+                if da != db:
+                    return -1 if da > db else 1
+            if vote(a) != vote(b):
+                return -1 if vote(a) > vote(b) else 1
+            return title_cmp(a, b)
+
+        if sort == "date_desc":
+            key = cmp_to_key(cmp_date_desc)
+        elif sort == "date_asc":
+            key = cmp_to_key(cmp_date_asc)
+        elif sort == "vote_desc":
+            key = cmp_to_key(cmp_vote)
+        else:
+            key = cmp_to_key(cmp_smart)
+        return sorted(rows, key=key)
+
     @staticmethod
     def _build_where(
         *,
@@ -837,13 +1518,11 @@ class SequelStore:
         if tab == "ignored":
             where.append("(is_ignored = 1 OR family_key IN (SELECT family_key FROM muted_families))")
         elif tab is not None:
-            where.append("is_ignored = 0")
-            where.append("family_key NOT IN (SELECT family_key FROM muted_families)")
             if tab == "subscribed":
-                # Owned rows stay visible here while the MP subscription is valid.
                 where.append("is_subscribed = 1")
             else:
-                # Owned rows never mix into pending, upcoming, tbd or calendar views.
+                where.append("is_ignored = 0")
+                where.append("family_key NOT IN (SELECT family_key FROM muted_families)")
                 where.append("is_owned = 0")
                 if tab == "upcoming":
                     where.append("bucket = 'upcoming'")
@@ -851,19 +1530,20 @@ class SequelStore:
                     where.append("bucket = 'released'")
                 elif tab == "tbd":
                     where.append("bucket = 'tbd'")
-
         if media_type in ("movie", "tv"):
             where.append("media_type = ?")
             params.append(media_type)
         if library and library != "all":
-            where.append("source_library = ?")
-            params.append(library)
+            if library == UNMATCHED_LIBRARY:
+                where.append("(source_library IS NULL OR source_library = '')")
+            else:
+                where.append("source_library = ?")
+                params.append(library)
         kw = str(search or "").strip()
         if kw:
             like = f"%{kw}%"
-            where.append("(title LIKE ? OR original_title LIKE ? OR source_titles LIKE ? OR collection_name LIKE ?)")
-            params.extend([like, like, like, like])
-
+            where.append("(title LIKE ? OR original_title LIKE ? OR source_titles LIKE ? OR collection_name LIKE ? OR family_name LIKE ?)")
+            params.extend([like, like, like, like, like])
         return (" WHERE " + " AND ".join(where) if where else ""), params
 
     def get_counts(self) -> Dict[str, int]:
@@ -887,66 +1567,46 @@ class SequelStore:
         search: str = "",
         conn=None,
     ) -> Dict[str, Any]:
-        """
-        True faceted counts so every pill/tab number matches what the user will see when clicking it:
-        - tab_counts: filtered by (media_type, library, search) -> matches switching top tabs
-        - type_counts: filtered by (tab, library, search) -> matches switching all/movie/tv
-        - library_counts: filtered by (tab, media_type, search) -> matches switching Emby libraries
-        """
         tab_counts = {"total": 0, "upcoming": 0, "released": 0, "tbd": 0, "subscribed": 0, "ignored": 0}
         type_counts = {"all": 0, "movie": 0, "tv": 0}
         library_counts: Dict[str, int] = {}
-
-        with self.reader(conn) as conn:
-            # 1. Tab counts (filtered by media_type + library + search)
-            w_tab, p_tab = self._build_where(tab=None, media_type=media_type, library=library, search=search)
-            rows_tab = conn.execute(
-                f"SELECT bucket, is_ignored, is_subscribed, is_owned, "
-                "EXISTS(SELECT 1 FROM muted_families f WHERE f.family_key = sequel_items.family_key) AS is_muted, "
-                f"count(*) AS cnt FROM sequel_items{w_tab} "
-                "GROUP BY bucket, is_ignored, is_subscribed, is_owned, is_muted",
-                p_tab,
-            ).fetchall()
-            for r in rows_tab:
-                cnt = int(r["cnt"])
-                if int(r["is_ignored"] or 0) or int(r["is_muted"] or 0):
-                    tab_counts["ignored"] += cnt
+        with self.reader(conn) as db:
+            state = self._unified_state(db)
+        rows = state["rows"]
+        muted = state["muted"]
+        for row in rows:
+            if not self._matches_search(row, search):
+                continue
+            if not self._matches_media_library(row, media_type, library):
+                continue
+            if row.get("is_subscribed"):
+                tab_counts["subscribed"] += 1
+            if self._effective_ignored(row, muted):
+                tab_counts["ignored"] += 1
+                continue
+            if int(row.get("subscription_only") or 0) or int(row.get("is_owned") or 0):
+                continue
+            tab_counts["total"] += 1
+            bucket = str(row.get("bucket") or "tbd")
+            if bucket in ("upcoming", "released", "tbd"):
+                tab_counts[bucket] += 1
+        for row in rows:
+            if not self._matches_search(row, search) or not self._row_in_tab(row, tab, muted):
+                continue
+            if library and library != "all":
+                if (str(row.get("source_library") or "").strip() or UNMATCHED_LIBRARY) != library:
                     continue
-                if int(r["is_owned"] or 0):
-                    if int(r["is_subscribed"] or 0):
-                        tab_counts["subscribed"] += cnt
-                    continue
-                tab_counts["total"] += cnt
-                if int(r["is_subscribed"] or 0):
-                    tab_counts["subscribed"] += cnt
-                bkt = str(r["bucket"] or "tbd")
-                if bkt in ("upcoming", "released", "tbd"):
-                    tab_counts[bkt] += cnt
-
-            # 2. Media type counts (filtered by tab + library + search)
-            w_mt, p_mt = self._build_where(tab=tab, media_type=None, library=library, search=search)
-            rows_mt = conn.execute(
-                f"SELECT media_type, count(*) AS cnt FROM sequel_items{w_mt} GROUP BY media_type",
-                p_mt,
-            ).fetchall()
-            for r in rows_mt:
-                mt = str(r["media_type"] or "")
-                cnt = int(r["cnt"])
-                type_counts["all"] += cnt
-                if mt in ("movie", "tv"):
-                    type_counts[mt] += cnt
-
-            # 3. Library counts (filtered by tab + media_type + search)
-            w_lib, p_lib = self._build_where(tab=tab, media_type=media_type, library=None, search=search)
-            rows_lib = conn.execute(
-                f"SELECT source_library, count(*) AS cnt FROM sequel_items{w_lib} GROUP BY source_library",
-                p_lib,
-            ).fetchall()
-            for r in rows_lib:
-                lib_name = str(r["source_library"] or "")
-                if lib_name:
-                    library_counts[lib_name] = int(r["cnt"])
-
+            type_counts["all"] += 1
+            mt = str(row.get("media_type") or "")
+            if mt in ("movie", "tv"):
+                type_counts[mt] += 1
+        for row in rows:
+            if not self._matches_search(row, search) or not self._row_in_tab(row, tab, muted):
+                continue
+            if media_type in ("movie", "tv") and str(row.get("media_type") or "") != media_type:
+                continue
+            lib_name = str(row.get("source_library") or "").strip() or UNMATCHED_LIBRARY
+            library_counts[lib_name] = library_counts.get(lib_name, 0) + 1
         return {
             "tab_counts": tab_counts,
             "type_counts": type_counts,
@@ -964,37 +1624,20 @@ class SequelStore:
         page_size: int = 50,
         conn=None,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        where_sql, params = self._build_where(tab=tab, media_type=media_type, library=library, search=search)
-
-        if sort == "date_desc":
-            order_sql = "ORDER BY CASE WHEN release_date='' THEN 1 ELSE 0 END ASC, release_date DESC, vote_average DESC, title ASC"
-        elif sort == "date_asc":
-            order_sql = "ORDER BY CASE WHEN release_date='' THEN 1 ELSE 0 END ASC, release_date ASC, vote_average DESC, title ASC"
-        elif sort == "vote_desc":
-            order_sql = "ORDER BY vote_average DESC, release_date DESC, title ASC"
+        with self.reader(conn) as db:
+            state = self._unified_state(db)
+        rows = [
+            row for row in state["rows"]
+            if self._row_in_tab(row, tab, state["muted"])
+            and self._matches_search(row, search)
+            and self._matches_media_library(row, media_type, library)
+        ]
+        rows = self._sort_rows(rows, tab, sort)
+        total = len(rows)
+        if int(page_size) <= 0:
+            page_rows = rows
         else:
-            if tab == "released":
-                order_sql = "ORDER BY is_subscribed ASC, release_date DESC, vote_average DESC, title ASC"
-            elif tab == "tbd":
-                order_sql = "ORDER BY is_subscribed ASC, vote_average DESC, updated_at DESC, title ASC"
-            else:
-                order_sql = (
-                    "ORDER BY "
-                    "CASE bucket WHEN 'upcoming' THEN 0 WHEN 'released' THEN 1 ELSE 2 END ASC, "
-                    "CASE WHEN bucket='upcoming' THEN release_date ELSE '' END ASC, "
-                    "CASE WHEN bucket='released' THEN release_date ELSE '' END DESC, "
-                    "vote_average DESC, title ASC"
-                )
-
-        with self.reader(conn) as conn:
-            total = int(conn.execute(f"SELECT count(*) FROM sequel_items{where_sql}", params).fetchone()[0])
-            if int(page_size) <= 0:
-                rows = conn.execute(f"SELECT * FROM sequel_items{where_sql} {order_sql}", params).fetchall()
-            else:
-                lim = max(1, int(page_size))
-                offset = max(0, (max(1, int(page)) - 1) * lim)
-                rows = conn.execute(
-                    f"SELECT * FROM sequel_items{where_sql} {order_sql} LIMIT ? OFFSET ?",
-                    params + [lim, offset],
-                ).fetchall()
-            return [self._item_dict(r) for r in rows], total
+            lim = max(1, int(page_size))
+            offset = max(0, (max(1, int(page)) - 1) * lim)
+            page_rows = rows[offset:offset + lim]
+        return [dict(r) for r in page_rows], total

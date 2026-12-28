@@ -1,0 +1,1 @@
+import{importShared as t}from"./__federation_fn_import-E6wRZccp.js?v=1.8.0";import e from"./__federation_expose_Page-rr7K2Qn4.js?v=1.8.0";const{openBlock:o,createBlock:r}=await t("vue"),s={__name:"ConfigEntry",setup(a){return(c,n)=>(o(),r(e,{"start-in-settings":""}))}};export{s as default};

@@ -266,16 +266,17 @@ class TestOwnedDisplayRules(unittest.TestCase):
         self.assertIn("tv:95480:s6", {x["item_key"] for x in self.store.query_items(tab="released", page_size=0)[0]})
         self.assertNotEqual(self.store.snapshot()["revision"], rev2)
 
-    def test_ignored_owned_rows_stay_ignored_and_do_not_count_subscribed(self):
+    def test_ignored_owned_rows_stay_in_ignored_and_real_subscription(self):
         self.store.set_ignored("tv:95480:s6", True)
-        self.assertNotIn("tv:95480:s6", {x["item_key"] for x in self.store.query_items(tab="subscribed", page_size=0)[0]})
+        # Ignore/mute controls discovery and ignore management, never hides a real MP subscription.
+        self.assertIn("tv:95480:s6", {x["item_key"] for x in self.store.query_items(tab="subscribed", page_size=0)[0]})
         self.assertNotIn("tv:95480:s6", {x["item_key"] for x in self.store.query_items(tab="released", page_size=0)[0]})
         rows, total = self.store.query_items(tab="ignored", page_size=0)
         self.assertEqual({x["item_key"] for x in rows}, {"tv:95480:s6"})
         self.assertEqual(total, 1)
         fac = self.store.get_faceted_counts(tab="ignored")
         self.assertEqual(fac["tab_counts"]["ignored"], 1)
-        self.assertEqual(fac["tab_counts"]["subscribed"], 5)
+        self.assertEqual(fac["tab_counts"]["subscribed"], 6)
         self.assertEqual(fac["tab_counts"]["total"], 4)
         self.store.set_ignored("tv:95480:s6", False)
         self.assertIn("tv:95480:s6", {x["item_key"] for x in self.store.query_items(tab="subscribed", page_size=0)[0]})

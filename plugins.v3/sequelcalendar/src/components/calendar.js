@@ -52,8 +52,65 @@ export function completionNote(item) {
   return text + '  ·  已入库 ' + shelf.held + '/' + shelf.total
 }
 
+export const UNMATCHED_LIBRARY = '未匹配栏目'
+
 export function isOwnedRow(row) {
   return Boolean(row && (row.is_owned ?? row.owned))
+}
+
+export function subscriptionProgressText(progress, item = {}) {
+  const p = progress || item.progress || {}
+  const unmatched = item.match_status === 'unmatched'
+  const status = p.status || 'unverified'
+  const mediaType = p.media_type || item.media_type || ''
+  const owned = Number(p.owned_count || 0)
+  const total = Number(p.total_episodes || 0)
+  let text
+  if (status !== 'ok') text = '进度待核实'
+  else if (mediaType === 'movie') text = owned > 0 ? '已入库' : '未入库'
+  else if (!p.total_known) text = `已入库 ${owned} 集 · 总集数待定`
+  else if (p.complete) text = `已收齐 ${total}/${total} 集`
+  else text = `已入库 ${owned}/${total} 集`
+  return unmatched ? `待匹配 · ${text}` : text
+}
+
+function episodeRangeText(numbers = []) {
+  const values = [...new Set(numbers.map(Number).filter(Number.isFinite).sort((a, b) => a - b))]
+  if (!values.length) return ''
+  const parts = []
+  let start = values[0], prev = values[0]
+  for (const value of values.slice(1)) {
+    if (value === prev + 1) { prev = value; continue }
+    parts.push(start === prev ? String(start) : `${start}-${prev}`)
+    start = prev = value
+  }
+  parts.push(start === prev ? String(start) : `${start}-${prev}`)
+  return `第 ${parts.join('、')} 集`
+}
+
+export function subscriptionProgressDetail(progress, item = {}) {
+  const p = progress || item.progress || {}
+  const unmatched = item.match_status === 'unmatched'
+  const status = p.status || 'unverified'
+  const mediaType = p.media_type || item.media_type || ''
+  const owned = Number(p.owned_count || 0)
+  const total = Number(p.total_episodes || 0)
+  let text
+  if (status !== 'ok') text = '入库进度待核实'
+  else if (mediaType === 'movie') text = owned > 0 ? '已入库' : '未入库'
+  else if (!p.total_known) text = `已入库 ${owned} 集 · 总集数待定`
+  else if (p.complete) text = `已收齐 ${total}/${total} 集`
+  else {
+    text = `已入库 ${owned}/${total} 集`
+    if (p.conflict || p.out_of_range || p.unreliable_range) text += ' · 暂不判定收齐'
+    else if (Number(p.missing_count) > 0) {
+      text += ` · 还缺 ${Number(p.missing_count)} 集`
+      if (Array.isArray(p.missing_episodes) && p.missing_episodes.length) {
+        text += `（${episodeRangeText(p.missing_episodes)}）`
+      }
+    } else if (Number(p.missing_count) === 0) text += ' · 暂不判定收齐'
+  }
+  return unmatched ? `待匹配 · ${text}` : text
 }
 
 export function releaseWeeks(items, today) {
@@ -61,7 +118,7 @@ export function releaseWeeks(items, today) {
   const first = Date.parse(today) + dayMs
   const weeks = new Map()
   for (const item of items) {
-    if (isOwnedRow(item)) continue
+    if (isOwnedRow(item) || item.subscription_only) continue
     const offset = (Date.parse(item.release_date) - first) / dayMs
     if (!Number.isInteger(offset) || offset < 0) continue
     const start = first + Math.floor(offset / 7) * 7 * dayMs
@@ -153,29 +210,44 @@ export function selectItems(rows, tab, type, library, search, sort, opts = {}) {
   for (const row of rows) {
     if (matches && !matches(row)) continue
     const fresh = row.origin === 'premiere'
-    const ignored = row.is_ignored || row.family_muted
+    const ignored = Boolean(row.is_ignored || row.family_muted)
     const owned = isOwnedRow(row)
     const subscribed = Boolean(row.is_subscribed)
+    const subscriptionOnly = Boolean(row.subscription_only)
+    const media = type === 'all' || type === row.media_type
+    const rowLibrary = String(row.source_library || '').trim() || UNMATCHED_LIBRARY
+    const lib = library === 'all' || library === rowLibrary
+
+    // Subscription counts are independent of discovery filters, ignore/mute, and ownership.
+    if (media && lib) {
+      if (subscribed) tabs.subscribed++
+      if (ignored) tabs.ignored++
+    }
+
+    const discoveryAllowed = !subscriptionOnly && row.discovery_visible !== 0 && row.discovery_visible !== false
     let bucket = row.bucket
-    if (day) {
+    let discoveryPass = discoveryAllowed
+    if (discoveryPass && day) {
       const d = row.release_date
       const dated = d?.length === 10 && Number.isFinite(Date.parse(d)) && new Date(d).toISOString().slice(0, 10) === d
-      if (!row.poster_path?.trim() || (!dated && (!opts.show_undated || fresh))) continue
-      if (fresh) {
+      if (!row.poster_path?.trim() || (!dated && (!opts.show_undated || fresh))) discoveryPass = false
+      else if (fresh) {
         const floor = row.media_type === 'movie' ? earliestMovie : earliestTv
         const online = releaseDay(row, day)
-        if (d > latest || (d < floor && online < watchStart)) continue
-        if (row.vote_count === 0 && online < watchStart && !ignored && !row.is_subscribed) continue
+        if (d > latest || (d < floor && online < watchStart)) discoveryPass = false
+        else if (row.vote_count === 0 && online < watchStart && !ignored && !subscribed) discoveryPass = false
       }
-      if (dated && d <= day && ((row.vote_average || 0) < (opts.minRating || 0) || (row.vote_count || 0) < (opts.minVotes || 0))) continue
-      bucket = !dated ? 'tbd' : d > day ? 'upcoming' : 'released'
+      if (discoveryPass) {
+        if (dated && d <= day && ((row.vote_average || 0) < (opts.minRating || 0) || (row.vote_count || 0) < (opts.minVotes || 0))) {
+          discoveryPass = false
+        } else {
+          bucket = !dated ? 'tbd' : d > day ? 'upcoming' : 'released'
+        }
+      }
     }
     const status = fresh ? 'premiere' : bucket === 'tbd' && opts.show_undated ? 'upcoming' : bucket
     const relationOK = !opts.relation || opts.relation === 'all' || (row.origin || 'sequel') === opts.relation
     const eligible = fresh || relationOK
-    const media = type === 'all' || type === row.media_type
-    const lib = library === 'all' || library === row.source_library
-
     const released = fresh && bucket === 'released'
     const recent = released && (!day || releaseDay(row, day) >= recentStart)
     const unrated = released && row.vote_count === 0 && (!day || releaseDay(row, day) >= watchStart)
@@ -185,20 +257,15 @@ export function selectItems(rows, tab, type, library, search, sort, opts = {}) {
     const scopeOK = tab !== 'premiere' || pScope === 'all' ||
       (pScope === 'upcoming' && bucket === 'upcoming') || (pScope === 'recent' && recent) ||
       (pScope === 'unrated' && unrated) || (pScope === 'acclaimed' && acclaimed)
-    if (media && lib) {
+
+    if (media && lib && discoveryPass) {
       if (ignored && released && scopeOK && opts.dismissed?.has(row.item_key)) {
         const key = benchKey(row)
         dismissed[key] = (dismissed[key] || 0) + 1
       }
-      if (ignored) {
-        tabs.ignored++
-      } else if (owned) {
-        // Emby-confirmed owned rows only contribute to the subscribed tab/count.
-        if (subscribed) tabs.subscribed++
-      } else {
+      if (!ignored && !owned) {
         tabs.total++
         if (eligible) tabs[status]++
-        if (subscribed) tabs.subscribed++
         if (fresh) {
           premiereScopes.all++
           if (bucket === 'upcoming') premiereScopes.upcoming++
@@ -209,14 +276,19 @@ export function selectItems(rows, tab, type, library, search, sort, opts = {}) {
       }
     }
 
-    const category = tab === 'ignored' ? ignored :
-      ignored ? false :
-      owned ? (tab === 'subscribed' && subscribed) :
-      scopeOK && (tab === 'calendar' || (eligible && tab === status) || (tab === 'subscribed' && subscribed))
-
+    let category
+    if (tab === 'subscribed') category = subscribed
+    else if (tab === 'ignored') category = ignored
+    else {
+      category = Boolean(discoveryPass && !ignored && !owned && !subscriptionOnly && scopeOK &&
+        (tab === 'calendar' || (eligible && tab === status)))
+    }
     if (!category) continue
-    if (lib) { types.all++; types[row.media_type]++ }
-    if (media && row.source_library) libraries[row.source_library] = (libraries[row.source_library] || 0) + 1
+    if (lib) {
+      types.all++
+      if (row.media_type === 'movie' || row.media_type === 'tv') types[row.media_type]++
+    }
+    if (media) libraries[rowLibrary] = (libraries[rowLibrary] || 0) + 1
     if (media && lib) list.push(bucket === row.bucket ? row : { ...row, bucket })
   }
   return { tabs, types, libraries, premiereScopes, dismissed, list: list.sort(comparator(tab, sort, pScope, day)) }
@@ -232,7 +304,7 @@ export function slicePremiereBench(items, perLibrary = 40, extra = 0, dismissedI
   const visible = []
   let benchRemaining = 0
   for (const it of items) {
-    if (isOwnedRow(it)) continue
+    if (isOwnedRow(it) || it.subscription_only) continue
     if (it.origin === 'premiere' && it.bucket === 'released') {
       const lib = benchKey(it)
       const dismissed = Math.max(0, Number(dismissedInSession[lib] || 0))

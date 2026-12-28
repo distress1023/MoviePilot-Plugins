@@ -432,13 +432,13 @@ class TestOwnedCleanup(unittest.TestCase):
         self.assertTrue(result.get("aborted"))
         self.assertIsNotNone(self.store.get_item("tv:95480:s6"))
 
-    def test_release_metadata_matches_v172(self):
+    def test_release_metadata_matches_v180(self):
         pkg = json.loads((REPO_ROOT / "package.v3.json").read_text(encoding="utf-8"))
-        self.assertEqual(pkg["SequelCalendar"]["version"], "1.7.2")
-        self.assertEqual(SequelCalendar.plugin_version, "1.7.2")
-        self.assertIn("v1.7.2", pkg["SequelCalendar"]["history"])
+        self.assertEqual(pkg["SequelCalendar"]["version"], "1.8.0")
+        self.assertEqual(SequelCalendar.plugin_version, "1.8.0")
+        self.assertIn("v1.8.0", pkg["SequelCalendar"]["history"])
         front = json.loads((PLUGINS_ROOT / "sequelcalendar" / "package.json").read_text(encoding="utf-8"))
-        self.assertEqual(front["version"], "1.7.2")
+        self.assertEqual(front["version"], "1.8.0")
 
 
 if __name__ == "__main__":

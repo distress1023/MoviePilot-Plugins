@@ -21,6 +21,13 @@ from app.schemas.types import MediaSource, MediaType, NotificationType
 from .emby_reader import DEFAULT_TRACKED_LIBRARIES, EmbyLibraryReader
 from .scanner import SequelScanner, build_active_subscribe_map, build_owned_item_keys
 from .store import SequelStore, valid_day
+from .subscriptions import (
+    group_subscription_records,
+    movie_progress,
+    normalize_subscription,
+    normalize_subscriptions,
+    tv_progress,
+)
 from .feeds import settings, RECENT_GATES
 from .cinema import Cinema, rebuild_shelves
 
@@ -40,7 +47,7 @@ class SequelCalendar(_PluginBase):
     plugin_name = "续集日历"
     plugin_desc = "追踪 Emby 续集与衍生宇宙，浏览七日排期与系列入库进度。仅手动点击订阅。"
     plugin_icon = "mdi-calendar-star"
-    plugin_version = "1.7.2"
+    plugin_version = "1.8.0"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "sequelcalendar_"
@@ -70,6 +77,8 @@ class SequelCalendar(_PluginBase):
         self._stop_event = threading.Event()
         self._progress: Dict[str, Any] = {"running": False}
         self._last_sub_sync_ts: float = 0.0
+        self._fetched_subscribe_records: Optional[List[Any]] = None
+        self._last_subscription_stats: Optional[Dict[str, Any]] = None
 
     def _ensure_store(self) -> SequelStore:
         if self._store is None:
@@ -397,23 +406,205 @@ class SequelCalendar(_PluginBase):
     # ------------------------------------------------------------------
     # Data & Action APIs
     # ------------------------------------------------------------------
-    def _live_subscribe_map(self) -> Optional[Dict[str, int]]:
+    def _fetch_live_subscribes(self):
         try:
             subs = SubscribeOper().list()
             if subs is None:
                 return None
-            return build_active_subscribe_map(subs)
+            return list(subs)
         except Exception as exc:
             logger.debug(f"[SequelCalendar] 读取 MP 订阅列表失败: {type(exc).__name__}")
             return None
 
+    def _live_subscribe_map(self) -> Optional[Dict[str, int]]:
+        subs = self._fetch_live_subscribes()
+        if subs is None:
+            self._fetched_subscribe_records = None
+            return None
+        self._fetched_subscribe_records = subs
+        return build_active_subscribe_map(subs)
+
     def _sync_flags(self):
         # The caller holds _sub_lock. None means unavailable, {} means definitely empty.
         self._last_sub_sync_ts = time.time()
+        self._fetched_subscribe_records = None
+        self._last_subscription_stats = None
         live = self._live_subscribe_map()
+        store = self._ensure_store()
         if live is None:
+            store.mark_subscription_sync_error("无法读取 MoviePilot 订阅列表，保留上次可信结果")
             return None, 0
-        return live, self._ensure_store().refresh_subscribe_flags(live)
+        raw_subs = getattr(self, "_fetched_subscribe_records", None)
+        if raw_subs is not None:
+            records = normalize_subscriptions(raw_subs)
+            valid_ids = set()
+            incomplete = False
+            for sub in raw_subs:
+                rec = normalize_subscription(sub)
+                if rec is None:
+                    incomplete = True
+                    break
+                valid_ids.add(rec["sub_id"])
+            if incomplete or valid_ids != {r["sub_id"] for r in records}:
+                store.mark_subscription_sync_error("MoviePilot 订阅列表读取不完整，保留上次可信结果")
+                return None, 0
+            stats = store.sync_subscriptions(records)
+            self._last_subscription_stats = stats
+            return live, int(stats.get("flags_changed") or 0)
+        # Compatibility path for callers/tests overriding _live_subscribe_map directly.
+        return live, store.refresh_subscribe_flags(live)
+
+    @staticmethod
+    def _flatten_subscription_records(groups: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+        records: List[Dict[str, Any]] = []
+        for card in (groups or {}).values():
+            records.extend(card.get("records") or [])
+        records.sort(key=lambda r: int(r.get("sub_id") or 0))
+        return records
+
+    def _refresh_subscription_progress_locked(
+        self,
+        records: List[Dict[str, Any]],
+        reader: Any = None,
+        snapshot: Any = None,
+    ) -> Dict[str, Any]:
+        """Refresh Emby progress for exact tracked subscriptions; never overwrite with failures."""
+        exact_records = [r for r in (records or []) if int(r.get("exact") or 0) and r.get("item_key")]
+        groups = {
+            key: rows for key, rows in group_subscription_records(exact_records).items()
+            if rows
+        }
+        if not groups:
+            return {"updated": 0, "checked": 0}
+        store = self._ensure_store()
+        stop = getattr(self, "_stop_event", None)
+        def _stopped() -> bool:
+            return bool(stop is not None and stop.is_set())
+        if _stopped():
+            return {"updated": 0, "checked": 0, "aborted": True}
+        tmdb_cache = store.get_tv_cache_map()
+
+        def tmdb_total(tmdb_id: int, season: int) -> int:
+            rec = tmdb_cache.get(int(tmdb_id)) or {}
+            for item in rec.get("seasons") or []:
+                try:
+                    if int(item.get("season_number") or 0) == int(season):
+                        count = int(item.get("episode_count") or 0)
+                        return count if count > 0 else 0
+                except (TypeError, ValueError):
+                    continue
+            return 0
+
+        if reader is None and snapshot is None:
+            try:
+                reader = EmbyLibraryReader.from_moviepilot(getattr(self, "_emby_server", ""))
+            except Exception:
+                reader = None
+            if reader is None:
+                return {"updated": 0, "checked": 0, "skipped": True}
+
+        updates: Dict[str, Dict[str, Any]] = {}
+        if snapshot is not None:
+            all_movies, all_shows, _matched = snapshot
+            movies_by_tmdb = {int(m["tmdb_id"]): m for m in (all_movies or []) if m.get("tmdb_id")}
+            shows_by_tmdb = {int(s["tmdb_id"]): s for s in (all_shows or []) if s.get("tmdb_id")}
+            for key, rows in groups.items():
+                if _stopped():
+                    return {"updated": 0, "checked": 0, "aborted": True}
+                rec = rows[0]
+                mt = str(rec.get("media_type") or "")
+                tid = int(rec.get("tmdb_id") or 0)
+                if mt == "movie":
+                    updates[key] = movie_progress(tid in movies_by_tmdb)
+                elif mt == "tv" and tid > 0 and int(rec.get("season_number") or 0) > 0 and reader is not None:
+                    season = int(rec.get("season_number") or 0)
+                    show = shows_by_tmdb.get(tid)
+                    if not show or not show.get("emby_id"):
+                        episodes = []
+                    else:
+                        try:
+                            episodes = reader.fetch_series_season_episodes(str(show["emby_id"]), season)
+                        except Exception:
+                            episodes = None
+                    if episodes is None:
+                        continue
+                    updates[key] = tv_progress(episodes, season, rows, tmdb_total(tid, season))
+        else:
+            targets: List[Tuple[str, int]] = []
+            for rows in groups.values():
+                rec = rows[0]
+                mt = str(rec.get("media_type") or "")
+                tid = int(rec.get("tmdb_id") or 0)
+                if mt in ("movie", "tv") and tid > 0 and (mt, tid) not in targets:
+                    targets.append((mt, tid))
+            library_names = list(dict.fromkeys([*DEFAULT_TRACKED_LIBRARIES, *getattr(self, "_libraries", [])]))
+            try:
+                lookup = reader.lookup_tmdb_items(targets, library_names=library_names)
+            except Exception:
+                lookup = None
+            if lookup is None:
+                return {"updated": 0, "checked": 0, "failed": True}
+            for key, rows in groups.items():
+                if _stopped():
+                    return {"updated": 0, "checked": 0, "aborted": True}
+                rec = rows[0]
+                mt = str(rec.get("media_type") or "")
+                tid = int(rec.get("tmdb_id") or 0)
+                season = int(rec.get("season_number") or 0)
+                if (mt, tid) not in lookup:
+                    continue
+                matches = lookup.get((mt, tid)) or []
+                if mt == "movie":
+                    updates[key] = movie_progress(bool(matches))
+                elif mt == "tv" and season > 0:
+                    episodes: List[Dict[str, Any]] = []
+                    failed = False
+                    for item in matches:
+                        sid = str(item.get("Id") or "").strip()
+                        if not sid:
+                            continue
+                        try:
+                            chunk = reader.fetch_series_season_episodes(sid, season)
+                        except Exception:
+                            chunk = None
+                        if chunk is None:
+                            failed = True
+                            break
+                        episodes.extend(chunk)
+                    if failed:
+                        continue
+                    updates[key] = tv_progress(episodes, season, rows, tmdb_total(tid, season))
+        if _stopped():
+            return {"updated": 0, "checked": 0, "aborted": True}
+        if not updates:
+            return {"updated": 0, "checked": len(groups)}
+        changed = store.upsert_subscription_progress(updates)
+        return {"updated": changed, "checked": len(updates)}
+
+    def _sync_subscriptions_locked(
+        self,
+        refresh_progress: bool = True,
+        force_progress: bool = False,
+        reader: Any = None,
+        snapshot: Any = None,
+    ):
+        self._last_subscription_stats = None
+        live, changed = self._sync_flags()
+        if live is None:
+            return None, changed, {}
+        store = self._ensure_store()
+        stats = getattr(self, "_last_subscription_stats", None)
+        progress_stats: Dict[str, Any] = {}
+        if refresh_progress:
+            groups = store.subscription_groups()
+            records = self._flatten_subscription_records(groups)
+            exact_keys = [k for k, card in groups.items() if int(card.get("exact") or 0)]
+            changed_subs = bool(stats and (stats.get("cache_changed") or stats.get("added") or stats.get("removed")))
+            missing = store.subscription_progress_missing(exact_keys)
+            need = bool(force_progress or reader is not None or snapshot is not None or changed_subs or missing)
+            if need and records:
+                progress_stats = self._refresh_subscription_progress_locked(records, reader=reader, snapshot=snapshot)
+        return live, changed, progress_stats
 
     def _auto_sync_subscribes_throttled(self, interval_sec: float = 20.0) -> None:
         if time.time() - self._last_sub_sync_ts < interval_sec:
@@ -426,9 +617,9 @@ class SequelCalendar(_PluginBase):
 
         def refresh():
             try:
-                self._sync_flags()
+                self._sync_subscriptions_locked(refresh_progress=True)
             except Exception as exc:
-                logger.warning(f"[SequelCalendar] 订阅标记同步失败，保留原状态 ({type(exc).__name__})")
+                logger.warning(f"[SequelCalendar] 订阅同步失败，保留原状态 ({type(exc).__name__})")
             finally:
                 self._sub_lock.release()
 
@@ -443,26 +634,71 @@ class SequelCalendar(_PluginBase):
         syncing = self._sub_lock.locked()
         data = store.snapshot()
         options = getattr(self, "_extras", settings({}))
-        data["items"] = [r for r in data["items"] if r["poster_path"].strip()
-                         and (valid_day(r["release_date"]) or (options["show_undated"] and r["origin"] != "premiere"))
-                         and options.get(r["rel_type"], True)]
+        by_key: Dict[str, Dict[str, Any]] = {}
+        for row in data.get("items") or []:
+            ok = (bool(str(row.get("poster_path") or "").strip())
+                  and (valid_day(row.get("release_date") or "")
+                       or (options["show_undated"] and row.get("origin") != "premiere"))
+                  and options.get(row.get("rel_type"), True))
+            if ok:
+                item = dict(row)
+                item["discovery_visible"] = 1
+                by_key[item["item_key"]] = item
+            elif row.get("is_subscribed"):
+                item = dict(row)
+                item["discovery_visible"] = 0
+                by_key[item["item_key"]] = item
+        for card in data.get("subscriptions") or []:
+            key = str(card.get("item_key") or "")
+            if not key:
+                continue
+            if key in by_key:
+                merged = dict(by_key[key])
+                for field in ("is_subscribed", "subscribe_id", "subscription_ids", "subscription_only",
+                              "exact", "match_status", "progress", "is_owned", "owned",
+                              "total_episode", "start_episode", "lack_episode"):
+                    if field in card:
+                        merged[field] = card[field]
+                merged["owned"] = bool(int(merged.get("is_owned") or 0))
+                by_key[key] = merged
+            else:
+                item = dict(card)
+                item["discovery_visible"] = 0
+                by_key[key] = item
+        data["items"] = list(by_key.values())
         libs = list(dict.fromkeys([*DEFAULT_TRACKED_LIBRARIES, *self._libraries]))
         data.update(version=self.plugin_version, tracked_libraries=libs, options={**options, "recent_gates": RECENT_GATES},
                     progress=dict(self._progress), syncing=syncing)
         return {"success": True, "data": data}
 
     def get_detail_api(self, key: str = Query(...)) -> Dict[str, Any]:
-        item = self._ensure_store().get_item(key)
+        store = self._ensure_store()
+        item = store.get_item(key)
         if item is None:
             return {"success": False, "message": "条目已更新，请刷新日历"}
-        family = self._ensure_store().family_detail(item)
-        return {"success": True, "data": {"overview": item["overview"], **family}}
+        family = store.family_detail(item)
+        return {"success": True, "data": {
+            "overview": item.get("overview") or "",
+            **family,
+            "progress": item.get("progress"),
+            "match_status": item.get("match_status"),
+            "subscription_ids": item.get("subscription_ids") or [],
+            "is_subscribed": bool(item.get("is_subscribed")),
+            "is_owned": bool(item.get("is_owned")),
+            "media_type": item.get("media_type") or "",
+            "title": item.get("title") or "",
+            "year": item.get("year") or "",
+            "poster_path": item.get("poster_path") or "",
+            "vote_average": item.get("vote_average") or 0,
+        }}
 
     def get_cinema_api(self, key: str = Query(...)) -> Dict[str, Any]:
         store = self._ensure_store()
         item = store.get_item(key)
         if item is None:
             return {"success": False, "message": "条目已更新，请刷新日历"}
+        if str(item.get("media_type") or "") not in ("movie", "tv") or int(item.get("tmdb_id") or 0) <= 0:
+            return {"success": True, "data": {}}
         data = self._cinema.fetch(store, item, SequelScanner(store=store)._get_tmdb)
         return {"success": True, "data": data}
 
@@ -573,6 +809,10 @@ class SequelCalendar(_PluginBase):
         item = store.get_item(item_key)
         if not item:
             return False, "未找到对应的续集条目，请刷新后再试", None
+        if int(item.get("subscription_only") or 0) or str(item.get("origin") or "") == "subscription":
+            return False, "该条目来自 MoviePilot 订阅清单，请直接在 MoviePilot 管理订阅", None
+        if int(item.get("is_owned") or 0) and not int(item.get("is_subscribed") or 0):
+            return False, "该作品已入库，无需再次订阅", None
 
         if item.get("is_ignored") or (item.get("family_key") and store.is_muted(item["family_key"])):
             return False, "请先恢复被忽略的作品或系列", None
@@ -614,6 +854,32 @@ class SequelCalendar(_PluginBase):
 
         if sub_id:
             store.set_subscribed(item_key, int(sub_id))
+            record = {
+                "id": int(sub_id),
+                "name": title,
+                "year": year,
+                "type": "电视剧" if is_tv else "电影",
+                "season": season if is_tv else None,
+                "poster": item.get("poster_path") or "",
+                "vote": item.get("vote_average") or 0,
+                "description": item.get("overview") or "",
+                "media_source": "themoviedb",
+                "media_id": str(tmdb_id),
+                "total_episode": int(item.get("episode_count") or 0),
+                "start_episode": 0,
+                "lack_episode": None,
+                "state": "R",
+                "last_update": "",
+                "username": "续集日历",
+            }
+            try:
+                store.upsert_subscription_record(record)
+                grouped = store.subscription_groups()
+                records = self._flatten_subscription_records(grouped)
+                if records:
+                    self._refresh_subscription_progress_locked(records)
+            except Exception as exc:
+                logger.debug(f"[SequelCalendar] 手动订阅缓存刷新失败: {type(exc).__name__}")
             self._last_sub_sync_ts = time.time()
             self._log(f"已手动订阅 {display_name}（订阅 ID: {sub_id}）", level="SUCCESS")
             return True, f"已将 {display_name} 加入 MoviePilot 订阅", int(sub_id)
@@ -677,14 +943,25 @@ class SequelCalendar(_PluginBase):
 
     def sync_subscribes_api(self) -> Dict[str, Any]:
         with self._sub_lock:
-            live, changed = self._sync_flags()
+            live, changed, progress_stats = self._sync_subscriptions_locked(
+                refresh_progress=True, force_progress=True
+            )
         if live is None:
             return {"success": False, "message": "无法读取订阅列表，已保留原有状态"}
+        store = self._ensure_store()
+        groups = store.subscription_groups()
         self._log(f"已与 MoviePilot 订阅列表同步状态（更新 {changed} 条）")
-        return {"success": True, "changed": changed, "message": f"订阅状态已同步（更新 {changed} 条）"}
+        return {
+            "success": True,
+            "changed": changed,
+            "subscriptions_count": len(groups),
+            "progress_updated": int((progress_stats or {}).get("updated") or 0),
+            "message": f"订阅状态已同步（更新 {changed} 条）",
+        }
 
     def get_status_api(self) -> Dict[str, Any]:
         store = self._ensure_store()
+        self._auto_sync_subscribes_throttled(20.0)
         facets = store.get_faceted_counts()
         counts = dict(facets["tab_counts"])
         counts.update({k: facets["type_counts"][k] for k in ("movie", "tv")})
@@ -695,7 +972,13 @@ class SequelCalendar(_PluginBase):
                 "version": self.plugin_version,
                 "libraries": self._libraries,
                 "counts": counts,
+                "tab_counts": facets["tab_counts"],
+                "type_counts": facets["type_counts"],
                 "library_counts": facets["library_counts"],
+                "subscription_sync": {
+                    "synced_at": store.get_meta("subscriptions_synced_at", ""),
+                    "error": store.get_meta("subscriptions_sync_error", ""),
+                },
                 "progress": self._progress,
                 "last_summary": store.get_meta_json("last_summary", None),
             },
@@ -818,6 +1101,17 @@ class SequelCalendar(_PluginBase):
                     rebuild_shelves(store, all_movies, all_shows)
                 except Exception:
                     self._log("系列持有进度未更新，保留上次结果", level="WARN")
+            if extensions is not None and not summary.get("aborted") and not self._stop_event.is_set():
+                try:
+                    with self._sub_lock:
+                        groups = store.subscription_groups()
+                        records = self._flatten_subscription_records(groups)
+                        if records:
+                            self._refresh_subscription_progress_locked(
+                                records, reader=reader, snapshot=(all_movies, all_shows, matched_libs)
+                            )
+                except Exception as exc:
+                    logger.debug(f"[SequelCalendar] 订阅入库进度刷新失败: {type(exc).__name__}")
             summary["matched_libraries"] = matched_libs
 
             new_items = summary.pop("new_items", [])

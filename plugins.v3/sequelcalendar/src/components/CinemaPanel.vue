@@ -45,6 +45,7 @@
     <div class="story">
       <div>
         <div class="origin"><i />{{ item.source_titles || item.family_name || item.collection_name || '剧情简介' }}</div>
+        <p v-if="progressText" class="progress-line"><span class="series-label">入库进度</span>{{ progressText }}</p>
         <p v-if="item.overview">{{ item.overview }}</p>
         <p v-else-if="film.synopsis"><span v-if="isTv" class="series-label">全剧简介</span>{{ film.synopsis }}</p>
         <p v-else>{{ item.overview === null || item.film === null ? '正在读取简介…' : '暂无剧情简介' }}</p>
@@ -93,12 +94,17 @@
 
 <script setup>
 import { computed, ref, watch, nextTick } from 'vue'
-import { badgeInfo, displayTitle, posterUrl, isOwnedRow } from './calendar.js'
+import { badgeInfo, displayTitle, posterUrl, isOwnedRow, subscriptionProgressDetail } from './calendar.js'
 
-const props = defineProps({ item: Object, rows: Array, today: String, day: Number })
+const props = defineProps({ item: Object, rows: Array, today: String, day: Number, progress: Object })
 const emit = defineEmits(['open'])
 const film = computed(() => props.item.film || {})
 const isTv = computed(() => props.item.media_type === 'tv')
+const progressText = computed(() => {
+  const progress = props.progress || props.item?.progress
+  if (!props.item?.is_subscribed || !progress) return ''
+  return subscriptionProgressDetail(progress, props.item)
+})
 const url = computed(() => 'https://www.themoviedb.org/' + (isTv.value ? 'tv/' : 'movie/') + props.item.tmdb_id)
 const trailer = computed(() => film.value.trailer ? 'https://www.youtube.com/watch?v=' + film.value.trailer : url.value + '/videos')
 const track = ref(null)

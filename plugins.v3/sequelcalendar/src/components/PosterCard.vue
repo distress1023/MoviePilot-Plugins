@@ -106,20 +106,25 @@
     <!-- 海报下方极简两行文字（零按钮噪音） -->
     <div class="sc-card-info">
       <div class="sc-card-title" :title="title">{{ title }}</div>
-      <div class="sc-card-sub" :class="{ finishing: explain && item.shelf?.last === item.item_key }" :title="cardSubTooltip(item)">{{ explain ? completionNote(item) : cardSubLine(item, todayIso) }}</div>
+      <div class="sc-card-sub" :class="{ finishing: explain && item.shelf?.last === item.item_key }" :title="cardSubTooltip(item)">{{ progressText || (explain ? completionNote(item) : cardSubLine(item, todayIso)) }}</div>
     </div>
   </article>
 </template>
 
 <script setup>
 import { computed, ref } from 'vue'
-import { badgeInfo, displayTitle, cardSubLine, completionNote, cardSubTooltip, posterUrl } from './calendar.js'
+import { badgeInfo, displayTitle, cardSubLine, completionNote, cardSubTooltip, posterUrl, subscriptionProgressText } from './calendar.js'
 
-const props = defineProps({ item: Object, explain: Boolean, busy: Boolean, first: Boolean, day: Number })
+const props = defineProps({ item: Object, explain: Boolean, busy: Boolean, first: Boolean, day: Number, progress: Object })
 const emit = defineEmits(['detail', 'subscribe', 'ignore'])
 const todayIso = computed(() => {
   const t = new Date(props.day ?? Date.now())
   return new Date(t.getTime() - t.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+})
+const progressText = computed(() => {
+  const progress = props.progress || props.item?.progress
+  if (!props.item?.is_subscribed || !progress) return ''
+  return subscriptionProgressText(progress, props.item)
 })
 const isNew = computed(() => props.item.origin === 'premiere' && props.item.first_seen_at?.slice(0, 10) === todayIso.value)
 const badge = computed(() => badgeInfo(props.item, props.day))

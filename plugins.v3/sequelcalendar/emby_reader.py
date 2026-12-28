@@ -209,6 +209,111 @@ class EmbyLibraryReader:
             seasons.add(snum)
         return seasons
 
+    def _tracked_library_paths(self, library_names: Optional[List[str]]) -> Optional[List[str]]:
+        """Return normalized library roots for tracked libraries, never persisted or logged."""
+        wanted = {str(x).strip() for x in (library_names or []) if str(x).strip()}
+        if not wanted:
+            return None
+        folders = self._get_json("Library/VirtualFolders")
+        if not isinstance(folders, list) or not folders:
+            return None
+        paths: List[str] = []
+        for folder in folders:
+            if not isinstance(folder, dict) or str(folder.get("Name") or "").strip() not in wanted:
+                continue
+            for location in folder.get("Locations") or []:
+                text = str(location or "").strip().replace("\\", "/").rstrip("/")
+                if text:
+                    paths.append(text.lower())
+        return paths or None
+
+    def lookup_tmdb_items(
+        self,
+        targets: List[Tuple[str, int]],
+        library_names: Optional[List[str]] = None,
+    ) -> Optional[Dict[Tuple[str, int], List[Dict[str, Any]]]]:
+        """Targeted lookup by TMDB provider id; returns None when an Emby read fails."""
+        user_id = self.resolve_user_id()
+        paths = self._tracked_library_paths(library_names)
+        out: Dict[Tuple[str, int], List[Dict[str, Any]]] = {}
+        for media_type, tmdb_id in targets:
+            tid = int(tmdb_id)
+            if tid <= 0 or media_type not in ("movie", "tv"):
+                continue
+            kind = "Movie" if media_type == "movie" else "Series"
+            data = self._get_json(
+                f"Users/{user_id}/Items" if user_id else "Items",
+                {
+                    "Recursive": "true",
+                    "IncludeItemTypes": kind,
+                    "AnyProviderIdEquals": f"tmdb.{tid}",
+                    "Fields": "ProviderIds,ProductionYear,PremiereDate,ChildCount,Path",
+                    "Limit": 50,
+                },
+            )
+            if not isinstance(data, dict) or not isinstance(data.get("Items"), list):
+                return None
+            matches: List[Dict[str, Any]] = []
+            for item in data["Items"]:
+                if not isinstance(item, dict) or str(item.get("Type") or "") != kind:
+                    continue
+                if _extract_tmdb_id(item) != tid:
+                    continue
+                if paths is not None:
+                    item_path = str(item.get("Path") or "").replace("\\", "/").rstrip("/").lower()
+                    if not any(item_path == root or item_path.startswith(root + "/") for root in paths):
+                        continue
+                matches.append(item)
+            out[(media_type, tid)] = matches
+        return out
+
+    def fetch_series_season_episodes(self, series_id: str, season_number: int) -> Optional[List[Dict[str, Any]]]:
+        """Read episode items for one series/season; None means the read was incomplete."""
+        user_id = self.resolve_user_id()
+        season = int(season_number)
+        fields = "MediaSources,Path,LocationType,IsVirtualItem,MediaSourceCount,ProviderIds,IndexNumberEnd"
+        data = self._get_json(
+            f"Shows/{series_id}/Episodes",
+            {"Season": season, "UserId": user_id, "Fields": fields},
+        )
+        if isinstance(data, dict) and isinstance(data.get("Items"), list):
+            return list(data["Items"])
+        # Fallback for merged multi-folder shows: resolve target seasons via Shows/{id}/Seasons.
+        seasons_data = self._get_json(
+            f"Shows/{series_id}/Seasons",
+            {"Fields": "IndexNumber,ChildCount", "UserId": user_id},
+        )
+        if not isinstance(seasons_data, dict) or not isinstance(seasons_data.get("Items"), list):
+            return None
+        season_ids = []
+        for season_item in seasons_data["Items"]:
+            if not isinstance(season_item, dict) or not season_item.get("Id"):
+                continue
+            try:
+                if int(season_item.get("IndexNumber")) == season:
+                    season_ids.append(str(season_item["Id"]))
+            except (TypeError, ValueError):
+                continue
+        if not season_ids:
+            return []
+        items: List[Dict[str, Any]] = []
+        for season_id in season_ids:
+            page = self._get_json(
+                f"Users/{user_id}/Items" if user_id else "Items",
+                {
+                    "ParentId": season_id,
+                    "IncludeItemTypes": "Episode",
+                    "Recursive": "true",
+                    "Fields": fields,
+                    "EnableTotalRecordCount": "false",
+                    "Limit": 500,
+                },
+            )
+            if not isinstance(page, dict) or not isinstance(page.get("Items"), list):
+                return None
+            items.extend(page["Items"])
+        return items
+
     def load_libraries_snapshot(
         self,
         selected_names: Optional[List[str]] = None,

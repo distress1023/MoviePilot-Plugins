@@ -387,6 +387,9 @@
 
         <!-- 虚拟滚动海报墙 -->
         <template v-else>
+          <div v-if="activeTab === 'subscribed' && subscriptionSync?.error" class="sc-sync-warn">
+            订阅同步暂不可用，正在显示上次可信清单：{{ subscriptionSync.error }}
+          </div>
           <ReleaseStrip v-if="weeks.length" :weeks="weeks" :value="pickedDate" @pick="pickedDate = $event" />
           <PosterWall ref="wallRef" :explain="currentSort === 'complete'"
             :groups="groupedItems"
@@ -415,10 +418,11 @@
           <v-icon icon="mdi-close" size="18" />
         </button>
         <CinemaPanel :key="detailItem.item_key" :item="detailItem" :day="today"
+          :progress="detailItem.progress || null"
           :rows="rows" :today="todayIso" @open="openDetail" />
         <div class="sc-modal-actions">
           <button
-            v-if="!detailItem.is_subscribed && !detailItem.is_ignored && !detailItem.family_muted"
+            v-if="!detailItem.is_subscribed && !detailItem.is_ignored && !detailItem.family_muted && !detailItem.is_owned"
             type="button"
             class="sc-btn sc-btn-primary sc-btn-lg"
             :disabled="!!busyKey"
@@ -581,7 +585,7 @@ const showStats = ref(false)
 const showFilterPop = ref(false)
 const searchFocused = ref(false)
 
-const version = ref('1.7.2')
+const version = ref('1.8.0')
 const isDragging = ref(false)
 const isMaximized = ref(false)
 const graphCoverage = ref(null)
@@ -616,6 +620,7 @@ const busyKey = ref('')
 
 const rows = shallowRef([])
 const muted = ref({})
+const subscriptionSync = ref(null)
 const options = ref({ future_days: 120, movie_past_days: 120, tv_past_days: 90, per_library: 40, show_undated: false })
 const trackedLibraries = ref([...DEFAULT_LIBRARIES])
 const progress = ref({ running: false, stage: '', done: 0, total: 1 })
@@ -890,16 +895,26 @@ async function refresh() {
     if (!res?.success || !Array.isArray(res.data?.items)) throw new Error('snapshot')
     const d = res.data
     failed.value = false
+    subscriptionSync.value = d.subscription_sync || null
     if (revision !== d.revision || JSON.stringify(options.value) !== JSON.stringify(d.options || {})) {
       muted.value = d.muted || {}
       options.value = d.options || options.value
-      rows.value = d.items.map(i => ({ ...i, is_owned: Boolean(i.is_owned ?? i.owned),
+      const merged = new Map()
+      for (const i of d.items || []) merged.set(i.item_key, { ...i })
+      for (const s of d.subscriptions || []) {
+        const prev = merged.get(s.item_key)
+        merged.set(s.item_key, prev ? { ...prev, ...s } : { ...s })
+      }
+      rows.value = [...merged.values()].map(i => ({ ...i, is_subscribed: Boolean(i.is_subscribed),
+        is_owned: Boolean(i.is_owned ?? i.owned),
         family_muted: Boolean(muted.value[i.family_key]),
         shelf: i.origin === 'sequel' ? d.shelves?.[i.family_key] : undefined }))
       revision = d.revision
       if (detailItem.value) {
         const fresh = rows.value.find(i => i.item_key === detailItem.value.item_key)
-        if (!fresh) detailItem.value = null
+        // Close stale details when a subscription disappears or an owned title loses its subscription.
+        const keep = fresh && (fresh.is_subscribed || !(fresh.is_owned || fresh.subscription_only))
+        if (!keep) detailItem.value = null
         else Object.assign(detailItem.value, fresh)
       }
     }
@@ -1121,6 +1136,8 @@ function openDetail(item) {
     detailItem.value.overview = data?.overview || ''
     detailItem.value.members = data?.members || []
     detailItem.value.branches = data?.branches || []
+    if (data?.progress) detailItem.value.progress = data.progress
+    if (data?.match_status) detailItem.value.match_status = data.match_status
   })
   read('cinema').then(data => {
     if (current()) detailItem.value.film = data || {}
@@ -1134,6 +1151,7 @@ function patchRow(key, fields) {
 
 async function subscribeOne(item) {
   if (!item || busyKey.value || item.is_subscribed || item.family_muted || item.is_ignored) return
+  if (item.is_owned || item.subscription_only) return
   busyKey.value = item.item_key
   try {
     const res = await props.api.post('plugin/SequelCalendar/subscribe', { key: item.item_key })
@@ -1570,6 +1588,7 @@ onUnmounted(() => {
 .sc-results { position: relative; min-height: 0; flex: 1; overflow: hidden auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 0 6px 12px 2px; margin-right: -9px }
 .sc-results.locked { overflow: hidden }
 .sc-muted-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 10px 0 }
+.sc-sync-warn { margin: 8px 12px 0; padding: 7px 11px; border-radius: 9px; background: #6b4b2b55; border: 1px solid #d9a85a66; color: #f1cf9b; font-size: 12px }
 .sc-muted-chip,.sc-bench-btn { background: var(--wash); color: var(--violet); border-radius: 9px; padding: 6px 12px }
 .sc-bench-bar { padding: 18px 0; text-align: center }
 .sc-bench-btn { padding: 11px 19px }
