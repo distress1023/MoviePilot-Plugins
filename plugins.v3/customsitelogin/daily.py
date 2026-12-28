@@ -98,6 +98,8 @@ def statistics(history, site, uid, today):
         if success(site, row):
             entry['ok'] = True
             last = max(last, str(row.get('checkin_checked_at') or row.get('checked_at') or day))
+        if site == 'xianbao' and row.get('reward_confirmed') and type(row.get('reward_amount')) is int:
+            entry['awards']['reward'] = row['reward_amount']
         month = [v for d, v in dates.items() if d >= today.replace(day=1)]
     awards = [n for entry in month for n in entry['awards'].values()]
     cursor = today if dates.get(today, {}).get('ok') else today - timedelta(days=1)
@@ -113,8 +115,14 @@ def health(site, row):
     if not row:
         return '暂无记录'
     if not row.get('logged_in'):
+        if site == 'xianbao':
+            from . import xianbao
+            return xianbao.describe(row)
         kind = failure_kind(row)
         return PAUSES.get(kind) or {'server': '站点暂不可用', 'network': '网络连接异常'}.get(kind, '登录待核验')
+    if site == 'xianbao':
+        from . import xianbao
+        return xianbao.describe(row)
     if success(site, row):
         return '已签到' if site != 'chiphell' else '奖励已确认'
     return row.get('checkin_failure_reason') or '已登录，待确认'

@@ -18,10 +18,11 @@ from customsitelogin import CustomSiteLogin, accounts, checkin, core, notificati
 
 class TestCustomSiteLoginV202(unittest.TestCase):
     def test_no_dian115_and_sehuatang_domains_include_net(self):
-        self.assertEqual(CustomSiteLogin.plugin_version, "2.0.3")
+        self.assertEqual(CustomSiteLogin.plugin_version, "2.1.0")
         self.assertNotIn("dian115", core.SITES)
         self.assertIn("sehuatang", core.SITES)
         self.assertIn("chiphell", core.SITES)
+        self.assertIn("xianbao", core.SITES)
         self.assertIn("sehuatang.net", core.SITES["sehuatang"]["domains"])
         self.assertIn("sehuatang.org", core.SITES["sehuatang"]["domains"])
         # Confirm v2.0.1 updated check-in routing helper exists
@@ -72,7 +73,8 @@ class TestCustomSiteLoginV202(unittest.TestCase):
 
     def test_package_manifest_matches_v202(self):
         pkg = json.loads((REPO_ROOT / "package.v3.json").read_text(encoding="utf-8"))
-        self.assertEqual(pkg["CustomSiteLogin"]["version"], "2.0.3")
+        self.assertEqual(pkg["CustomSiteLogin"]["version"], "2.1.0")
+        self.assertIn("线报酷", pkg["CustomSiteLogin"]["description"])
         self.assertNotIn("颠影", pkg["CustomSiteLogin"]["description"])
 
 

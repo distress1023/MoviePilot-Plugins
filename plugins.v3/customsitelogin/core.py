@@ -4,8 +4,9 @@ import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import requests
-from . import chiphell, sehuatang
+from . import chiphell, sehuatang, xianbao
 TZ = ZoneInfo('Asia/Shanghai')
+CLOUD_SITES = ('chiphell', 'xianbao')
 SITES = {
     'chiphell': {'name': 'Chiphell', 'adapter': chiphell, 'domains': ('chiphell.com', 'www.chiphell.com'),
                  'balance_field': 'evil', 'currency': '邪恶指数', 'cron': '37 9,21 * * *', 'proxy': False,
@@ -13,6 +14,9 @@ SITES = {
     'sehuatang': {'name': '色花堂', 'adapter': sehuatang, 'domains': ('sehuatang.org', 'www.sehuatang.org', 'sehuatang.net', 'www.sehuatang.net'),
                   'balance_field': 'money', 'currency': '金钱', 'cron': '43 9,21 * * *', 'proxy': True,
                   'legacy': 'SehuatangAutoLogin'},
+    'xianbao': {'name': '线报酷', 'adapter': xianbao, 'domains': xianbao.DOMAINS,
+                'balance_field': 'points', 'currency': '积分', 'cron': '27 9,21 * * *', 'proxy': False,
+                'legacy': None},
 }
 
 def stamp(value):
@@ -22,9 +26,7 @@ def stamp(value):
     return parsed.replace(tzinfo=TZ) if parsed.tzinfo is None else parsed.astimezone(TZ)
 
 
-def snapshot_cookies(data, now, domains):
-    """Return unexpired cookies for exact target domains from one decrypted upload."""
-    cookies = {}
+def _valid_cookies(data, now, domains):
     for items in (data.get('cookie_data') or {}).values():
         if not isinstance(items, list):
             continue
@@ -47,11 +49,23 @@ def snapshot_cookies(data, now, domains):
                 domain = domain.lstrip('.')
             elif c.get('hostOnly') is False:
                 domain = '.' + domain.lstrip('.')
-            cookies[(c['name'], domain, c.get('path') or '/')] = dict(c, domain=domain)
+            yield dict(c, domain=domain)
+
+
+def snapshot_cookies(data, now, domains, *, keep_duplicates=False):
+    """Return unexpired cookies for exact target domains from one decrypted upload."""
+    items = list(_valid_cookies(data, now, domains))
+    if keep_duplicates:
+        return items
+    cookies = {}
+    for c in items:
+        cookies[(c['name'], c['domain'], c.get('path') or '/')] = c
     return list(cookies.values())
 
 
 def cookies_complete(cookies, domains):
+    if domains == xianbao.DOMAINS:
+        return bool(xianbao.session_key(cookies))
     if domains == SITES['chiphell']['domains']:
         return chiphell.has_auth_cookie(cookies)
     names = {c['name'] for c in cookies}
@@ -75,8 +89,13 @@ def load_candidates(specs, cookie_root, decrypt, now, domains):
             when = stamp(data['update_time']) if data.get('update_time') else datetime.fromtimestamp(path.stat().st_mtime, TZ)
             if when > now + timedelta(minutes=10):
                 raise ValueError('future timestamp')
-            cookies = snapshot_cookies(data, now, domains)
-            if not cookies_complete(cookies, domains):
+            cookies = snapshot_cookies(data, now, domains, keep_duplicates=(domains == xianbao.DOMAINS))
+            if domains == xianbao.DOMAINS:
+                cookies = [c for c in cookies if xianbao.eligible(c)]
+                if not xianbao.session_key(cookies):
+                    errors.append({'source': label, 'reason': 'MissingCredential'})
+                    continue
+            elif not cookies_complete(cookies, domains):
                 if domains == SITES['chiphell']['domains']:
                     errors.append({'source': label, 'reason': 'chiphell_auth_missing' if cookies else 'chiphell_no_cookies'})
                     continue
@@ -321,7 +340,8 @@ def daily_history(history, site_id, expected_uid):
                'total': total, 'balance': balance, 'total_change': total_change,
                'balance_change': balance_change, 'previous_observed_day': old.get('day') if is_number(balance) else None,
                'previous_total_observed_day': old_total.get('day') if is_number(total) else None,
-               'reward_status': '已确认 +1' if confirmed else '未确认',
+               'reward_status': ('已签到' if site_id == 'xianbao' else '已确认 +1') if confirmed else '未确认',
+               'reward_amount': confirmed[-1].get('reward_amount') if confirmed else None,
                'reward_time': confirmed[-1].get('reward_time') if confirmed else None,
                'attempts_count': len(entries), 'checked_at': latest.get('checked_at'),
                'observed_at': observed.get('checked_at'), 'latest': latest}

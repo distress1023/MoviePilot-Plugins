@@ -1,8 +1,13 @@
 # 站点自动签到（CustomSiteLogin）
 
-MoviePilot v3 自动签到插件（底层插件 ID `CustomSiteLogin`，无损兼容既有配置与历史数据）：支持 **色花堂** 与 **Chiphell** 每日自动登录、签到与奖励核验，提供近 30 天日历、本月收益与 22:30 晚间查漏汇总。
+MoviePilot v3 自动签到插件（底层插件 ID `CustomSiteLogin`，无损兼容既有配置与历史数据）：支持 **线报酷**、**色花堂** 与 **Chiphell** 每日自动登录、签到与奖励核验，提供近 30 天日历、本月收益与 22:30 晚间查漏汇总。
 
 ## 更新日志
+
+### v2.1.0
+- 合入上游 v3.3.0 的 **线报酷（new.xianbao.fun）每日签到**：新增 `xianbao.py` 适配器，仅信任站点元数据脚本返回的账户 UID 与签到回执；只读核验不提交签到，每个 UID 每天最多提交一次并持久化防重复（`xianbao_submit_v1`），仅记录站点明确返回的积分奖励。
+- 支持线报酷 **MP CookieCloud（本地快照 / 远程即时同步）与手动 Cookie/数字 UID** 两种来源；首次核验自动绑定唯一 UID，存在多个登录身份时需先指定 UID；在设置页新增「线报酷」配置与定时/代理选项，并在总览、每日变化与执行详情中展示签到状态与积分。
+- 保留原有色花堂、Chiphell 功能与界面，不引入颠影模块与上游新版看板；全部旧配置与历史记录无损兼容。
 
 ### v2.0.3
 - 修复 22:30 站点每日汇总色花堂账号报「复核异常 (TypeError)」：1) 修复 review.evening 调用 notification.format_sehuatang_block 参数错配（3 参调 2 参），支持正确回显 UID 与色花堂实际签到结果并记录异常警告日志；2) 补回多站汇总通知缺失的 notification.format_multi_site_summary。

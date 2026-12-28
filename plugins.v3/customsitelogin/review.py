@@ -37,13 +37,17 @@ def run_one(plugin, site, aid, *, verify=False, manual=False, notify=False):
     if site == 'sehuatang':
         return plugin._run_sehuatang_account(aid, submit_checkin=not verify and plugin._checkin_enabled,
                                              manual=manual, verify_only=verify, notify=notify)
-    return plugin.run_site(site, verify_only=verify or manual, notify=notify and not verify)
+    return plugin.run_site(site, verify_only=verify or (manual and site == 'chiphell'), notify=notify and not verify)
 
 
 def reconcile(plugin, site, aid, uid, now):
     row, done = current(plugin, site, aid, uid, now)
     if done:
         return row, True
+    if site == 'xianbao':
+        # The adapter always verifies the account before any submission.
+        run_one(plugin, site, aid)
+        return current(plugin, site, aid, plugin._uids.get(site), now)
     if site == 'chiphell':
         run_one(plugin, site, aid)
         return current(plugin, site, aid, uid or plugin._uids.get(site), now)
@@ -88,6 +92,8 @@ def evening(plugin):
             row, ok = (reconcile if plugin._evening else current)(plugin, site, aid, uid, now)
             if site == 'sehuatang':
                 block = notification.format_sehuatang_block(name, row, uid=uid)
+            elif site == 'xianbao':
+                block = core.xianbao.block(row)
             else:
                 block = notification.format_chiphell_block(uid or row.get('uid'), row)
             blocks.append(block)
