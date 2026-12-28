@@ -497,13 +497,23 @@ class SequelStore:
 
     def remove_owned_extras(self, owned):
         # Never prune a new season from an owned show. Only whole-show/film suggestions.
+        # Keep explicit ignore, family mute and subscription state intact.
         with self._lock:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE")
-                stale = [(r["item_key"],) for r in conn.execute(
-                    "SELECT item_key, media_type, tmdb_id FROM sequel_items WHERE origin!='sequel'"
-                ) if (r["media_type"], r["tmdb_id"]) in owned]
+                muted = {r[0] for r in conn.execute("SELECT family_key FROM muted_families")}
+                stale = [
+                    (r["item_key"],)
+                    for r in conn.execute(
+                        "SELECT item_key, media_type, tmdb_id, is_ignored, is_subscribed, family_key "
+                        "FROM sequel_items WHERE origin!='sequel'"
+                    )
+                    if (r["media_type"], r["tmdb_id"]) in owned
+                    and not int(r["is_ignored"] or 0)
+                    and not int(r["is_subscribed"] or 0)
+                    and str(r["family_key"] or "") not in muted
+                ]
                 if stale:
                     conn.executemany("DELETE FROM sequel_items WHERE item_key=?", stale)
                     self._touch(conn)
@@ -519,10 +529,14 @@ class SequelStore:
         prune_missing: bool = True,
         preserve_flags: bool = False,
         origin: str = "sequel",
+        owned_keys: Optional[Iterable[str]] = None,
+        stats: Optional[Dict[str, Any]] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         newly_discovered: List[Dict[str, Any]] = []
         keep_keys = set()
+        owned_set = None if owned_keys is None else {str(k) for k in owned_keys if k}
+        removed_owned: List[str] = []
 
         with self._lock:
             conn = self._connect()
@@ -636,10 +650,41 @@ class SequelStore:
                             conn.execute("INSERT OR IGNORE INTO pending_dates VALUES(?)", (key,))
                         newly_discovered.append(dict(it))
 
+                # Emby-confirmed owned keys are retired in the same transaction even
+                # when TMDB misses keep prune_missing disabled for unknown rows.
+                if owned_set is not None:
+                    owned_rows = conn.execute(
+                        "SELECT item_key, is_ignored, is_subscribed, family_key "
+                        "FROM sequel_items WHERE origin=?",
+                        (origin,),
+                    ).fetchall()
+                    removed_owned = [
+                        str(r["item_key"])
+                        for r in owned_rows
+                        if str(r["item_key"]) in owned_set
+                        and not int(r["is_ignored"] or 0)
+                        and not int(r["is_subscribed"] or 0)
+                        and str(r["family_key"] or "") not in muted
+                    ]
+                    if removed_owned:
+                        conn.executemany(
+                            "DELETE FROM sequel_items WHERE item_key=?",
+                            [(k,) for k in removed_owned],
+                        )
+                        removed_set = set(removed_owned)
+                        newly_discovered = [
+                            it for it in newly_discovered
+                            if str(it.get("item_key")) not in removed_set
+                        ]
+                removed_set = set(removed_owned)
+
                 if prune_missing:
                     stale_keys = [
                         k for k, r in existing.items() if r["origin"] == origin
-                        and k not in keep_keys and not int(r.get("is_ignored") or 0)
+                        and k not in keep_keys and k not in removed_set
+                        and not int(r.get("is_ignored") or 0)
+                        and not int(r.get("is_subscribed") or 0)
+                        and str(r.get("family_key") or "") not in muted
                     ]
                     if stale_keys:
                         conn.executemany("DELETE FROM sequel_items WHERE item_key=?", [(k,) for k in stale_keys])
@@ -649,6 +694,8 @@ class SequelStore:
                     conn.execute("DELETE FROM pending_dates WHERE item_key NOT IN (SELECT item_key FROM sequel_items)")
                 conn.commit()
                 total_cnt = conn.execute("SELECT count(*) FROM sequel_items WHERE origin='sequel' AND is_ignored=0").fetchone()[0]
+                if stats is not None:
+                    stats["owned_removed"] = len(removed_owned)
                 return newly_discovered, int(total_cnt)
             finally:
                 conn.close()

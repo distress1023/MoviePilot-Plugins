@@ -75,6 +75,41 @@ def build_active_subscribe_map(subscribes: List[Any]) -> Dict[str, int]:
     return out
 
 
+def build_owned_item_keys(movies: List[Dict[str, Any]], shows: List[Dict[str, Any]]) -> Set[str]:
+    """Exact calendar keys confirmed owned by a complete Emby snapshot.
+
+    Movies match by TMDB ID. Series match only explicitly held positive seasons;
+    seasons for the same TMDB ID are unioned across directories. Never infer a
+    season from titles, a maximum season number, or whole-show ownership.
+    """
+    keys: Set[str] = set()
+    for movie in movies or []:
+        try:
+            tid = int(movie.get("tmdb_id") or 0)
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if tid > 0:
+            keys.add(f"movie:{tid}")
+    seasons_by_tid: Dict[int, Set[int]] = {}
+    for show in shows or []:
+        try:
+            tid = int(show.get("tmdb_id") or 0)
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if tid <= 0:
+            continue
+        for raw in show.get("owned_seasons") or []:
+            try:
+                season = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if season > 0:
+                seasons_by_tid.setdefault(tid, set()).add(season)
+    for tid, seasons in seasons_by_tid.items():
+        keys.update(f"tv:{tid}:s{season}" for season in seasons)
+    return keys
+
+
 class SequelScanner:
     def __init__(
         self,
@@ -110,7 +145,7 @@ class SequelScanner:
         series_list: List[Dict[str, Any]],
         active_subscribe_map: Dict[str, int],
         *,
-        extensions=None, owned=None,
+        extensions=None, owned=None, owned_keys: Optional[Set[str]] = None,
         preserve_flags: bool = False,
         only_newer_movies: bool = True,
         only_newer_seasons: bool = True,
@@ -555,18 +590,29 @@ class SequelScanner:
         discovered.update(tv_discovered)
 
         aborted = aborted or _stopped()
+        confirmed_owned = None if aborted or owned_keys is None else {str(k) for k in owned_keys if k}
         if miss_count and not aborted:
             self._log(f"TMDB 有 {miss_count} 次读取不完整，保留上轮未命中条目", level="WARN")
+        sync_stats: Dict[str, Any] = {}
         newly_discovered, total_active = self.store.sync_sequel_items(
             list(discovered.values()),
             active_subscribe_map=active_subscribe_map,
             prune_missing=not aborted and not miss_count,
             preserve_flags=preserve_flags,
+            owned_keys=confirmed_owned,
+            stats=sync_stats,
         )
+        owned_removed = int(sync_stats.get("owned_removed") or 0)
+        if aborted:
+            if owned_keys is not None:
+                self._log("扫描已中止，未按 Emby 快照撤下待补齐条目", level="WARN")
+        elif confirmed_owned is not None:
+            self._log(f"待补齐核对：Emby 确认已入库撤下 {owned_removed} 条，TMDB 缺失 {miss_count} 条")
         if early_new:
             seen_new = {x["item_key"] for x in newly_discovered}
             for x in early_new:
-                if x["item_key"] not in seen_new:
+                key = str(x["item_key"])
+                if key not in seen_new and (confirmed_owned is None or key not in confirmed_owned):
                     newly_discovered.append(x)
 
         if not aborted and extensions is not None:
@@ -583,7 +629,8 @@ class SequelScanner:
         else:
             self._log(
                 f"全部扫描完成（用时 {elapsed}s）：电影续集 {movie_found_cnt} 部 + 剧集新季 {len(tv_discovered)} 部 = "
-                f"正统 {total_active} 条（含衍生共新增 {len(newly_discovered)} 条，TMDB 无记录/跳过 {miss_count} 条）",
+                f"正统 {total_active} 条（含衍生共新增 {len(newly_discovered)} 条，TMDB 缺失/跳过 {miss_count} 条，"
+                f"确认已入库撤下 {owned_removed} 条）",
                 level="SUCCESS",
             )
 
@@ -592,6 +639,8 @@ class SequelScanner:
             "movies_scanned": len(movies),
             "series_scanned": len(series_list),
             "collections_matched": len(col_ids),
+            "owned_removed": owned_removed,
+            "tmdb_misses": miss_count,
             "tmdb_fetched_movies": fetched_movies,
             "tmdb_fetched_tv": fetched_tvs,
             "tmdb_fetched_collections": fetched_collections,

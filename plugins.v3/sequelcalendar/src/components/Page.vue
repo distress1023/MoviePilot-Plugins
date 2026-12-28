@@ -581,7 +581,7 @@ const showStats = ref(false)
 const showFilterPop = ref(false)
 const searchFocused = ref(false)
 
-const version = ref('1.7.0')
+const version = ref('1.7.1')
 const isDragging = ref(false)
 const isMaximized = ref(false)
 const graphCoverage = ref(null)

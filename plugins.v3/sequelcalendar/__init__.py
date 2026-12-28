@@ -19,7 +19,7 @@ from app.plugins import _PluginBase
 from app.schemas.types import MediaSource, MediaType, NotificationType
 
 from .emby_reader import DEFAULT_TRACKED_LIBRARIES, EmbyLibraryReader
-from .scanner import SequelScanner, build_active_subscribe_map
+from .scanner import SequelScanner, build_active_subscribe_map, build_owned_item_keys
 from .store import SequelStore, valid_day
 from .feeds import settings, RECENT_GATES
 from .cinema import Cinema, rebuild_shelves
@@ -40,7 +40,7 @@ class SequelCalendar(_PluginBase):
     plugin_name = "续集日历"
     plugin_desc = "追踪 Emby 续集与衍生宇宙，浏览七日排期与系列入库进度。仅手动点击订阅。"
     plugin_icon = "mdi-calendar-star"
-    plugin_version = "1.7.0"
+    plugin_version = "1.7.1"
     plugin_author = "distress1023"
     author_url = "https://github.com/distress1023/MoviePilot-Plugins"
     plugin_config_prefix = "sequelcalendar_"
@@ -790,6 +790,7 @@ class SequelCalendar(_PluginBase):
             if extensions is None:
                 self._log("Emby 七库未读取完整，本轮不新增扩展作品", level="WARN")
             owned = {(kind, int(i["tmdb_id"])) for kind, items in (("movie", all_movies), ("tv", all_shows)) for i in items}
+            owned_keys = build_owned_item_keys(all_movies, all_shows)
             movies = [m for m in all_movies if m["library"] in self._libraries]
             series_list = [s for s in all_shows if s["library"] in self._libraries]
             self._log(
@@ -803,7 +804,7 @@ class SequelCalendar(_PluginBase):
                 movies=movies,
                 series_list=series_list,
                 active_subscribe_map=live_subs or {},
-                preserve_flags=True, extensions=extensions, owned=owned,
+                preserve_flags=True, extensions=extensions, owned=owned, owned_keys=owned_keys,
                 only_newer_movies=self._only_newer_movies,
                 only_newer_seasons=self._only_newer_seasons,
                 ignore_specials=self._ignore_specials,
