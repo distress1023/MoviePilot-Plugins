@@ -927,8 +927,8 @@ class Extensions:
             f"电影回看 {m_past} 天 / 剧集回看 {tv_past} 天 / 未来 {days} 天）"
         )
 
-    def run(self, movies, shows, owned, live):
-        self.store.remove_owned_extras(owned)
+    def run(self, movies, shows, owned, live, owned_keys=None):
+        self.store.remove_owned_extras(owned, owned_keys=owned_keys)
         excluded = set(owned)
         alerts = []
         for stage in ("衍生图谱", "新片定档"):

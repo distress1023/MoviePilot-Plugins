@@ -622,7 +622,9 @@ class SequelScanner:
             self._log(f"正统续集已落盘 {total_active} 条，开始扩展扫描")
             try:
                 extras = Extensions(self.store, tmdb, extensions, self._log, _emit, _stopped, today)
-                newly_discovered.extend(extras.run(movies, series_list, owned, active_subscribe_map))
+                newly_discovered.extend(
+                    extras.run(movies, series_list, owned, active_subscribe_map, owned_keys=confirmed_owned)
+                )
             except Exception as exc:
                 self._log(f"扩展扫描跳过（{type(exc).__name__}），保留正统续集", level="WARN")
             aborted = _stopped()

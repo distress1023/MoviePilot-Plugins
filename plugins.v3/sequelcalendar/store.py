@@ -505,25 +505,30 @@ class SequelStore:
             finally:
                 conn.close()
 
-    def remove_owned_extras(self, owned):
+    def remove_owned_extras(self, owned, owned_keys=None):
         # Never prune a new season from an owned show. Only whole-show/film suggestions.
+        # Prefer exact item keys from the complete Emby snapshot when provided.
         # Keep explicit ignore, family mute and subscription state intact.
+        owned_set = None if owned_keys is None else {str(k) for k in owned_keys if k}
         with self._lock:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 muted = {r[0] for r in conn.execute("SELECT family_key FROM muted_families")}
-                stale = [
-                    (r["item_key"],)
-                    for r in conn.execute(
-                        "SELECT item_key, media_type, tmdb_id, is_ignored, is_subscribed, family_key "
-                        "FROM sequel_items WHERE origin!='sequel'"
+                stale = []
+                for r in conn.execute(
+                    "SELECT item_key, media_type, tmdb_id, is_ignored, is_subscribed, family_key "
+                    "FROM sequel_items WHERE origin!='sequel'"
+                ):
+                    key = str(r["item_key"])
+                    is_owned = (key in owned_set) if owned_set is not None else (
+                        (r["media_type"], r["tmdb_id"]) in owned
                     )
-                    if (r["media_type"], r["tmdb_id"]) in owned
-                    and not int(r["is_ignored"] or 0)
-                    and not int(r["is_subscribed"] or 0)
-                    and str(r["family_key"] or "") not in muted
-                ]
+                    if (is_owned
+                            and not int(r["is_ignored"] or 0)
+                            and not int(r["is_subscribed"] or 0)
+                            and str(r["family_key"] or "") not in muted):
+                        stale.append((key,))
                 if stale:
                     conn.executemany("DELETE FROM sequel_items WHERE item_key=?", stale)
                     self._touch(conn)
