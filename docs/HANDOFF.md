@@ -28,7 +28,7 @@
 | 插件 | 目录 | 当前版本 | 备注 |
 | :--- | :--- | :---: | :--- |
 | **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.15`** | 115 同名换新、旧版回收重试、无视频目录自下而上清理与入口保护，保留 Gemini 自动切换及 ED2K 定制 |
-| **续集日历 (`SequelCalendar`)** | `plugins.v3/sequelcalendar` | **`v1.7.2`** | 按完整 Emby 快照精确标记入库，已入库且仍订阅只显示在「已订阅」；新片定档五视图、零票观察与数字版排期，仅手动点击订阅 |
+| **续集日历 (`SequelCalendar`)** | `plugins.v3/sequelcalendar` | **`v1.8.0`** | 「已订阅」以 MoviePilot 实际订阅清单独立生成并展示 Emby 精确入库集数/缺集；新片定档五视图、零票观察与数字版排期，仅手动点击订阅 |
 | **站点自动签到 (`CustomSiteLogin`)** | `plugins.v3/customsitelogin` | **`v2.1.0`** | 新增线报酷（new.xianbao.fun）每日签到；保留色花堂（MP CookieCloud/手动多账号）与 Chiphell；未引入颠影 |
 | **EmbyRating** | `plugins.v3/embyrating` | **`v1.1.0`** | Emby API 直连双评分库 |
 | **Ed2kFileNotify** | `plugins.v3/ed2kfilenotify` | **`v1.0.0`** | 本地文件 eD2k 链接与通知 |
@@ -54,7 +54,7 @@
 
 ---
 
-## 三点五、续集日历（`SequelCalendar v1.7.2`）架构与维护规范
+## 三点五、续集日历（`SequelCalendar v1.8.0`）架构与维护规范
 
 - **定位与红线**：个人 Emby 媒体库专属续集日历。**严禁自动创建 MoviePilot 订阅**——定时任务仅增量扫描并可选推送提醒，**必须仅在用户手动点击卡片/详情页「订阅」按钮后**，才通过 `POST /plugin/SequelCalendar/subscribe` 调用 `SubscribeChain().add()`。
 - **默认监控的 7 个 Emby 栏目**：`外语影片`、`外语剧集`、`日韩剧集`、`华语电影`、`华语剧集`、`动画电影`、`动画剧集`（自动排除综艺纪录片/B站视频/演唱会/成人库）。
@@ -69,7 +69,7 @@
 - **前端改动构建要求**（容器与 fnOS 宿主机均无 Node.js）：
   - 修改 `src/` 后，需在有 Node.js 的本机（Windows 下用 `npm.cmd install && npm.cmd run build`）编译生成 `dist/assets/`（含 `remoteEntry.js`），切勿提交 `node_modules/` 与 `package-lock.json`。
   - 同步到 `/config/local_plugins/JavOrganizer/plugins.v3/sequelcalendar`、`/config/plugin-repo/plugins.v3/sequelcalendar`、`/app/app/plugins/sequelcalendar`，并更新两处 `package.v3.json`（保留 `YingdianSign`），提示用户浏览器 `Ctrl + F5` 强刷加载新联邦 JS。
-- **单元测试与专项交接文档**：全仓当前共 **156 项后端单测**（`tests/test_sequelcalendar*.py` 等）+ **25 项前端单测**（`npm.cmd test`）；提交推送运行 `docker exec moviepilot-v3 bash /config/local_plugins/sync_javorganizer_github.sh "<msg>"`。Codex 全面核查与界面美化专案规范见 `docs/CODEX_SEQUELCALENDAR_REVIEW_AND_UI.md`。
+- **单元测试与专项交接文档**：全仓当前共 **167 项后端单测**（`tests/test_sequelcalendar*.py` 等）+ **27 项前端单测**（`npm.cmd test`）；提交推送运行 `docker exec moviepilot-v3 bash /config/local_plugins/sync_javorganizer_github.sh "<msg>"`。Codex 全面核查与界面美化专案规范见 `docs/CODEX_SEQUELCALENDAR_REVIEW_AND_UI.md`。
 
 ---
 
@@ -232,3 +232,11 @@
 - 回归与发布：新增 `tests/test_sequelcalendar_owned_display.py`（7 项：快照/别名、前后端归属与各 tab 分面对账、搜索与分页、订阅结束/移出库恢复、忽略项、Emby 中止与失败/订阅查询失败保留状态、含 5 次 TMDB 缺失时入库标记与待发提醒清理）；`calendar.test.js` 新增 5 项（25/25 通过，覆盖 S06 入库/未入库 S07、前后对比计数各减 1 且已订阅不变、新片范围/候补池/七日排期排除、订阅结束/忽略/静音、全维度分面对账）；既有 v1.7.1 清理/防误删回归保留。全仓 156/156 后端单测通过，脱敏扫描 clean；提交 `42fad64`（v1.7.2）与 `b23cda6`（关联清理精确键）已推送 `main`。
 - 部署与生产核验：同步仓库、`/config/plugin-repo/plugins.v3/sequelcalendar`、`/app/app/plugins/sequelcalendar` 与本地市场 `package.v3.json`（仅更新 SequelCalendar 条目，保留 YingdianSign 等），05:05:30 及最终代码 05:12:44 热重载 v1.7.2（三处文件一致、active）。用最终代码完成一次生产全量扫描（05:13:57，57.5s，无中止/错误）：`owned_removed=0, owned_status_changed=0, tmdb_misses=5`，正统续集 1032 条，revision 85；当前生产库 2467 条中 7 条有效订阅（均未被 Emby 持有，0 条 `is_owned=1`，已入库提醒 0 条），与 v1.7.1 已清理所有已入库项的现状一致，未改动生产订阅。
 - 隔离验收（在生产库 sqlite 只读备份的临时副本上执行，未改生产库、未创建真实订阅）：将已订阅的 `tv:224372:s2` 标记为已入库后，`is_owned=1/owned=true`、revision 递增，日历总数 2445→2444、即将上线 290→289、已订阅保持 7，且该键从 released/upcoming/calendar 消失、仅保留在 subscribed；将已订阅的 `movie:1170608` 标记为已入库后，released 2039→2038、movie 类型 1660→1659、外语影片已上映 829→828、相关已订阅计数保持 4 不变；在副本上结束订阅后已入库项同时从 subscribed 与待补齐隐藏，再从 Emby 快照移除后 `is_owned=0` 并按原候选规则回到 upcoming（已订阅需有效订阅才恢复）。验证完成后删除临时副本。
+
+### 2026-12-29（SequelCalendar v1.8.0 — OpenCode）
+
+- 按 12-29 新交接改造成「以 MoviePilot 实际订阅为准」的订阅视图与 Emby 真实入库进度：新增 `subscriptions.py` 与 `subscriptions`/`subscription_progress`/`ignored_overrides` SQLite 缓存表；`sync_subscriptions` 以 MP 订阅 ID 为主键整表对账，另建 `item_key` 索引，精确按 TMDB 电影键或 `tv:{tmdb_id}:s{season}` 关联日历，多条同目标记录合并为一张卡片并保留全部 ID，非 TMDB/缺季号用 `mp:{id}` 保底并标「待匹配」；成功空列表清空视图，失败/不完整读取保留上次可信缓存并写同步错误状态，手动/自动同步均由 `_sub_lock` 串行且网络读取在 SQLite 写事务外。`_sync_flags` 同时维护现有候选行 `is_subscribed` 标记，手动订阅后立即写缓存并刷新进度。`store.snapshot/get_items_api/get_status_api/get_detail_api/get_cinema_api/query/facets` 全部基于同一订阅缓存合并视图：订阅列表独立于发现过滤/来源/窗口/海报/日期/忽略静音，仅订阅清单独有条目只进「已订阅」与（忽略后）忽略管理，不进入发现计数；订阅卡片详情/电影接口可独立打开，刷新时失效订阅自动关闭。`calendar.js`、`Page.vue`、`PosterWall.vue`、`PosterCard.vue`、`CinemaPanel.vue` 增加订阅归属与进度传递/展示，订阅视图不受未来窗口/回看/评分/待定档/来源开关影响，保留搜索、类型、栏目过滤，未映射栏目归入「未匹配栏目」使全部计数可对账。
+- 进度：`emby_reader.py` 新增目标 TMDB 定向查询与目标季集信息读取（`Shows/{id}/Episodes`，保留并回退 `Shows/{id}/Seasons` 跨目录合并逻辑），`subscriptions.py` 按 `SeriesId/季/集` 去重、排除虚拟/缺失/无效媒体源/特别篇、按可信起止集号展开多集合并、跨目录与多版本只计一次；TV 用 TMDB 季集数与 MP `total_episode`/`start_episode` 互校（分段/中途订阅不当整季，集号超界/范围不明/冲突不宣称收齐），输出「已入库 X/Y 集」「已收齐 Y/Y 集」「已入库 X 集 · 总集数待定」「未入库/已入库」及「进度待核实」，详情附缺集数及缺集号；新订阅与完整 Emby 扫描刷新进度，失败/中止不覆盖旧值，进度变化递增 revision。
+- 回归与发布（隔离结果）：新增 `tests/test_sequelcalendar_subscriptions.py`（11 项：16 目标/9 无候选行独立卡片、精确键/待匹配/多记录合并、三例进度 2/8、3/6、24/30 与缺集、同步生命周期/空列表/失败/不完整读取、忽略与订阅关系、发现选项独立、TV/电影进度与冲突/超界/多集/去重/排除、Emby 查询与回退、目标进度刷新失败保留、同步 API/自动节流）；`calendar.test.js` 增至 27/27（含进度文案与 16 目标在严格筛选下订阅清单不变）；全仓 167/167 后端单测通过、Vite 构建通过、脱敏扫描 clean。代码提交 `3cd2577` 已推送 `main`（含更新后的交接文档）。
+- 部署与真实核对（不使用固定实时数字）：同步仓库、`/config/plugin-repo/plugins.v3/sequelcalendar`、`/app/app/plugins/sequelcalendar` 与市场 `package.v3.json` 的 SequelCalendar 条目；06:00:31 / 06:01:26 热重载 v1.8.0，三处文件一致、active；未重启容器、未改无关插件、未创建/取消/改写任何 MP 订阅。06:01 手动 `sync_subscribes` 返回 16 个订阅目标、进度刷新 16 条（0.66s）；与生产 MP `subscribe` 实时清单逐键对账：16 行=16 唯一目标（电影 10/剧集 6），缺失 0、额外 0；API `/items?tab=subscribed` 总数 16（电影 10/剧集 6），`/status` subscribed=16；三例实测：`tv:224377:s1` 已入库 2/8 集（缺 6 集，第 3-8 集）、`tv:243360:s2` 已入库 3/6 集（缺 3 集，第 4-6 集）、`tv:279405:s1` 已入库 24/30 集（缺 6 集，第 25-30 集），三者均在已订阅且不在 released/upcoming/calendar，电影订阅 `movie:1170608` 显示未入库，未入库订阅 `tv:224372:s2` 显示已入库 0/6 集。随后完成一次生产全量扫描（06:03:01，57.2s，无中止/错误；TMDB 缺失 5 条，正统续集 1032 条，revision 91），订阅缓存与 16 条进度保持不变。
+- 隔离复核（真实生产快照副本 + 严格参数，不写生产）：把生产 `/snapshot` 的 2356 条合并数据与 16 条订阅分别按默认选项与 `future_days=90 / tv_past_days=14 / movie_past_days=14 / show_undated=false / minRating=9 / minVotes=5000 / relation=related / premiereScope=recent` 运行前端 `selectItems`：两次「已订阅」均为 16 条且键集完全相同（电影 10/剧集 6），栏目计数合计 16，其中「未匹配栏目」9 条仅来自无候选行的订阅卡片；三例文案/缺集与后端一致，搜索「哈利」命中 `tv:224377:s1`，外语剧集订阅过滤 2 条；三个样例在 released/upcoming/calendar/tbd/premiere 的严格结果中零泄漏。
