@@ -77,9 +77,10 @@ test('dual past-day windows (movie 120d / tv 90d), premiereScope switching, and 
   // Without score filter, premiere has 1 upcoming (新番) + 1 recent (近期高分电影 77 days ago < 120d)
   const pAll = filter('premiere')
   assert.equal(pAll.premiereScopes.upcoming, 1)
-  assert.equal(pAll.premiereScopes.recent, 1)
+  assert.equal(pAll.premiereScopes.recent, 0)
+  assert.equal(pAll.premiereScopes.acclaimed, 1)
   assert.equal(filter('premiere', { premiereScope: 'upcoming' }).list.map(x => x.title).join(','), '新番')
-  assert.equal(filter('premiere', { premiereScope: 'recent' }).list.map(x => x.title).join(','), '近期高分电影')
+  assert.equal(filter('premiere', { premiereScope: 'acclaimed' }).list.map(x => x.title).join(','), '近期高分电影')
 })
 
 test('bench slicing prevents immediate backfill shift and isolates dismissals per library', () => {
@@ -180,7 +181,7 @@ test('all premiere facets agree under scoring, muted families and bench overflow
     poster_path: '/a', family_muted: i%7 === 0, is_ignored: i%13 === 0, vote_average: i%10, vote_count: i,
     media_type: i%2 ? 'tv':'movie', source_library: i%2 ? '华语剧集':'动画电影',
   }))
-  for (const scope of ['upcoming','recent','all']) for (const minRating of [0,7.5]) {
+  for (const scope of ['upcoming','recent','unrated','acclaimed','all']) for (const minRating of [0,7.5]) {
     const r = selectItems(pool,'premiere','all','all','','smart',{today:'2026-12-27',minRating,premiereScope:scope})
     const s = slicePremiereBench(r.list, 8)
     assert.equal(r.premiereScopes[scope],s.visible.length+s.benchRemaining)
@@ -265,4 +266,39 @@ test('a discarded settings draft cannot mutate the host model or a later visit',
   draft.libraries.push('华语电影')
   assert.deepEqual(settingsDraft(defaults, saved), { enabled: false, max_workers: 4, libraries: ['动画电影'] })
   assert.deepEqual(defaults.libraries, ['外语剧集'])
+})
+
+test('premiere scopes overlap without double counting and use actual digital release days', () => {
+  const rows = [
+    ['Zero', '2027-03-01', 0, 0], ['Digital', '2026-11-30', 98, 7.5, '2027-03-02'],
+    ['Old', '2027-01-01', 0, 0], ['Expired', '2026-12-03', 0, 0],
+    ['Future', '2027-03-07', 0, 0], ['First vote', '2027-02-04', 1, 9],
+    ['Early', '2027-02-05', 2, 7], ['Not yet digital', '2026-11-25', 44, 6.3, '2027-04-01'],
+  ].map(([title, release_date, vote_count, vote_average, digital_date],i) => ({
+    item_key: title, title, media_type:'movie', source_library:'外语影片', origin:'premiere',
+    popularity:i+10, poster_path:'/p', release_date, vote_count, vote_average, digital_date,
+  }))
+  const run = scope => selectItems(rows, 'premiere', 'all', 'all', '', 'smart',
+    {today:'2027-03-06', premiereScope:scope,recent_gates:{外语影片:{min_votes:40,min_vote:5.8}}})
+  const by = scope => run(scope).list.map(r=>r.title)
+  assert.deepEqual(by('recent'), ['Digital', 'Zero', 'Early'])
+  assert.deepEqual(by('unrated'), ['Old','Zero'])
+  assert.deepEqual(by('acclaimed'), ['Digital','Not yet digital'])
+  assert.deepEqual(by('upcoming'), ['Future'])
+  assert.equal(new Set(by('all')).size,7)
+  for (const [scope, n] of Object.entries(run('all').premiereScopes)) {
+    assert.equal(by(scope).length,n)
+    assert.equal(run(scope).libraries['外语影片'], n)
+  }
+  rows[0].vote_count = 1
+  assert.deepEqual(by('unrated'),['Old'])
+  assert.ok(by('recent').includes('Zero'))
+})
+
+test('unrated and voted candidates do not take each other’s seats', () => {
+  const pool = [0,0,18,19].map((vote_count,i)=>({item_key:i,source_library:'动画电影',
+    bucket:'released',origin:'premiere',vote_count}))
+  const result = slicePremiereBench(pool,1)
+  assert.deepEqual(result.visible.map(i=>i.item_key),[0,2])
+  assert.equal(result.benchRemaining,2)
 })

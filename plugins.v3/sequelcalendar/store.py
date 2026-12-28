@@ -61,7 +61,7 @@ class SequelStore:
             rows = db.execute("""
                 SELECT item_key, media_type, tmdb_id, season_number, title, original_title,
                        release_date, vote_average, source_library, source_titles, collection_name,
-                       bucket, poster_path, is_subscribed, is_ignored, updated_at, episode_count,
+                       bucket, poster_path, is_subscribed, is_ignored, updated_at, episode_count, first_seen_at,
                        origin, rel_type, relation_label, family_key, family_name, vote_count, popularity, digital_date
                 FROM sequel_items ORDER BY rowid
             """).fetchall()

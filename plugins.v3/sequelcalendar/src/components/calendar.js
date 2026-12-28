@@ -71,11 +71,25 @@ export function releaseWeeks(items, today) {
   return Array.from(weeks.keys()).sort((a, b) => a - b).map(k => weeks.get(k))
 }
 
+// The same film may be both recent and unrated. "All" counts each item once.
+export function releaseDay(item, today) {
+  const d = item.digital_date
+  return item.media_type === 'movie' && d?.length === 10 && d > item.release_date && d <= today
+    ? d : item.release_date
+}
+
+function benchKey(row) {
+  const library = row.source_library || '_all'
+  return row.vote_count === 0 ? library + ':unrated' : library
+}
+
 function comparator(tab, sort, premiereScope = 'all', today = '') {
   return (a, b) => {
     const date = cmp(a.release_date, b.release_date)
     const vote = b.vote_average - a.vote_average
     const sub = a.is_subscribed - b.is_subscribed
+    const online = tab === 'premiere' && (premiereScope === 'recent' || premiereScope === 'all')
+      ? cmp(releaseDay(b, today), releaseDay(a, today)) : -date
     let result
     if (tab === 'released' && sort === 'complete') {
       result = sub || completionRank(b, today) - completionRank(a, today) || -date || vote
@@ -84,8 +98,12 @@ function comparator(tab, sort, premiereScope = 'all', today = '') {
     } else if (sort === 'vote_desc') {
       result = vote || -date
     } else if (tab === 'premiere') {
-      if (premiereScope === 'recent') {
-        result = -date || (b.popularity || 0) - (a.popularity || 0) || vote
+      if (premiereScope === 'unrated') {
+        result = (b.popularity || 0) - (a.popularity || 0) || -date
+      } else if (premiereScope === 'acclaimed') {
+        result = vote || (b.vote_count || 0) - (a.vote_count || 0) || -date
+      } else if (premiereScope === 'recent') {
+        result = online || (b.popularity || 0) - (a.popularity || 0) || vote
       } else if (premiereScope === 'upcoming') {
         result = cmp(a.release_date.slice(0, 7), b.release_date.slice(0, 7)) || (b.popularity || 0) - (a.popularity || 0) || date
       } else {
@@ -93,7 +111,7 @@ function comparator(tab, sort, premiereScope = 'all', today = '') {
         result = rank[a.bucket] - rank[b.bucket] ||
           (a.bucket === 'upcoming'
             ? (cmp(a.release_date.slice(0, 7), b.release_date.slice(0, 7)) || (b.popularity || 0) - (a.popularity || 0) || date)
-            : (-date || (b.popularity || 0) - (a.popularity || 0)))
+            : (online || (b.popularity || 0) - (a.popularity || 0)))
       }
     } else if (tab === 'released') {
       result = sub || -date || vote
@@ -112,7 +130,7 @@ export function selectItems(rows, tab, type, library, search, sort, opts = {}) {
   const tabs = { total: 0, upcoming: 0, released: 0, tbd: 0, subscribed: 0, ignored: 0, premiere: 0 }
   const types = { all: 0, movie: 0, tv: 0 }
   const libraries = Object.create(null)
-  const premiereScopes = { all: 0, upcoming: 0, recent: 0 }
+  const premiereScopes = { all: 0, upcoming: 0, recent: 0, unrated: 0, acclaimed: 0 }
   const list = []
   const dismissed = Object.create(null)
   const day = opts.today
@@ -122,7 +140,9 @@ export function selectItems(rows, tab, type, library, search, sort, opts = {}) {
   const tvPast = Number(opts.tv_past_days || 90)
   const earliestMovie = day && boundary(-moviePast)
   const earliestTv = day && boundary(-tvPast)
-  const latest = day && boundary(opts.future_days || 90)
+  const latest = day && boundary(opts.future_days || 120)
+  const recentStart = day && boundary(-29)
+  const watchStart = day && boundary(-89)
   const pScope = opts.premiereScope || 'all'
 
   for (const row of rows) {
@@ -136,7 +156,9 @@ export function selectItems(rows, tab, type, library, search, sort, opts = {}) {
       if (!row.poster_path?.trim() || (!dated && (!opts.show_undated || fresh))) continue
       if (fresh) {
         const floor = row.media_type === 'movie' ? earliestMovie : earliestTv
-        if (d < floor || d > latest) continue
+        const online = releaseDay(row, day)
+        if (d > latest || (d < floor && online < watchStart)) continue
+        if (row.vote_count === 0 && online < watchStart && !ignored && !row.is_subscribed) continue
       }
       if (dated && d <= day && ((row.vote_average || 0) < (opts.minRating || 0) || (row.vote_count || 0) < (opts.minVotes || 0))) continue
       bucket = !dated ? 'tbd' : d > day ? 'upcoming' : 'released'
@@ -147,9 +169,18 @@ export function selectItems(rows, tab, type, library, search, sort, opts = {}) {
     const media = type === 'all' || type === row.media_type
     const lib = library === 'all' || library === row.source_library
 
+    const released = fresh && bucket === 'released'
+    const recent = released && (!day || releaseDay(row, day) >= recentStart)
+    const unrated = released && row.vote_count === 0 && (!day || releaseDay(row, day) >= watchStart)
+    const gate = opts.recent_gates?.[row.source_library]
+    const acclaimed = released && row.vote_count >= Math.max(5, gate?.min_votes || 0)
+      && row.vote_average >= Math.max(6, gate?.min_vote || 0)
+    const scopeOK = tab !== 'premiere' || pScope === 'all' ||
+      (pScope === 'upcoming' && bucket === 'upcoming') || (pScope === 'recent' && recent) ||
+      (pScope === 'unrated' && unrated) || (pScope === 'acclaimed' && acclaimed)
     if (media && lib) {
-      if (ignored && fresh && bucket === 'released' && opts.dismissed?.has(row.item_key)) {
-        const key = row.source_library || '_all'
+      if (ignored && released && scopeOK && opts.dismissed?.has(row.item_key)) {
+        const key = benchKey(row)
         dismissed[key] = (dismissed[key] || 0) + 1
       }
       if (ignored) {
@@ -161,13 +192,13 @@ export function selectItems(rows, tab, type, library, search, sort, opts = {}) {
         if (fresh) {
           premiereScopes.all++
           if (bucket === 'upcoming') premiereScopes.upcoming++
-          else premiereScopes.recent++
+          if (recent) premiereScopes.recent++
+          if (unrated) premiereScopes.unrated++
+          if (acclaimed) premiereScopes.acclaimed++
         }
       }
     }
 
-    const scopeOK = tab !== 'premiere' || pScope === 'all' ||
-      (pScope === 'upcoming' ? bucket === 'upcoming' : bucket === 'released')
     const category = tab === 'ignored' ? ignored :
       !ignored && scopeOK && (tab === 'calendar' || (eligible && tab === status) || (tab === 'subscribed' && row.is_subscribed))
 
@@ -183,14 +214,14 @@ export function selectItems(rows, tab, type, library, search, sort, opts = {}) {
  * Apply over-fetch bench slicing to recent premiere backfill items:
  * Shows up to `limit` per library without immediately shifting in replacements when the user ignores cards in-session.
  */
-export function slicePremiereBench(items, perLibrary = 20, extra = 0, dismissedInSession = {}) {
+export function slicePremiereBench(items, perLibrary = 40, extra = 0, dismissedInSession = {}) {
   const capPerLib = Math.max(1, Number(perLibrary || 20)) + Math.max(0, Number(extra || 0))
   const counts = Object.create(null)
   const visible = []
   let benchRemaining = 0
   for (const it of items) {
     if (it.origin === 'premiere' && it.bucket === 'released') {
-      const lib = it.source_library || '_all'
+      const lib = benchKey(it)
       const dismissed = Math.max(0, Number(dismissedInSession[lib] || 0))
       const effectiveCap = Math.max(0, capPerLib - dismissed)
       const cur = counts[lib] || 0
@@ -227,7 +258,10 @@ export function cleanSourceShort(item) {
   return item.source_library || ''
 }
 
-export function cardSubLine(item) {
+export function cardSubLine(item, today = '') {
+  if (item.origin === 'premiere' && today && releaseDay(item, today) !== item.release_date) {
+    return `数字版 ${item.digital_date} · ${item.source_library}`
+  }
   const rdate = String(item.release_date || '').trim()
   const src = cleanSourceShort(item)
   if (!rdate) {

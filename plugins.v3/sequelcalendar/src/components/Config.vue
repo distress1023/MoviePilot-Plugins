@@ -87,7 +87,7 @@ const availableLibraries = ref([
 ])
 const config = ref({
   anime: true, spinoff: true, universe: true, premiere: true,
-  show_undated: false, future_days: 90, movie_past_days: 120, tv_past_days: 90, per_library: 20,
+  show_undated: false, future_days: 120, movie_past_days: 120, tv_past_days: 90, per_library: 40,
   enabled: true,
   notify_new: true,
   libraries: ['外语影片', '外语剧集', '日韩剧集', '华语电影', '华语剧集', '动画电影', '动画剧集'],
@@ -125,7 +125,7 @@ const groups = [
     anime: ['动画关联', 'AniList 剧场版、OVA 与番外'],
     spinoff: ['影视衍生', '改编作品与衍生剧集'],
     universe: ['同宇宙', 'Wikidata 关联系列与跨媒介作品'],
-    premiere: ['新片定档', '未来上映的作品和近期错过的新片'],
+    premiere: ['新片定档', '近 30 天含零票新作，暂无评分独立观察 90 天'],
     show_undated: ['显示待定档', '在即将上线末尾列出有海报的未定档作品'],
   } },
 ]

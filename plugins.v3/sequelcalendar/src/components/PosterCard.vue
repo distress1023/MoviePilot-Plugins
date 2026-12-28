@@ -41,8 +41,12 @@
           </span>
           <span v-if="subtleRelTag" class="sc-rel-word">{{ subtleRelTag }}</span>
         </span>
-        <span v-if="item.vote_average > 0" class="sc-rating">
-          <span class="sc-rating-star">★</span>{{ Number(item.vote_average).toFixed(1) }}
+        <span class="sc-marks">
+          <span v-if="isNew" class="sc-new">今日新增</span>
+          <span v-if="item.origin === 'premiere' && item.vote_count === 0" class="sc-pending">暂无评分</span>
+          <span v-else-if="item.vote_average > 0" class="sc-rating">
+            <span class="sc-rating-star">★</span>{{ Number(item.vote_average).toFixed(1) }}
+          </span>
         </span>
       </div>
 
@@ -102,7 +106,7 @@
     <!-- 海报下方极简两行文字（零按钮噪音） -->
     <div class="sc-card-info">
       <div class="sc-card-title" :title="title">{{ title }}</div>
-      <div class="sc-card-sub" :class="{ finishing: explain && item.shelf?.last === item.item_key }" :title="cardSubTooltip(item)">{{ explain ? completionNote(item) : cardSubLine(item) }}</div>
+      <div class="sc-card-sub" :class="{ finishing: explain && item.shelf?.last === item.item_key }" :title="cardSubTooltip(item)">{{ explain ? completionNote(item) : cardSubLine(item, todayIso) }}</div>
     </div>
   </article>
 </template>
@@ -113,6 +117,11 @@ import { badgeInfo, displayTitle, cardSubLine, completionNote, cardSubTooltip, p
 
 const props = defineProps({ item: Object, explain: Boolean, busy: Boolean, first: Boolean, day: Number })
 const emit = defineEmits(['detail', 'subscribe', 'ignore'])
+const todayIso = computed(() => {
+  const t = new Date(props.day ?? Date.now())
+  return new Date(t.getTime() - t.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+})
+const isNew = computed(() => props.item.origin === 'premiere' && props.item.first_seen_at?.slice(0, 10) === todayIso.value)
 const badge = computed(() => badgeInfo(props.item, props.day))
 const title = computed(() => displayTitle(props.item))
 const subtleRelTag = computed(() => {
@@ -264,6 +273,10 @@ const src = computed(() => posterUrl(props.item, small))
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.sc-marks { display: grid; justify-items: end; gap: 3px; flex: none; white-space: nowrap }
+.sc-new { color: #a5f0d5; font: 600 10px/1.5 system-ui,sans-serif; text-shadow: 0 1px 3px #000 }
+.sc-new::before { content: ''; display: inline-block; width: 5px; height: 5px; margin-right: 4px; border-radius: 50%; background: currentColor; vertical-align: 2px }
+.sc-pending { color: #d1ccdf; font-size: 11px; letter-spacing: .03em }
 .sc-rating {
   font-size: 11.5px;
   font-weight: 600;

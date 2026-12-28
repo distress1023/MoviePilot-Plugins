@@ -159,7 +159,7 @@
     <!-- 主体：Apple TV+ 级影视日历海报墙 -->
     <section v-else class="sc-calendar-body">
       <!-- 第 2 行：44px 聚合极简过滤条 -->
-      <div class="sc-toolbar" :inert="!!detailItem">
+      <div class="sc-toolbar" :class="{ 'has-premieres': activeTab === 'premiere' }" :inert="!!detailItem">
         <!-- 左：7 栏目轻胶囊 -->
         <div ref="rail" class="sc-lib-scroll" @scroll.passive="updateRail" @wheel="scrollRail">
           <button
@@ -187,13 +187,14 @@
         <!-- 中/右：上下文子切换 + 展开搜索 + 无框排序 + 漏斗筛选浮层 -->
         <div class="sc-toolbar-right">
           <!-- 上下文子切换：新片定档 -> 即将定档 / 近期补漏 / 全部 -->
-          <div v-if="activeTab === 'premiere'" class="sc-sub-seg">
+          <div v-if="activeTab === 'premiere'" class="sc-sub-seg sc-premiere-tabs" role="group" aria-label="新片定档视图">
             <button
               v-for="sp in premiereScopeTabs"
               :key="sp.key"
               type="button"
               class="sc-sub-btn"
               :class="{ active: premiereScope === sp.key }"
+              :aria-pressed="premiereScope === sp.key" :title="sp.title"
               @click="setPremiereScope(sp.key)"
             >
               <span>{{ sp.label }}</span>
@@ -580,12 +581,12 @@ const showStats = ref(false)
 const showFilterPop = ref(false)
 const searchFocused = ref(false)
 
-const version = ref('1.6.1')
+const version = ref('1.7.0')
 const isDragging = ref(false)
 const isMaximized = ref(false)
 const graphCoverage = ref(null)
 const activeTab = ref('upcoming')
-const premiereScope = ref('upcoming') // 新片定档默认看纯未来排期，一键切「近期补漏」
+const premiereScope = ref('upcoming')
 const filterRelation = ref('all')
 const filterType = ref('all')
 const filterLibrary = ref('all')
@@ -615,7 +616,7 @@ const busyKey = ref('')
 
 const rows = shallowRef([])
 const muted = ref({})
-const options = ref({ future_days: 90, movie_past_days: 120, tv_past_days: 90, per_library: 20, show_undated: false })
+const options = ref({ future_days: 120, movie_past_days: 120, tv_past_days: 90, per_library: 40, show_undated: false })
 const trackedLibraries = ref([...DEFAULT_LIBRARIES])
 const progress = ref({ running: false, stage: '', done: 0, total: 1 })
 const lastSummary = ref(null)
@@ -667,7 +668,8 @@ function selectView(source) {
   const tab = activeTab.value === 'logs' ? 'upcoming' : activeTab.value
   return selectItems(source, tab, filterType.value, filterLibrary.value, searchQuery.value, currentSort.value, {
     today: todayIso.value,
-    future_days: options.value.future_days || 90,
+    future_days: options.value.future_days || 120,
+    recent_gates: options.value.recent_gates,
     dismissed: benchDismissed.value,
     tv_past_days: options.value.tv_past_days || 90,
     show_undated: Boolean(options.value.show_undated),
@@ -679,7 +681,7 @@ function selectView(source) {
 }
 const baseView = computed(() => selectView(rows.value))
 const weeks = computed(() => {
-  const show = activeTab.value === 'upcoming' || (activeTab.value === 'premiere' && premiereScope.value !== 'recent')
+  const show = activeTab.value === 'upcoming' || (activeTab.value === 'premiere' && ['upcoming','all'].includes(premiereScope.value))
   return show ? releaseWeeks(baseView.value.list, todayIso.value) : []
 })
 const filtered = computed(() => pickedDate.value && weeks.value.length
@@ -702,7 +704,7 @@ const benchSliced = computed(() => {
   if (activeTab.value !== 'premiere' || premiereScope.value === 'upcoming') {
     return { visible: list, benchRemaining: 0 }
   }
-  return slicePremiereBench(list, options.value.per_library || 20, benchExtra.value, filtered.value.dismissed)
+  return slicePremiereBench(list, options.value.per_library || 40, benchExtra.value, filtered.value.dismissed)
 })
 
 const displayItems = computed(() => benchSliced.value.visible)
@@ -715,11 +717,16 @@ const coreTabs = computed(() => [
   { key: 'subscribed', label: '已订阅', count: tabCounts.value.subscribed ?? 0 },
 ])
 
-const premiereScopeTabs = computed(() => [
-  { key: 'upcoming', label: '即将定档', count: premiereScopes.value.upcoming ?? 0 },
-  { key: 'recent', label: '近期补漏', count: premiereScopes.value.recent ?? 0 },
-  { key: 'all', label: '全部', count: premiereScopes.value.all ?? 0 },
-])
+const premiereLabels = {
+  upcoming: ['即将上映', '未来已定档的电影与剧集'],
+  recent: ['最近上线', '近 30 天 · 首映、首播和数字版上线'],
+  unrated: ['暂无评分', '近 90 天 · 暂无评分，按热度排列'],
+  acclaimed: ['口碑补漏', '高分未入库 · 至少 6 分和 5 票，按栏目精选'],
+  all: ['全部', '全部新片 · 同一作品只计一次'],
+}
+const premiereScopeTabs = computed(() => Object.entries(premiereLabels).map(([key, [label, title]]) => ({
+  key, label, title, count: premiereScopes.value[key] ?? 0,
+})))
 
 const relationTabs = [
   { key: 'all', label: '全部' },
@@ -786,7 +793,7 @@ const groupedItems = computed(() => {
     const titleMap = {
       upcoming: '即将上线',
       released: currentSort.value === 'complete' ? '值得补齐 · 优先只缺一部或一季的系列' : '已上映 · 待补齐',
-      premiere: premiereScope.value === 'recent' ? '近期补漏 · 高口碑未入库' : '新片定档',
+      premiere: premiereLabels[premiereScope.value][0],
       subscribed: '已加入 MoviePilot 订阅',
       ignored: '已忽略列表',
     }
@@ -803,25 +810,18 @@ const groupedItems = computed(() => {
     ]
   }
 
-  // 新片定档 -> 近期补漏：按上映日期倒序直出清晰排期段
-  if (activeTab.value === 'premiere' && premiereScope.value === 'recent') {
-    const mDays = options.value.movie_past_days || 120
-    const tDays = options.value.tv_past_days || 90
-    const totalRecent = list.length + benchRemaining.value
-    const cntText = benchRemaining.value > 0 ? `已展 ${list.length} / ${totalRecent} 部` : `${list.length} 部`
-    return [
-      {
-        key: 'premiere-recent',
-        monthNum: '',
-        title: `近期补漏 · 电影近 ${mDays} 天 / 剧集近 ${tDays} 天高关注未入库`,
-        tone: 'past',
-        countText: cntText,
-        items: list,
-      },
-    ]
+  if (activeTab.value === 'premiere' && !['upcoming','all'].includes(premiereScope.value)) {
+    const scope = premiereScope.value
+    return [{
+      key: 'premiere-' + scope,
+      monthNum: '',
+      title: premiereLabels[scope][1],
+      tone: scope === 'unrated' ? 'neutral' : 'past',
+      countText: benchRemaining.value ? `已展 ${list.length} / ${list.length + benchRemaining.value} 部` : `${list.length} 部`,
+      items: list,
+    }]
   }
 
-  // 杂志级月份排期分组（未来按 MM 大数字月份，已播/待定档清晰分栏）
   const groups = []
   const byKey = new Map()
   const pushTo = (key, monthNum, title, tone, item) => {
@@ -840,7 +840,7 @@ const groupedItems = computed(() => {
       const suffix = activeTab.value === 'premiere' ? '新片定档' : '即将上线'
       pushTo(`up-${ym}`, m, `${y}  /  ${suffix}`, 'soon', it)
     } else if (it.bucket === 'released') {
-      const lbl = activeTab.value === 'premiere' ? '近期补漏 · 已上映未入库' : '已上映 / 已开播 · 待补齐'
+      const lbl = activeTab.value === 'premiere' ? '已上线 · 未入库' : '已上映 / 已开播 · 待补齐'
       pushTo('released', '', lbl, 'past', it)
     } else {
       pushTo('tbd', '', '已立项 / 续订 · 待定档', 'tbd', it)
@@ -981,7 +981,7 @@ function readView() {
     if (!['upcoming','premiere','released','subscribed','ignored'].includes(m.tab)) return
     activeTab.value = m.tab
     if (DEFAULT_LIBRARIES.includes(m.lib)) filterLibrary.value = m.lib
-    if (['upcoming','recent','all'].includes(m.scope)) premiereScope.value = m.scope
+    if (Object.hasOwn(premiereLabels, m.scope)) premiereScope.value = m.scope
     if (['sequel','related','all'].includes(m.rel)) filterRelation.value = m.rel
     if (['movie','tv','all'].includes(m.type)) filterType.value = m.type
     if (['smart','date_desc','date_asc','vote_desc'].includes(m.sort)) sortMode.value = m.sort
@@ -1687,6 +1687,25 @@ onUnmounted(() => {
   .sc-actions .sc-icon-btn:nth-last-child(2),.sc-brand .sc-mark { display:none }
   .sc-toolbar-right .sc-active-chip { display:none }
   .sc-toolbar-right .sc-search.expanded { width:76px }
+}
+/* Keep every release scope reachable without shrinking the library rail. */
+.sc-premiere-tabs .sc-sub-btn { white-space: nowrap; flex-shrink: 0 }
+.sc-premiere-tabs .sc-sub-btn:focus-visible { outline: 1px solid var(--violet); outline-offset: -1px }
+@container (max-width: 1150px) {
+  .sc-toolbar.has-premieres { height: auto; flex-direction: column; align-items: stretch; padding: 6px 0; gap: 5px }
+  .has-premieres .sc-lib-scroll { height: 30px; flex: none }
+  .has-premieres .sc-toolbar-right { gap: 6px; justify-content: flex-end }
+  .has-premieres .sc-premiere-tabs { margin-right: auto; overflow-x: auto; min-width: 0; scrollbar-width: none }
+}
+@container (max-width: 810px) {
+  .has-premieres .sc-toolbar-right { flex-wrap: wrap; row-gap: 6px }
+  .has-premieres .sc-premiere-tabs { flex: 1 1 100%; justify-content: space-between }
+  .has-premieres .sc-sub-btn { justify-content: center; flex: 1 0 auto; padding: 0 3px }
+  .has-premieres .sc-search { flex: 1; min-width: 45px }
+}
+@container (max-width: 510px) {
+  .sc-premiere-tabs .sc-sub-cnt { display: none }
+  .has-premieres .sc-sub-btn { font-size: 11px }
 }
 @media (max-width: 760px) {
   .sc-root { padding-inline: 9px }

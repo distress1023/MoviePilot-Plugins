@@ -18,7 +18,8 @@
         <div class="eyebrow">
           <span>{{ item.relation_label || (isTv ? '剧集新季' : '电影续集') }}</span>
           <span v-if="item.source_library">{{ item.source_library }}</span>
-          <strong v-if="item.vote_average > 0">★ {{ Number(item.vote_average).toFixed(1) }}
+          <span v-if="item.origin === 'premiere' && item.vote_count === 0">暂无评分</span>
+            <strong v-else-if="item.vote_average > 0">★ {{ Number(item.vote_average).toFixed(1) }}
             <small v-if="item.vote_count">{{ item.vote_count.toLocaleString() }} 人</small>
           </strong>
         </div>
