@@ -29,7 +29,7 @@
 | :--- | :--- | :---: | :--- |
 | **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.15`** | 115 同名换新、旧版回收重试、无视频目录自下而上清理与入口保护，保留 Gemini 自动切换及 ED2K 定制 |
 | **续集日历 (`SequelCalendar`)** | `plugins.v3/sequelcalendar` | **`v1.6.1`** | 同窗切换、七日排期、剧照与系列进度、值得补齐排序、浏览位置记忆、仅手动点击订阅 |
-| **站点自动签到 (`CustomSiteLogin`)** | `plugins.v3/customsitelogin` | **`v2.0.3`** | 已移除颠影；色花堂恢复 MP CookieCloud 并兼容 `.org`/`.net` |
+| **站点自动签到 (`CustomSiteLogin`)** | `plugins.v3/customsitelogin` | **`v2.1.0`** | 新增线报酷（new.xianbao.fun）每日签到；保留色花堂（MP CookieCloud/手动多账号）与 Chiphell；未引入颠影 |
 | **EmbyRating** | `plugins.v3/embyrating` | **`v1.1.0`** | Emby API 直连双评分库 |
 | **Ed2kFileNotify** | `plugins.v3/ed2kfilenotify` | **`v1.0.0`** | 本地文件 eD2k 链接与通知 |
 | **YingdianSign**（仅本地 `plugin-repo`） | `/config/plugin-repo/plugins.v3/yingdiansign` | **`v3.0.5`** | 来源 `marvin-ke/moviepilot-plugins` |
@@ -115,6 +115,7 @@
 | 2026-12-23 07:28 | OpenCode | v1.5.9 三阶段扫描结果：第 1/2 轮各 500 个目录（0 候选）；第 3 轮 07:28:16 首次锁定 30 部待整理影片（SDMF-055 等）；07:28:20 首次移动触发 115 访问上限风控冷却 3600 秒（预计 08:28 解除）；07:31、07:34 两轮借助内存缓存秒级重新锁定 30 部但均因冷却失败；history 仍 max 1860、cloud115 仍 done 1688 / skipped_exists 17 / skipped_no_meta 4。 |
 | 2026-12-23 07:45 | OpenCode | 发布并部署 `MediaTidy v1.5.10`（commit `a76e357`，65 项单测全 PASS、脱敏 clean、已推送 GitHub）：skip cache 持久化到 `cloud115_state`（逐叶子增量落盘，重启/热重载不丢）+ `skip_cache_ready` 标记；持久化 `risk_cooldown_until`，冷却期内缓存就绪则跳过重试与通知、未就绪则仅静默预扫；修复 `_notify_115_risk_cooldown` 缺失 `timedelta` 导入导致风控告警 `NameError` 失效；风控中断轮不再重复发“本轮完成 0 成功”通知。已同步 `/config/plugin-repo`，MP 于 07:45:40 热重载加载 1.5.10 成功，未重启容器。 |
 | 2026-12-24 14:55 | OpenCode | 修复「115网盘储存（P115Disk）」加载失败：MoviePilot 3.3.9 重建容器后，`p115client 0.0.9.6.5.1` 需要 `python-concurrenttools==0.1.8`（0.1.9 已移除 `threadpool_map`/`taskgroup_map`）；主进程内缓存了旧 `concurrenttools` 导致重装仍报 `threadpool_map` 导入错误，并残留 `prepared` 安装事务阻断重试。已重启 MoviePilot 后端进程（supervisor 自动拉起，未重启容器、未改 compose），启动恢复自动清理安装事务；`P115Disk 3.0.5` 安装并加载成功（`runtime_status=active`），`storage/list` 实测 200 成功；`P115StrgmSub 1.7.4` 与 `MediaTidy 1.5.10` 同步加载正常，`p115client 未安装` 告警消失。另：12-23 清理 jpg/nfo 残留目录任务收尾 1289 项（删除 1228、跳过 18、delete_failed 43）。 |
+| 2026-12-28 17:52 | OpenCode | 发布并部署 `CustomSiteLogin v2.1.0`（commit `86719ca`，全仓 142 项单测全 PASS、脱敏 clean）：从上游 v3.3.0 移植线报酷（new.xianbao.fun）每日签到（新增 `xianbao.py`；支持 MP CookieCloud 本地/远程与手动 Cookie+数字 UID、首次核验自动绑定 UID、只读核验不提交、每 UID 每日一次持久化防重复、仅记录站点明确返回的积分回执、晚间查漏/汇总卡片与线报酷设置页/每日变化/详情展示）；色花堂与 Chiphell 原有功能及界面不变，未引入颠影；已同步 `/config/plugin-repo` 与 `/app/app/plugins` 并热重载 2.1.0（17:48:31）；生产配置 `enabled_sites` 追加 `xianbao`，注册 09:27/21:27 定时与当天首次启动补跑；17:51 首次核验提示等待同步线报酷登录 Cookie（当前 MP CookieCloud 本地快照缺失，需同步线报酷 Cookie 或手动填写 UID+Cookie）。 |
 
 - **2026-12-25 (`v1.5.11`)**：在「刮削与翻译 → AI 模型」下拉项新增 `gemini-2.5-pro`、`gemini-2.5-flash`，并从 `DEPRECATED_GEMINI_PREFIXES` 移除 `gemini-2.5`（补齐单元测试）。实测当前用户新建免费 Gemini API Key 调用 `gemini-2.5-pro`/`gemini-2.5-flash` 返回 `404`（不再对新用户开放），`gemini-3.5-flash-lite` 返回 `429`，`gemini-4-hydrogen` 可正常返回译文。
 - **2026-12-25 (`v1.5.12`)**：为 Gemini 翻译新增 `503 UNAVAILABLE` / `429 RESOURCE_EXHAUSTED` 自动秒切兜底（`gemini-4-hydrogen` ↔ `gemini-3.5-flash` 互为备选，两路均失败再降级免费 Google 翻译），并在设置页下拉项补充 `gemini-3.5-flash`，新增 3 项自动秒切回归单元测试。
