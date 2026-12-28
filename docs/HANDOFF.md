@@ -28,7 +28,7 @@
 | 插件 | 目录 | 当前版本 | 备注 |
 | :--- | :--- | :---: | :--- |
 | **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.15`** | 115 同名换新、旧版回收重试、无视频目录自下而上清理与入口保护，保留 Gemini 自动切换及 ED2K 定制 |
-| **续集日历 (`SequelCalendar`)** | `plugins.v3/sequelcalendar` | **`v1.6.1`** | 同窗切换、七日排期、剧照与系列进度、值得补齐排序、浏览位置记忆、仅手动点击订阅 |
+| **续集日历 (`SequelCalendar`)** | `plugins.v3/sequelcalendar` | **`v1.7.1`** | 按完整 Emby 快照精确撤下已入库续集；新片定档五视图、零票观察与数字版排期、系列进度，仅手动点击订阅 |
 | **站点自动签到 (`CustomSiteLogin`)** | `plugins.v3/customsitelogin` | **`v2.1.0`** | 新增线报酷（new.xianbao.fun）每日签到；保留色花堂（MP CookieCloud/手动多账号）与 Chiphell；未引入颠影 |
 | **EmbyRating** | `plugins.v3/embyrating` | **`v1.1.0`** | Emby API 直连双评分库 |
 | **Ed2kFileNotify** | `plugins.v3/ed2kfilenotify` | **`v1.0.0`** | 本地文件 eD2k 链接与通知 |
@@ -54,7 +54,7 @@
 
 ---
 
-## 三点五、续集日历（`SequelCalendar v1.6.1`）架构与维护规范
+## 三点五、续集日历（`SequelCalendar v1.7.1`）架构与维护规范
 
 - **定位与红线**：个人 Emby 媒体库专属续集日历。**严禁自动创建 MoviePilot 订阅**——定时任务仅增量扫描并可选推送提醒，**必须仅在用户手动点击卡片/详情页「订阅」按钮后**，才通过 `POST /plugin/SequelCalendar/subscribe` 调用 `SubscribeChain().add()`。
 - **默认监控的 7 个 Emby 栏目**：`外语影片`、`外语剧集`、`日韩剧集`、`华语电影`、`华语剧集`、`动画电影`、`动画剧集`（自动排除综艺纪录片/B站视频/演唱会/成人库）。
@@ -69,7 +69,7 @@
 - **前端改动构建要求**（容器与 fnOS 宿主机均无 Node.js）：
   - 修改 `src/` 后，需在有 Node.js 的本机（Windows 下用 `npm.cmd install && npm.cmd run build`）编译生成 `dist/assets/`（含 `remoteEntry.js`），切勿提交 `node_modules/` 与 `package-lock.json`。
   - 同步到 `/config/local_plugins/JavOrganizer/plugins.v3/sequelcalendar`、`/config/plugin-repo/plugins.v3/sequelcalendar`、`/app/app/plugins/sequelcalendar`，并更新两处 `package.v3.json`（保留 `YingdianSign`），提示用户浏览器 `Ctrl + F5` 强刷加载新联邦 JS。
-- **单元测试与专项交接文档**：全仓当前共 **130 项后端单测**（`tests/test_sequelcalendar*.py` 等）+ **18 项前端单测**（`npm.cmd test`）；提交推送运行 `docker exec moviepilot-v3 bash /config/local_plugins/sync_javorganizer_github.sh "<msg>"`。Codex 全面核查与界面美化专案规范见 `docs/CODEX_SEQUELCALENDAR_REVIEW_AND_UI.md`。
+- **单元测试与专项交接文档**：全仓当前共 **149 项后端单测**（`tests/test_sequelcalendar*.py` 等）+ **20 项前端单测**（`npm.cmd test`）；提交推送运行 `docker exec moviepilot-v3 bash /config/local_plugins/sync_javorganizer_github.sh "<msg>"`。Codex 全面核查与界面美化专案规范见 `docs/CODEX_SEQUELCALENDAR_REVIEW_AND_UI.md`。
 
 ---
 
@@ -219,3 +219,9 @@
 - 07:43:47 NAS 热加载 v1.7.0。只用插件配置接口改了 future_days 从 90 到 120、per_library 从 20 到 40。电影回看 120 天、剧集回看 180 天未改。07:47:16 首轮扫描完成，耗时 195 秒。新片落盘 743 条，1 条已忽略。可见总数 291 → 742，即将上映 123 → 230，最近上线 202，暂无评分 320（首批 255，候补 65），口碑补漏 165。按旧统计口径从今天减 14 天至今天，首映/首播 10 → 99，其中电影 2 → 32。《狼人魔咒》《跨界任务2》《国王》《谜藏真相》均已收录。743 条按类型与 TMDB ID 唯一，与七库电影/剧集缓存、正统和衍生条目无交集，未见缺图或空日期。原正统扫描 5 次 TMDB 读取不完整，1 个关联详情缺失，保留旧缓存。新片阶段无报错。
 - Windows npm.cmd test 20/20 和 Vite 构建通过，候选后端专项 37/37。隔离 Chrome 使用 NAS 实际前端产物和扫描后快照检查五视图、计数、零票详情和 350–1920px 视口，未见外层溢出。测试使用缓存图片，部分布局检查用了替代海报。无登录会话的独立图片代理请求返回 401，交付预览只用匹配的三张缓存海报。保留手动点击订阅，现有订阅标记仍为 7 条。仓库、市场与运行目录一致，保留 YingdianSign，未改 MediaTidy、Emby 读取或容器服务。发布使用统一脚本执行全仓测试、脱敏检查并推送。
 - 发布复核确认 v1.7.0 对应 GitHub `main` 提交 `d49d668`。统一发布脚本全仓后端单测 132/132 通过，脱敏扫描通过。推送后核对远端提交与 NAS 本地 HEAD 一致，工作区干净。
+
+### 2026-12-28（SequelCalendar v1.7.1 — OpenCode）
+
+- 修复《流人》S06 与电影《克里夫·布斯的惊险再冒险》已入库仍留在「已上映 · 待补齐」：根因是 TMDB 有 5 次读取不完整时最终同步关闭 `prune_missing`，历史正统续集条目一律保留。`__init__.py` 在完整、有效、未中止的 Emby 快照后从 `all_movies`/`all_shows` 构建精确持有键（电影按 TMDB ID；剧集按 TMDB ID + 实际持有正季号，跨目录取并集，不按片名/最大季号/整剧推断）；`scanner.py` 最终同步将该集合传入；`store.py` 在同一事务内独立撤下 `origin='sequel'` 且确认持有的待补齐项，即使 `miss_count > 0` 也生效，同时保留单项忽略、系列静音、已订阅状态及非正统来源键，并同步更新 revision、计数与 `pending_dates`。Emby 读取失败、分页截断、必要栏目不全或扫描中止时不传持有键；早写阶段保护不变。摘要新增 `owned_removed`/`tmdb_misses`，日志记录确认入库撤下数与 TMDB 缺失数。
+- 回归与发布：新增 `tests/test_sequelcalendar_owned_cleanup.py`（7 项，覆盖 5 次缺失下撤下已入库 S06/电影并保留 S07 与其他旧候选、跨目录季号并集与断档、电影/剧集同数字 ID、零缺失清理、中止与 Emby 失败保护、重复同步幂等、忽略/订阅/静音与扩展状态保留、计数与待发提醒）；更新既有版本断言与文档/清单。Windows 前端 20/20 与 Vite 构建通过，容器全仓 149/149 后端单测通过、脱敏 clean。提交 `57c187b` 已推送 `main`（含审查记录 `docs/OC_SEQUELCALENDAR_OWNED_SEASON_REVIEW.md`）。
+- 部署与实测：同步 `/config/plugin-repo/plugins.v3/sequelcalendar`、`/app/app/plugins/sequelcalendar` 及本地市场 `package.v3.json` 的 SequelCalendar 条目，22:48:57 热重载 v1.7.1。约 22:50 发起一次完整扫描，22:52:29 完成（142.3s，无中止/错误）：`owned_removed=2, tmdb_misses=5`，正统续集 1034→1032，released 882→880，`tv:95480:s6` 与 `movie:1457866` 已从 `sequel_items` 删除，复核 SQL 交集为空；忽略/订阅/静音标记与 MP 订阅未变更。未修改其他插件、未重启容器，保留 YingdianSign。
