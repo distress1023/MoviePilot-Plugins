@@ -29,7 +29,7 @@
 | :--- | :--- | :---: | :--- |
 | **MediaTidy (`JavOrganizer`)** | `plugins.v3/javorganizer` | **`v1.5.15`** | 115 同名换新、旧版回收重试、无视频目录自下而上清理与入口保护，保留 Gemini 自动切换及 ED2K 定制 |
 | **续集日历 (`SequelCalendar`)** | `plugins.v3/sequelcalendar` | **`v1.8.0`** | 「已订阅」以 MoviePilot 实际订阅清单独立生成并展示 Emby 精确入库集数/缺集；新片定档五视图、零票观察与数字版排期，仅手动点击订阅 |
-| **站点自动签到 (`CustomSiteLogin`)** | `plugins.v3/customsitelogin` | **`v2.1.0`** | 新增线报酷（new.xianbao.fun）每日签到；保留色花堂（MP CookieCloud/手动多账号）与 Chiphell；未引入颠影 |
+| **站点自动签到 (`CustomSiteLogin`)** | `plugins.v3/customsitelogin` | **`v2.1.1`** | 新增线报酷（new.xianbao.fun）每日签到；保留色花堂（MP CookieCloud/手动多账号）与 Chiphell；未引入颠影 |
 | **EmbyRating** | `plugins.v3/embyrating` | **`v1.1.0`** | Emby API 直连双评分库 |
 | **Ed2kFileNotify** | `plugins.v3/ed2kfilenotify` | **`v1.0.0`** | 本地文件 eD2k 链接与通知 |
 | **YingdianSign**（仅本地 `plugin-repo`） | `/config/plugin-repo/plugins.v3/yingdiansign` | **`v3.0.5`** | 来源 `marvin-ke/moviepilot-plugins` |
@@ -240,3 +240,9 @@
 - 回归与发布（隔离结果）：新增 `tests/test_sequelcalendar_subscriptions.py`（11 项：16 目标/9 无候选行独立卡片、精确键/待匹配/多记录合并、三例进度 2/8、3/6、24/30 与缺集、同步生命周期/空列表/失败/不完整读取、忽略与订阅关系、发现选项独立、TV/电影进度与冲突/超界/多集/去重/排除、Emby 查询与回退、目标进度刷新失败保留、同步 API/自动节流）；`calendar.test.js` 增至 27/27（含进度文案与 16 目标在严格筛选下订阅清单不变）；全仓 167/167 后端单测通过、Vite 构建通过、脱敏扫描 clean。代码提交 `3cd2577` 已推送 `main`（含更新后的交接文档）。
 - 部署与真实核对（不使用固定实时数字）：同步仓库、`/config/plugin-repo/plugins.v3/sequelcalendar`、`/app/app/plugins/sequelcalendar` 与市场 `package.v3.json` 的 SequelCalendar 条目；06:00:31 / 06:01:26 热重载 v1.8.0，三处文件一致、active；未重启容器、未改无关插件、未创建/取消/改写任何 MP 订阅。06:01 手动 `sync_subscribes` 返回 16 个订阅目标、进度刷新 16 条（0.66s）；与生产 MP `subscribe` 实时清单逐键对账：16 行=16 唯一目标（电影 10/剧集 6），缺失 0、额外 0；API `/items?tab=subscribed` 总数 16（电影 10/剧集 6），`/status` subscribed=16；三例实测：`tv:224377:s1` 已入库 2/8 集（缺 6 集，第 3-8 集）、`tv:243360:s2` 已入库 3/6 集（缺 3 集，第 4-6 集）、`tv:279405:s1` 已入库 24/30 集（缺 6 集，第 25-30 集），三者均在已订阅且不在 released/upcoming/calendar，电影订阅 `movie:1170608` 显示未入库，未入库订阅 `tv:224372:s2` 显示已入库 0/6 集。随后完成一次生产全量扫描（06:03:01，57.2s，无中止/错误；TMDB 缺失 5 条，正统续集 1032 条，revision 91），订阅缓存与 16 条进度保持不变。
 - 隔离复核（真实生产快照副本 + 严格参数，不写生产）：把生产 `/snapshot` 的 2356 条合并数据与 16 条订阅分别按默认选项与 `future_days=90 / tv_past_days=14 / movie_past_days=14 / show_undated=false / minRating=9 / minVotes=5000 / relation=related / premiereScope=recent` 运行前端 `selectItems`：两次「已订阅」均为 16 条且键集完全相同（电影 10/剧集 6），栏目计数合计 16，其中「未匹配栏目」9 条仅来自无候选行的订阅卡片；三例文案/缺集与后端一致，搜索「哈利」命中 `tv:224377:s1`，外语剧集订阅过滤 2 条；三个样例在 released/upcoming/calendar/tbd/premiere 的严格结果中零泄漏。
+
+### 2027-01-02（CustomSiteLogin `v2.1.1` — Antigravity）
+- 修复 Chiphell 漏签一天后陷入「凌晨 00:00 抢跑死循环」的 Bug：
+  - `retry.plan_chiphell` 改为仅对昨日发奖计算 24h 窗口，不再对跨多日旧发奖生成早已过期的历史窗口；
+  - `retry_chiphell` 在当日未开始且无今日有效发奖窗口时，若尚未到达 `chiphell_cron` 当日首次触发时间（默认 `09:37`），直接返回 `waiting_schedule` 跳过，杜绝凌晨 00:00–05:51 连续撞站方 HTTP 567 耗光全天 5 次额度导致白天彻底停跑。
+- 同步至仓库、`CustomSiteLogin-share`、`/config/plugin-repo` 与 `/app/app/plugins/customsitelogin`，补充回归单测并解锁今日 `chiphell_retry_v1` 实测验证。

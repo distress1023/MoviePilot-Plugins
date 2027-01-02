@@ -13,12 +13,12 @@ PLUGINS_ROOT = REPO_ROOT / "plugins.v3"
 if str(PLUGINS_ROOT) not in sys.path:
     sys.path.insert(0, str(PLUGINS_ROOT))
 
-from customsitelogin import CustomSiteLogin, accounts, checkin, core, notification, review, ui  # noqa: E402
+from customsitelogin import CustomSiteLogin, accounts, checkin, core, notification, retry, review, ui  # noqa: E402
 
 
 class TestCustomSiteLoginV202(unittest.TestCase):
     def test_no_dian115_and_sehuatang_domains_include_net(self):
-        self.assertEqual(CustomSiteLogin.plugin_version, "2.1.0")
+        self.assertEqual(CustomSiteLogin.plugin_version, "2.1.1")
         self.assertNotIn("dian115", core.SITES)
         self.assertIn("sehuatang", core.SITES)
         self.assertIn("chiphell", core.SITES)
@@ -73,7 +73,7 @@ class TestCustomSiteLoginV202(unittest.TestCase):
 
     def test_package_manifest_matches_v202(self):
         pkg = json.loads((REPO_ROOT / "package.v3.json").read_text(encoding="utf-8"))
-        self.assertEqual(pkg["CustomSiteLogin"]["version"], "2.1.0")
+        self.assertEqual(pkg["CustomSiteLogin"]["version"], "2.1.1")
         self.assertIn("线报酷", pkg["CustomSiteLogin"]["description"])
         self.assertNotIn("颠影", pkg["CustomSiteLogin"]["description"])
 
@@ -136,6 +136,52 @@ class TestCustomSiteLoginV202(unittest.TestCase):
         m_title, m_body = notification.format_multi_site_summary("2026-12-27", ["block1", "block2"], "2026-12-27 22:30:00")
         self.assertIn("2026-12-27", m_title)
         self.assertIn("block1", m_body)
+
+
+    def test_chiphell_stale_reward_waits_for_daytime_cron_instead_of_midnight_loop(self):
+        from datetime import datetime, timezone, timedelta
+
+        tz = timezone(timedelta(hours=8))
+        stale_success = {
+            "day": "2026-12-27", "uid": "295080", "logged_in": True,
+            "reward_confirmed": True, "reward_time": "2026-12-27 09:37:00",
+            "reward_amount": 1,
+        }
+        calls = []
+
+        def make_plugin(now_dt):
+            plugin = CustomSiteLogin.__new__(CustomSiteLogin)
+            plugin._sites = ["chiphell"]
+            plugin._uids = {"chiphell": "295080"}
+            plugin._source_modes = {"chiphell": "mp"}
+            plugin._crons = {"chiphell": "37 9,21 * * *"}
+            plugin.get_state = lambda: True
+            plugin._now = lambda: now_dt
+            data = {
+                "chiphell_success_v1": stale_success,
+                "chiphell_balance_v1": {"day": "2027-01-01", "uid": "295080", "logged_in": True},
+                "chiphell_last_v1": {"day": "2027-01-01", "uid": "295080", "logged_in": False},
+                "chiphell_retry_v1": {"day": "2027-01-01", "uid": "295080", "attempts": 5, "status": "exhausted"},
+            }
+            plugin.get_data = lambda k: data.get(k)
+            plugin.run_site = lambda site_id, **kw: (calls.append(site_id) or {"success": True, "data": {}})
+            return plugin
+
+        # At 00:00:05 on 2027-01-02 (stale reward from 6 days ago, before 09:37 cron): MUST NOT fire at midnight!
+        p_midnight = make_plugin(datetime(2027, 1, 2, 0, 0, 5, tzinfo=tz))
+        r_mid = p_midnight.retry_chiphell()
+        self.assertTrue(r_mid["data"].get("skipped"))
+        self.assertEqual(r_mid["data"].get("reason"), "waiting_schedule")
+        self.assertEqual(calls, [])
+
+        # plan_chiphell must not emit expired 2026-12-28 window for 2027-01-02
+        plan = retry.plan_chiphell({}, datetime(2027, 1, 2, 0, 0, 5, tzinfo=tz), "295080", [stale_success])
+        self.assertNotIn("reward_window_open_at", plan)
+
+        # At 09:38:00 (after 09:37 daytime cron): allowed to proceed cleanly
+        p_day = make_plugin(datetime(2027, 1, 2, 9, 38, 0, tzinfo=tz))
+        p_day.retry_chiphell()
+        self.assertEqual(calls, ["chiphell"])
 
 
 if __name__ == "__main__":

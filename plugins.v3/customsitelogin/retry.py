@@ -137,7 +137,7 @@ def plan_chiphell(state,now,uid,records):
         if when and when<=now:events.append(when)
     last=max(events) if events else None
     window=None
-    if last and last.date()<now.date():
+    if last and last.date()==now.date()-timedelta(days=1):
         base=last.replace(minute=0,second=0,microsecond=0)+timedelta(hours=24)
         existing=parsed(s.get('reward_window_open_at'))
         if old.get('window_for_reward')==last.isoformat() and existing and base+timedelta(minutes=5)<=existing<=base+timedelta(minutes=15):window=existing

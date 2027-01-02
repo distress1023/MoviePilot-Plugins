@@ -25,7 +25,7 @@ _STATE_LOCK = threading.RLock()
 class CustomSiteLogin(_PluginBase):
     plugin_name = '站点自动签到'
     plugin_desc = '线报酷、色花堂、Chiphell 自动签到与每日奖励核验，支持色花堂新版签到弹窗、MP CookieCloud 与多账号管理、近 30 天日历及晚间查漏汇总。'
-    plugin_version = '2.1.0'
+    plugin_version = '2.1.1'
     plugin_author = 'distress1023'
     author_url = 'https://github.com/distress1023/MoviePilot-Plugins'
     plugin_icon = 'https://raw.githubusercontent.com/distress1023/MoviePilot-Plugins/main/icons/customsitelogin.png'
@@ -1149,6 +1149,23 @@ class CustomSiteLogin(_PluginBase):
             records = self._chiphell_reward_records()
             if not any(isinstance(row, dict) and row.get('uid') == uid and row.get('logged_in') for row in records):
                 return {'success': True, 'data': {'skipped': True, 'reason': 'no_pending_retry'}}
+            plan = retry.plan_chiphell(state, now, uid, records)
+            today = now.date().isoformat()
+            if plan.get('status') == 'waiting_window':
+                return {'success': True, 'data': {'skipped': True, 'reason': 'waiting_window',
+                                                  'next_retry_at': plan.get('next_retry_at')}}
+            has_today_window = str(plan.get('reward_window_open_at') or '').startswith(today)
+            if not has_today_window:
+                cron_expr = (self._crons or {}).get('chiphell') or core.SITES['chiphell']['cron']
+                try:
+                    trigger = CronTrigger.from_crontab(cron_expr, timezone=core.TZ)
+                    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+                    first_fire = trigger.get_next_fire_time(None, midnight - timedelta(microseconds=1))
+                    if first_fire and now < first_fire:
+                        return {'success': True, 'data': {'skipped': True, 'reason': 'waiting_schedule',
+                                                          'next_retry_at': first_fire.strftime('%Y-%m-%d %H:%M:%S')}}
+                except Exception:
+                    pass
         response = self.run_site('chiphell')
         data = response.get('data') or {}
         if data.get('retry_state'):
